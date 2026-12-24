@@ -17,6 +17,10 @@ use crate::{
 };
 
 /// 把 tree-sitter 节点种类映射为声明种类；非声明节点返回 `None`。
+///
+/// @role::operate
+/// @ability scan
+/// @domain tree-sitter
 fn item_kind_(kind: &str) -> Option<DeclKind> {
     match kind {
         "function_item" | "function_signature_item" => Some(DeclKind::Function),

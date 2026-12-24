@@ -20,7 +20,9 @@ where
 
 /// 引擎内置的元标签
 ///
-/// @role::[define]
+/// @role::[define, integrate]
+/// @layer modeling
+/// @domain label
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum MetaLabel {
     Role(RoleLabel),
@@ -29,7 +31,9 @@ pub enum MetaLabel {
 
 /// 代码片段（类型或者函数）的功效。IOSP 概念。
 ///
-/// @role::[define]
+/// @role::define
+/// @layer modeling
+/// @domain label
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RoleLabel {
     /// 声明领域或者定义抽象能力
@@ -42,7 +46,9 @@ pub enum RoleLabel {
 
 /// 代码片段（类型或者函数）的在架构中的功能定位。
 ///
-/// @role::[define]
+/// @role::define
+/// @layer modeling
+/// @domain label
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ArchLabel {
     /// 能力：软件功能横向扩展的单元
@@ -56,12 +62,15 @@ pub enum ArchLabel {
 
 impl TrLabel for RoleLabel {
     /// @role::[operate]
+    /// @layer modeling
+    /// @domain label
     fn meta(&self) -> MetaLabel {
         MetaLabel::Role(*self)
     }
 
-    /// @role::[operate]
-    /// @ability::[display]
+    /// @role::operate
+    /// @ability display
+    /// @domain label
     fn cont(&self) -> &str {
         match self {
             RoleLabel::Define => "@role::define",

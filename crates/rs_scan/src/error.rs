@@ -11,6 +11,10 @@ use crate::span::SourcePath;
 /// 扫描 Rust 源码或维护增量索引时出现的错误。
 ///
 /// 错误中的路径文本同样由 allocator `A` 分配。
+///
+/// @role::define
+/// @ability error, scan,
+/// @domain project, directory, document, path, text
 pub enum ScanError<A: Allocator = Global> {
     /// 读取目录、文件或元数据失败。
     Io {

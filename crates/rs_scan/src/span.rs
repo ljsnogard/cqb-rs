@@ -3,6 +3,7 @@
 //! 所有位置都以 UTF-8 字节偏移和 1-based 行列号表示；行列号中的列按 Unicode
 //! 标量计数，便于直接展示在编辑器中。
 
+use alloc::{alloc::Global, vec::Vec};
 use core::{
     alloc::Allocator,
     fmt,
@@ -10,7 +11,6 @@ use core::{
 };
 
 use abs_str::String as AbsString;
-use alloc::{alloc::Global, vec::Vec};
 
 /// UTF-8 文件内的字节范围，左闭右开。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -22,6 +22,8 @@ pub struct TextRange {
 }
 
 /// 1-based 行列位置。
+///
+/// @role::define
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourcePos {
     /// 行号，从 1 开始。
@@ -34,6 +36,8 @@ pub struct SourcePos {
 ///
 /// 路径文本必须是 UTF-8，并以 `/` 分隔。底层字符串由调用者的 allocator `A`
 /// 分配，因此结果可以落在 `bumplist_alloc::BumpListAlloc` 等 arena 中。
+///
+/// @role::define
 pub struct SourcePath<A: Allocator = Global> {
     inner_: AbsString<A>,
 }
@@ -42,6 +46,8 @@ impl<A: Allocator> SourcePath<A> {
     /// 使用给定 allocator 构造一条源文件路径。
     ///
     /// 调用者应传入相对扫描根、以 `/` 分隔的路径；本函数不做规范化和校验。
+    ///
+    /// @role::operate
     pub fn from_str_in(path: &str, alloc: A) -> Self {
         Self {
             inner_: AbsString::from_str_in(path, alloc),
@@ -49,6 +55,8 @@ impl<A: Allocator> SourcePath<A> {
     }
 
     /// 以字符串切片读取路径文本。
+    ///
+    /// @role::operate
     pub fn as_str(&self) -> &str {
         self.inner_.as_str()
     }

@@ -11,6 +11,9 @@ use crate::{
 };
 
 /// doc comment 的种类。
+///
+/// @role::define
+/// @domain document, comment
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DocKind {
     /// `///` 外置行文档。
@@ -31,6 +34,9 @@ impl DocKind {
 }
 
 /// 一段尚未解析的 doc comment 原始范围。
+///
+/// @role::define
+/// @domain document, text
 pub(crate) struct RawDoc {
     /// 文档种类。
     pub(crate) kind_: DocKind,
@@ -41,6 +47,10 @@ pub(crate) struct RawDoc {
 }
 
 /// 标签语法解析失败的说明。
+///
+/// @role::operate
+/// @ability error
+/// @domain tag
 #[derive(Debug)]
 struct TagError {
     /// 相对于标签行的字节偏移。
@@ -50,6 +60,9 @@ struct TagError {
 }
 
 /// 跳过一个标签行中的空白。
+///
+/// @role::operate
+/// @domain line
 fn skip_ws_(line: &str, mut pos: usize) -> usize {
     while let Some(c) = line[pos..].chars().next() {
         if c.is_whitespace() {
@@ -62,6 +75,9 @@ fn skip_ws_(line: &str, mut pos: usize) -> usize {
 }
 
 /// 解析一个用户标签标识符，返回其结束偏移。
+///
+/// @role::operate
+/// @domain line
 fn parse_ident_(line: &str, pos: usize) -> Result<usize, TagError> {
     let mut pos = pos;
     let Some(first) = line[pos..].chars().next() else {
@@ -88,10 +104,16 @@ fn parse_ident_(line: &str, pos: usize) -> Result<usize, TagError> {
 }
 
 /// 解析出的元标签与用户标签列表。
+///
+/// @role::define
+/// @domain tag
 type ParsedTag<A> = (AbsString<A>, Vec<AbsString<A>, A>);
 
 /// 解析一行标签文本（已去掉行首空白与行尾空白），返回元标签和用户标签列表。
-fn parse_tag_text_<A: Allocator + Clone>(line: &str, alloc: &A) -> Result<ParsedTag<A>, TagError> {
+fn parse_tag_text_<A: Allocator + Clone>(
+    line: &str,
+    alloc: &A,
+) -> Result<ParsedTag<A>, TagError> {
     if !line.starts_with('@') {
         return Err(TagError {
             offset_: 0,
@@ -186,6 +208,10 @@ fn parse_tag_text_<A: Allocator + Clone>(line: &str, alloc: &A) -> Result<Parsed
 }
 
 /// 解析过程中的文档输出目标。
+///
+/// @role::operate
+/// @ability scan
+/// @domain document, line, tag
 struct DocSink<'a, A: Allocator> {
     lines_: &'a mut Vec<AbsString<A>, A>,
     tags_: &'a mut Vec<Tag<A>, A>,
@@ -193,6 +219,9 @@ struct DocSink<'a, A: Allocator> {
 }
 
 /// 把一段 doc comment 内容拆成行，并把行内标签加入 `tags` 或 `diagnostics`。
+///
+/// @role::operate
+/// @domain document, line, path
 fn collect_piece_lines_<A: Allocator + Clone>(
     piece: &RawDoc,
     source: &str,
@@ -274,6 +303,9 @@ fn collect_piece_lines_<A: Allocator + Clone>(
 /// 把一组同属一段文档的原始注释节点解析为 [`DocBlock`]。
 ///
 /// `pieces` 为空时返回 `None`。
+///
+/// @role::operate
+/// @domain document, path, line
 pub(crate) fn build_doc_block_<A: Allocator + Clone>(
     pieces: &[RawDoc],
     source: &str,

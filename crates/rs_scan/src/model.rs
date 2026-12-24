@@ -41,6 +41,9 @@ pub enum DeclKind {
 ///
 /// 语法为 `@` + 元标签（小写标识符）+ 可选的 `::` 与用户标签列表；用户标签列表
 /// 可以是单个标识符，也可以是 `[a, b, ...]`。换行终结一个标签语法单元。
+///
+/// @role::define
+/// @domain tag
 pub struct Tag<A: Allocator = Global> {
     /// 元标签，例如 `@role::[define]` 中的 `role`。
     pub meta: AbsString<A>,

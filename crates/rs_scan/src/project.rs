@@ -1,14 +1,22 @@
 //! 项目级扫描与增量索引。
+//!
+//! 文件系统访问全部经过 `compio` 的异步接口：目录枚举由调用方传入文件列表，
+//! 本模块只负责文件 metadata 与内容读取；取消信号采用 `abs_cancel` 的令牌约定，
+//! 公开入口返回可 `await` 也可 `may_cancel_with` 的 future 类型。
 
+use alloc::vec::Vec as AllocVec;
 use core::alloc::AllocatorClone;
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
+use abs_cancel::{TrCancellationToken, ok_or::XtOkOr};
 use abs_str::String as AbsString;
 use bumplist_alloc::TrBumpListAlloc;
+use gen_mcf2::gen_may_cancel_future;
 
 use crate::{
     error::ScanError,
@@ -17,16 +25,6 @@ use crate::{
     span::SourcePath,
 };
 
-/// 项目扫描器：维护「源文件 → 代码轮廓」缓存，并支持增量刷新。
-///
-/// 扫描入口约束 `A: TrBumpListAlloc + AllocatorClone`，可直接传入
-/// `bumplist_alloc::BumpListAlloc`。所有结果都通过该 allocator 分配。
-pub struct Scanner<A: TrBumpListAlloc + AllocatorClone> {
-    root_: AbsString<A>,
-    files_: BTreeMap<SourcePath<A>, FileOutline<A>, A>,
-    alloc_: A,
-}
-
 /// 计算文件内容的哈希值。
 fn hash_bytes_(bytes: &[u8]) -> u64 {
     use std::hash::{DefaultHasher, Hasher};
@@ -34,34 +32,6 @@ fn hash_bytes_(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     hasher.write(bytes);
     hasher.finish()
-}
-
-/// 递归收集目录下的所有 `.rs` 文件，跳过 `target` 与 `.git`。
-fn walk_rs_files_<A: TrBumpListAlloc + AllocatorClone>(
-    dir: &Path,
-    out: &mut std::vec::Vec<PathBuf>,
-    alloc: &A,
-) -> Result<(), ScanError<A>> {
-    let entries =
-        std::fs::read_dir(dir).map_err(|error| ScanError::io_(dir, error, A::clone(alloc)))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| ScanError::io_(dir, error, A::clone(alloc)))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .map_err(|error| ScanError::io_(&path, error, A::clone(alloc)))?;
-        if file_type.is_dir() {
-            let name = entry.file_name();
-            if name == "target" || name == ".git" {
-                continue;
-            }
-            walk_rs_files_(&path, out, alloc)?;
-        } else if file_type.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 /// 把文件系统路径转换为相对扫描根、以 `/` 分隔的 UTF-8 路径。
@@ -99,41 +69,249 @@ fn relative_source_path_<A: TrBumpListAlloc + AllocatorClone>(
     ))
 }
 
-/// 收集扫描根下的所有 Rust 源文件（相对路径）。
-fn discover_rs_files_<A: TrBumpListAlloc + AllocatorClone>(
-    root: &Path,
-    root_str: &str,
+/// 把 compio IO 与取消信号竞速后的结果转换为本地结果。
+///
+/// 内层 `Ok` 是 IO 结果，外层 `Ok`/`Err` 来自 [`XtOkOr`] 的竞速：外层 `Err` 表示
+/// 取消令牌先触发。
+fn unwrap_io_<A: TrBumpListAlloc + AllocatorClone, T, E>(
+    result: Result<io::Result<T>, E>,
+    path: &Path,
     alloc: &A,
-) -> Result<alloc::vec::Vec<SourcePath<A>, A>, ScanError<A>> {
-    let mut found = std::vec::Vec::new();
-    walk_rs_files_(root, &mut found, alloc)?;
-    let mut result = alloc::vec::Vec::new_in(A::clone(alloc));
-    for path in found {
-        result.push(relative_source_path_(root_str, &path, alloc)?);
+) -> Result<T, ScanError<A>> {
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(ScanError::io_(path, error, A::clone(alloc))),
+        Err(_) => Err(ScanError::Cancelled),
     }
-    Ok(result)
+}
+
+/// 项目扫描器：维护「源文件 → 代码轮廓」缓存，并支持增量刷新。
+///
+/// 扫描器不枚举目录：调用方通过 [`Scanner::scan_all_async`] 或
+/// [`Scanner::refresh_async`] 传入要扫描的文件列表。所有文件元数据与内容读取都走
+/// `compio::fs` 的异步接口。
+///
+/// 扫描入口约束 `A: TrBumpListAlloc + AllocatorClone`，可直接传入
+/// `bumplist_alloc::BumpListAlloc`。所有结果都通过该 allocator 分配。
+pub struct Scanner<A: TrBumpListAlloc + AllocatorClone> {
+    root_: AbsString<A>,
+    files_: BTreeMap<SourcePath<A>, FileOutline<A>, A>,
+    alloc_: A,
+}
+
+/// 构造扫描器的 step 函数。
+///
+/// 会先校验 `root` 是已存在的目录；`root` 只用于把传入文件路径规范化为结果中的
+/// 相对路径，实际扫描哪些文件由调用方决定。
+#[gen_may_cancel_future(ScannerNew, pub, new(pub(crate)))]
+async fn new_in_async_<'r, A, C>(
+    root: &'r Path,
+    alloc: A,
+    cancel: C,
+) -> Result<Scanner<A>, ScanError<A>>
+where
+    A: 'r + TrBumpListAlloc + AllocatorClone,
+    C: TrCancellationToken,
+{
+    if cancel.is_cancelled() {
+        return Err(ScanError::Cancelled);
+    }
+    let Some(root_str) = root.to_str() else {
+        return Err(ScanError::non_utf8_path_(root, A::clone(&alloc)));
+    };
+    let metadata = compio::fs::metadata(root)
+        .ok_or(cancel.child_token().cancellation())
+        .await;
+    let metadata = unwrap_io_(metadata, root, &alloc)?;
+    if !metadata.is_dir() {
+        return Err(ScanError::RootNotDirectory {
+            path: AbsString::from_str_in(root_str, A::clone(&alloc)),
+        });
+    }
+    Ok(Scanner {
+        root_: AbsString::from_str_in(root_str, A::clone(&alloc)),
+        files_: BTreeMap::new_in(A::clone(&alloc)),
+        alloc_: alloc,
+    })
+}
+
+/// 扫描文件列表的 step 函数；`force_reparse` 为真时即使内容未变也重新解析。
+async fn rescan_async_<'f, A, C>(
+    me: &'f mut Scanner<A>,
+    files: &'f [PathBuf],
+    force_reparse: bool,
+    cancel: C,
+) -> Result<ScanDelta<A>, ScanError<A>>
+where
+    A: 'f + TrBumpListAlloc + AllocatorClone,
+    C: TrCancellationToken,
+{
+    if cancel.is_cancelled() {
+        return Err(ScanError::Cancelled);
+    }
+    let alloc = A::clone(&me.alloc_);
+    let root = me.root_.clone();
+    let root_path = PathBuf::from(root.as_str());
+
+    // 去重并按相对路径排序，保证 delta 的顺序稳定。
+    let mut targets: BTreeMap<SourcePath<A>, PathBuf, A> = BTreeMap::new_in(A::clone(&alloc));
+    for file in files {
+        let relative = relative_source_path_(&root, file, &alloc)?;
+        let absolute = if file.is_absolute() {
+            file.clone()
+        } else {
+            root_path.join(file)
+        };
+        targets.insert(relative, absolute);
+    }
+
+    let mut delta = ScanDelta {
+        added: AllocVec::new_in(A::clone(&alloc)),
+        modified: AllocVec::new_in(A::clone(&alloc)),
+        removed: AllocVec::new_in(A::clone(&alloc)),
+        unchanged: 0usize,
+    };
+
+    for (relative, absolute) in &targets {
+        if cancel.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+        let metadata = compio::fs::metadata(absolute)
+            .ok_or(cancel.child_token().cancellation())
+            .await;
+        let metadata = unwrap_io_(metadata, absolute, &alloc)?;
+        let size = metadata.len();
+        let modified_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos());
+        let existed = me.files_.contains_key(relative);
+
+        if !force_reparse
+            && let Some(existing) = me.files_.get(relative)
+            && modified_nanos.is_some()
+            && existing.fingerprint.size == size
+            && existing.fingerprint.modified_nanos == modified_nanos
+        {
+            delta.unchanged += 1;
+            continue;
+        }
+
+        let bytes = compio::fs::read(absolute)
+            .ok_or(cancel.child_token().cancellation())
+            .await;
+        let bytes = unwrap_io_(bytes, absolute, &alloc)?;
+        let hash = hash_bytes_(&bytes);
+        let fingerprint = FileFingerprint {
+            size,
+            modified_nanos,
+            content_hash: hash,
+        };
+        let same_content = me
+            .files_
+            .get(relative)
+            .map(|existing| {
+                existing.fingerprint.content_hash == hash && existing.fingerprint.size == size
+            })
+            .unwrap_or(false);
+        if same_content && !force_reparse {
+            if let Some(existing) = me.files_.get_mut(relative) {
+                existing.fingerprint = fingerprint;
+            }
+            delta.unchanged += 1;
+            continue;
+        }
+
+        let source = std::str::from_utf8(&bytes).map_err(|error| ScanError::InvalidUtf8 {
+            path: relative.clone(),
+            error,
+        })?;
+        let outline = parse_source_(relative, source, fingerprint, &alloc)?;
+        me.files_.insert(relative.clone(), outline);
+        if !existed {
+            delta.added.push(relative.clone());
+        } else if same_content {
+            delta.unchanged += 1;
+        } else {
+            delta.modified.push(relative.clone());
+        }
+    }
+
+    let mut stale = AllocVec::new_in(A::clone(&alloc));
+    for key in me.files_.keys() {
+        if !targets.contains_key(key) {
+            stale.push(key.clone());
+        }
+    }
+    for key in stale {
+        me.files_.remove(&key);
+        delta.removed.push(key);
+    }
+    Ok(delta)
+}
+
+/// 全量扫描文件列表的 step 函数。
+#[gen_may_cancel_future(ScanAll, pub, new(pub(crate)))]
+async fn scan_all_async_<'f, A, C>(
+    me: &'f mut Scanner<A>,
+    files: &'f [PathBuf],
+    cancel: C,
+) -> Result<ScanDelta<A>, ScanError<A>>
+where
+    A: 'f + TrBumpListAlloc + AllocatorClone,
+    C: TrCancellationToken,
+{
+    rescan_async_(me, files, true, cancel).await
+}
+
+/// 增量刷新文件列表的 step 函数。
+#[gen_may_cancel_future(Refresh, pub, new(pub(crate)))]
+async fn refresh_async_<'f, A, C>(
+    me: &'f mut Scanner<A>,
+    files: &'f [PathBuf],
+    cancel: C,
+) -> Result<ScanDelta<A>, ScanError<A>>
+where
+    A: 'f + TrBumpListAlloc + AllocatorClone,
+    C: TrCancellationToken,
+{
+    rescan_async_(me, files, false, cancel).await
 }
 
 impl<A: TrBumpListAlloc + AllocatorClone> Scanner<A> {
-    /// 创建一个扫描器；`root` 必须是已存在的目录。
+    /// 构造扫描器 future；`await` 后得到校验过扫描根的 [`Scanner`]。
     ///
-    /// `alloc` 用于分配所有结果与索引结构。
-    pub fn new_in(root: &Path, alloc: A) -> Result<Self, ScanError<A>> {
-        let Some(root_str) = root.to_str() else {
-            return Err(ScanError::non_utf8_path_(root, A::clone(&alloc)));
-        };
-        let metadata = std::fs::metadata(root)
-            .map_err(|error| ScanError::io_(root, error, A::clone(&alloc)))?;
-        if !metadata.is_dir() {
-            return Err(ScanError::RootNotDirectory {
-                path: AbsString::from_str_in(root_str, A::clone(&alloc)),
-            });
-        }
-        Ok(Self {
-            root_: AbsString::from_str_in(root_str, A::clone(&alloc)),
-            files_: BTreeMap::new_in(A::clone(&alloc)),
-            alloc_: alloc,
-        })
+    /// 需要取消时对返回的 future 调用 `may_cancel_with(token)`。`root` 必须是已存在的
+    /// 目录；该检查通过 `compio::fs::metadata` 异步执行。
+    pub fn new_in_async<'r>(root: &'r Path, alloc: A) -> ScannerNewAsync<'r, 'r, A>
+    where
+        A: 'r,
+    {
+        ScannerNewAsync::new(root, alloc)
+    }
+
+    /// 全量扫描调用方给出的文件列表，返回相对旧索引的变化。
+    ///
+    /// `files` 可以是相对 `root` 的路径，也可以是扫描根内的绝对路径；列表本身不会触发
+    /// 目录枚举。首次扫描时所有文件都归入 `added`。需要取消时调用
+    /// `may_cancel_with(token)`。
+    pub fn scan_all_async<'f>(&'f mut self, files: &'f [PathBuf]) -> ScanAllAsync<'f, 'f, A>
+    where
+        A: 'f,
+    {
+        ScanAllAsync::new(self, files)
+    }
+
+    /// 增量刷新调用方给出的文件列表：只重新解析内容变化的文件。
+    ///
+    /// 未变化的文件复用旧轮廓；不在列表中的旧文件会被移出索引。需要取消时调用
+    /// `may_cancel_with(token)`。
+    pub fn refresh_async<'f>(&'f mut self, files: &'f [PathBuf]) -> RefreshAsync<'f, 'f, A>
+    where
+        A: 'f,
+    {
+        RefreshAsync::new(self, files)
     }
 
     /// 返回扫描根路径文本。
@@ -141,19 +319,9 @@ impl<A: TrBumpListAlloc + AllocatorClone> Scanner<A> {
         self.root_.as_str()
     }
 
-    /// 全量扫描：重新解析所有发现的 Rust 文件，并返回相对旧索引的变化。
-    ///
-    /// 首次扫描时所有文件都归入 `added`。
-    pub fn scan_all(&mut self) -> Result<ScanDelta<A>, ScanError<A>> {
-        self.rescan_(true)
-    }
-
-    /// 增量刷新：只重新解析内容发生变化的文件，未变文件复用旧轮廓。
-    pub fn refresh(&mut self) -> Result<ScanDelta<A>, ScanError<A>> {
-        self.rescan_(false)
-    }
-
     /// 用内存中的新内容更新单个文件；`path` 必须是扫描根内的路径（相对或绝对）。
+    ///
+    /// 本方法不访问文件系统，因此保持同步。
     pub fn set_file(&mut self, path: &Path, source: &str) -> Result<FileUpdate, ScanError<A>> {
         let alloc = A::clone(&self.alloc_);
         let relative = relative_source_path_(&self.root_, path, &alloc)?;
@@ -197,91 +365,5 @@ impl<A: TrBumpListAlloc + AllocatorClone> Scanner<A> {
     /// 遍历当前索引中的全部标签命中。
     pub fn hits(&self) -> impl Iterator<Item = &LabelHit<A>> {
         self.files_.values().flat_map(|outline| outline.hits.iter())
-    }
-
-    /// 重新扫描项目文件；`force_reparse` 为真时即使内容未变也重新解析。
-    fn rescan_(&mut self, force_reparse: bool) -> Result<ScanDelta<A>, ScanError<A>> {
-        let alloc = A::clone(&self.alloc_);
-        let root = self.root_.clone();
-        let root_path = PathBuf::from(root.as_str());
-        let discovered = discover_rs_files_(&root_path, root.as_str(), &alloc)?;
-        let mut delta = ScanDelta {
-            added: alloc::vec::Vec::new_in(A::clone(&alloc)),
-            modified: alloc::vec::Vec::new_in(A::clone(&alloc)),
-            removed: alloc::vec::Vec::new_in(A::clone(&alloc)),
-            unchanged: 0usize,
-        };
-
-        for relative in &discovered {
-            let absolute = root_path.join(relative.as_str());
-            let metadata = std::fs::metadata(&absolute)
-                .map_err(|error| ScanError::io_(&absolute, error, A::clone(&alloc)))?;
-            let size = metadata.len();
-            let modified_nanos = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|duration| duration.as_nanos());
-            let existed = self.files_.contains_key(relative);
-
-            if !force_reparse
-                && let Some(existing) = self.files_.get(relative)
-                && modified_nanos.is_some()
-                && existing.fingerprint.size == size
-                && existing.fingerprint.modified_nanos == modified_nanos
-            {
-                delta.unchanged += 1;
-                continue;
-            }
-
-            let bytes = std::fs::read(&absolute)
-                .map_err(|error| ScanError::io_(&absolute, error, A::clone(&alloc)))?;
-            let hash = hash_bytes_(&bytes);
-            let fingerprint = FileFingerprint {
-                size,
-                modified_nanos,
-                content_hash: hash,
-            };
-            let same_content = self
-                .files_
-                .get(relative)
-                .map(|existing| {
-                    existing.fingerprint.content_hash == hash && existing.fingerprint.size == size
-                })
-                .unwrap_or(false);
-            if same_content && !force_reparse {
-                if let Some(existing) = self.files_.get_mut(relative) {
-                    existing.fingerprint = fingerprint;
-                }
-                delta.unchanged += 1;
-                continue;
-            }
-
-            let source = std::str::from_utf8(&bytes).map_err(|error| ScanError::InvalidUtf8 {
-                path: relative.clone(),
-                error,
-            })?;
-            let outline = parse_source_(relative, source, fingerprint, &alloc)?;
-            self.files_.insert(relative.clone(), outline);
-            if !existed {
-                delta.added.push(relative.clone());
-            } else if same_content {
-                delta.unchanged += 1;
-            } else {
-                delta.modified.push(relative.clone());
-            }
-        }
-
-        let mut stale = alloc::vec::Vec::new_in(A::clone(&alloc));
-        for key in self.files_.keys() {
-            if !discovered.contains(key) {
-                stale.push(key.clone());
-            }
-        }
-        for key in stale {
-            self.files_.remove(&key);
-            delta.removed.push(key);
-        }
-        Ok(delta)
     }
 }

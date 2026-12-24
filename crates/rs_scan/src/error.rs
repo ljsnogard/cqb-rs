@@ -46,6 +46,8 @@ pub enum ScanError<A: Allocator = Global> {
         /// 源文件路径。
         path: SourcePath<A>,
     },
+    /// 操作被调用者的取消令牌取消。
+    Cancelled,
 }
 
 impl<A: Allocator> ScanError<A> {
@@ -96,6 +98,7 @@ impl<A: Allocator> fmt::Debug for ScanError<A> {
                 .debug_struct("ScanError::ParseFailed")
                 .field("path", path)
                 .finish(),
+            Self::Cancelled => f.write_str("ScanError::Cancelled"),
         }
     }
 }
@@ -117,6 +120,7 @@ impl<A: Allocator> fmt::Display for ScanError<A> {
             Self::ParseFailed { path } => {
                 write!(f, "tree-sitter 无法解析源文件：{path}")
             }
+            Self::Cancelled => f.write_str("操作已取消"),
         }
     }
 }

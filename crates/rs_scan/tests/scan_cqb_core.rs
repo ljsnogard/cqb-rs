@@ -1,32 +1,44 @@
-//! `rs_scan` 的集成测试：真实样例 `cqb_core`、增量刷新与文档关联。
+//! `rs_scan` 的集成测试：真实样例 `cqb_core`、增量刷新、文档关联与取消路径。
+//!
+//! 所有文件系统读写都使用 `compio::fs` 的异步接口，测试在 `#[compio::test]`
+//! 运行时中执行。
 
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use abs_cancel::{CancelledToken, NonCancellableToken, TrMayCancel};
 use bumplist_alloc::{BumpListAlloc, PageSize};
-use cqb_rs_scan::{DeclKind, DiagnosticKind, FileUpdate, Scanner};
+use cqb_rs_scan::{DeclKind, DiagnosticKind, FileUpdate, ScanError, Scanner};
 
 /// 创建一个供测试使用的 BumpListAlloc。
 fn new_alloc_() -> BumpListAlloc {
     BumpListAlloc::new(PageSize::P64K).expect("P64K 应当受支持")
 }
 
-/// 测试用临时目录；析构时尽力清理。
+/// 用 compio 异步接口写入一个测试文件。
+async fn write_fixture_(path: &Path, content: &str) {
+    let compio::buf::BufResult(result, _) =
+        compio::fs::write(path, content.as_bytes().to_vec()).await;
+    result.expect("写入测试文件应当成功");
+}
+
+/// 测试用临时目录。
 struct TestDir {
     path_: PathBuf,
 }
 
 impl TestDir {
-    /// 在系统临时目录下创建唯一目录。
-    fn new_() -> Self {
+    /// 用 compio 异步接口创建唯一的临时目录。
+    async fn new_() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path_ =
             std::env::temp_dir().join(format!("cqb_rs_scan_test_{}_{}", std::process::id(), id));
-        fs::create_dir_all(&path_).expect("临时目录应当创建成功");
+        compio::fs::create_dir_all(&path_)
+            .await
+            .expect("临时目录应当创建成功");
         Self { path_ }
     }
 
@@ -34,32 +46,47 @@ impl TestDir {
     fn path_(&self) -> &Path {
         &self.path_
     }
-}
 
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path_);
+    /// 用 compio 异步接口清理本测试用到的文件与目录。
+    async fn cleanup_(&self) {
+        for relative in ["src/a.rs", "src/b.rs", "src/lib.rs"] {
+            let _ = compio::fs::remove_file(self.path_.join(relative)).await;
+        }
+        let _ = compio::fs::remove_dir(self.path_.join("src")).await;
+        let _ = compio::fs::remove_dir(&self.path_).await;
     }
 }
 
-/// 测试目标：能够扫描 cqb_core 并提取全部 8 处 `@` 标签及其关联声明。
-/// Test goal: scan cqb_core and extract all 8 `@` tags together with their associated
-/// declarations.
+/// 测试目标：能够异步扫描 cqb_core 并提取全部 8 处 `@` 标签及其关联声明。
+/// Test goal: asynchronously scan cqb_core and extract all 8 `@` tags together with
+/// their associated declarations.
 ///
-/// - 手段：以 `crates/cqb_core` 为扫描根全量扫描，按文件、行号、元标签、用户标签、
-///   声明种类与语法路径逐条核对命中。
+/// - 手段：以 `crates/cqb_core` 为扫描根、显式传入 4 个源文件路径全量扫描，按文件、
+///   行号、元标签、用户标签、声明种类与语法路径逐条核对命中。
 /// - 判定：恰好 8 条命中且逐条匹配预期；字符串字面量中的 `@role::...` 不产生命中；
 ///   无诊断与游离文档。
-/// - Method: full-scan `crates/cqb_core`, then verify every hit by file, line, meta label,
-///   user labels, declaration kind and syntactic path.
+/// - Method: full-scan `crates/cqb_core` with an explicit list of 4 source files, then
+///   verify every hit by file, line, meta label, user labels, declaration kind and
+///   syntactic path.
 /// - Verdict: exactly 8 hits matching the expected table; `@role::...` inside string
 ///   literals produces no hit; there are no diagnostics or orphan docs.
-#[test]
-fn scan_cqb_core_tags_() {
+#[compio::test]
+async fn scan_cqb_core_tags_() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cqb_core");
-    let mut scanner = Scanner::new_in(&root, new_alloc_()).expect("扫描器应当创建成功");
-    let delta = scanner.scan_all().expect("扫描 cqb_core 应当成功");
-    assert_eq!(delta.added.len(), 4, "cqb_core 应有 4 个 Rust 源文件");
+    let files = vec![
+        root.join("src/lib.rs"),
+        root.join("src/labels.rs"),
+        root.join("src/history.rs"),
+        root.join("src/indexing/mod.rs"),
+    ];
+    let mut scanner = Scanner::new_in_async(&root, new_alloc_())
+        .await
+        .expect("扫描器应当创建成功");
+    let delta = scanner
+        .scan_all_async(&files)
+        .await
+        .expect("扫描 cqb_core 应当成功");
+    assert_eq!(delta.added.len(), 4, "应新增 4 个 Rust 源文件");
     assert_eq!(delta.modified.len(), 0);
     assert_eq!(delta.removed.len(), 0);
 
@@ -212,35 +239,44 @@ fn scan_cqb_core_tags_() {
 /// Test goal: incremental refresh rebuilds only modified or removed files, and `set_file`
 /// updates a single file.
 ///
-/// - 手段：在临时目录写入两个 Rust 文件并全量扫描，随后修改其中一个、删除另一个并
-///   分别调用 `refresh`；再用 `set_file` 更新同一文件两次。
+/// - 手段：用 compio 在临时目录写入两个 Rust 文件并全量扫描，随后修改其中一个；把
+///   另一个从文件列表移除并调用 `refresh_async`；再用 `set_file` 更新同一文件两次。
 /// - 判定：每次 `ScanDelta` 只列出受影响的文件、未变文件计入 `unchanged`，命中数随
 ///   内容变化，`set_file` 依次返回 `Modified` 与 `Unchanged`。
-/// - Method: create two Rust files in a temp dir, scan fully, modify one and delete the
-///   other with `refresh` in between, then update one file twice via `set_file`.
+/// - Method: create two Rust files with compio, scan fully, modify one, remove the other
+///   from the file list and call `refresh_async`, then update one file twice via
+///   `set_file`.
 /// - Verdict: each `ScanDelta` reports only affected files, unchanged files are counted,
 ///   hit counts follow the content, and `set_file` returns `Modified` then `Unchanged`.
-#[test]
-fn refresh_and_set_file_() {
-    let dir = TestDir::new_();
+#[compio::test]
+async fn refresh_and_set_file_() {
+    let dir = TestDir::new_().await;
     let src = dir.path_().join("src");
-    fs::create_dir_all(&src).expect("src 目录应当创建成功");
+    compio::fs::create_dir_all(&src)
+        .await
+        .expect("src 目录应当创建成功");
     let a_path = src.join("a.rs");
     let b_path = src.join("b.rs");
-    fs::write(&a_path, "/// @role::[define]\npub struct A;\n").expect("写入 a.rs 应当成功");
-    fs::write(&b_path, "/// @role::[operate]\npub fn b() {}\n").expect("写入 b.rs 应当成功");
+    write_fixture_(&a_path, "/// @role::[define]\npub struct A;\n").await;
+    write_fixture_(&b_path, "/// @role::[operate]\npub fn b() {}\n").await;
 
-    let mut scanner = Scanner::new_in(dir.path_(), new_alloc_()).expect("扫描器应当创建成功");
-    let delta = scanner.scan_all().expect("首次扫描应当成功");
+    let files = vec![a_path.clone(), b_path.clone()];
+    let mut scanner = Scanner::new_in_async(dir.path_(), new_alloc_())
+        .await
+        .expect("扫描器应当创建成功");
+    let delta = scanner
+        .scan_all_async(&files)
+        .await
+        .expect("首次扫描应当成功");
     assert_eq!(delta.added.len(), 2);
     assert_eq!(scanner.hits().count(), 2);
 
-    fs::write(
+    write_fixture_(
         &a_path,
         "/// @role::[integrate, operate]\npub struct A;\n/// @ability::[display]\npub fn a() {}\n",
     )
-    .expect("修改 a.rs 应当成功");
-    let delta = scanner.refresh().expect("刷新应当成功");
+    .await;
+    let delta = scanner.refresh_async(&files).await.expect("刷新应当成功");
     let modified: Vec<_> = delta.modified.iter().map(|path| path.as_str()).collect();
     assert_eq!(modified, vec!["src/a.rs"]);
     assert_eq!(delta.added.len(), 0);
@@ -259,8 +295,11 @@ fn refresh_and_set_file_() {
         .collect();
     assert_eq!(role_labels, vec!["integrate", "operate"]);
 
-    fs::remove_file(&b_path).expect("删除 b.rs 应当成功");
-    let delta = scanner.refresh().expect("刷新应当成功");
+    compio::fs::remove_file(&b_path)
+        .await
+        .expect("删除 b.rs 应当成功");
+    let files = vec![a_path.clone()];
+    let delta = scanner.refresh_async(&files).await.expect("刷新应当成功");
     let removed: Vec<_> = delta.removed.iter().map(|path| path.as_str()).collect();
     assert_eq!(removed, vec!["src/b.rs"]);
     assert_eq!(delta.unchanged, 1);
@@ -276,6 +315,8 @@ fn refresh_and_set_file_() {
         .expect("set_file 应当成功");
     assert_eq!(update, FileUpdate::Unchanged);
     assert_eq!(scanner.hits().count(), 1);
+
+    dir.cleanup_().await;
 }
 
 /// 测试目标：外置与内置 doc 都收录，游离文档保留，非法标签产生诊断。
@@ -292,9 +333,9 @@ fn refresh_and_set_file_() {
 /// - Verdict: 6 valid hits with expected targets (file-level and orphan hits have no
 ///   target), the module item stores both outer and inner docs, and the malformed tag
 ///   yields only an `InvalidTag` diagnostic.
-#[test]
-fn docs_and_diagnostics_() {
-    let dir = TestDir::new_();
+#[compio::test]
+async fn docs_and_diagnostics_() {
+    let dir = TestDir::new_().await;
     let source = "//! 文件级文档\n\
 //! @arch::[layer]\n\
 /// 模块外置文档\n\
@@ -312,7 +353,9 @@ pub use std::fmt;\n\
 pub struct S;\n\
 /// @role::[bad, ]\n\
 pub fn h() {}\n";
-    let mut scanner = Scanner::new_in(dir.path_(), new_alloc_()).expect("扫描器应当创建成功");
+    let mut scanner = Scanner::new_in_async(dir.path_(), new_alloc_())
+        .await
+        .expect("扫描器应当创建成功");
     let update = scanner
         .set_file(Path::new("src/lib.rs"), source)
         .expect("set_file 应当成功");
@@ -373,22 +416,24 @@ pub fn h() {}\n";
         .expect("应存在模块条目");
     assert_eq!(module.docs.len(), 2, "模块条目应同时保存外置与内置文档");
     assert_eq!(module.children.len(), 1, "模块内应有函数 f");
+
+    dir.cleanup_().await;
 }
 
 /// 测试目标：块文档 `/** */` 与内置块文档 `/*! */` 中的标签也能被识别并关联。
 /// Test goal: tags inside block docs `/** */` and inner block docs `/*! */` are also
 /// recognized and associated.
 ///
-/// - 手段：用 `set_file` 写入文件级内置块文档、单行与多行外置块文档，扫描后逐条核对。
+/// - 手段：通过 `set_file` 写入文件级内置块文档、单行与多行外置块文档，扫描后逐条核对。
 /// - 判定：3 条命中分别关联文件级（无目标）、结构体 B 与函数 c，函数 c 的两个用户标签
 ///   按顺序解析成功。
 /// - Method: feed file-level inner block docs plus single-line and multi-line outer block
 ///   docs via `set_file`, then verify each hit.
 /// - Verdict: 3 hits target the file (no declaration), struct B and fn c respectively, and
 ///   the two user labels of fn c parse in order.
-#[test]
-fn block_docs_() {
-    let dir = TestDir::new_();
+#[compio::test]
+async fn block_docs_() {
+    let dir = TestDir::new_().await;
     let source = "/*! @arch::[layer] */\n\
 /**\n\
  * @role::[define]\n\
@@ -396,7 +441,9 @@ fn block_docs_() {
 pub struct B;\n\
 /** @ability::[display, operate] */\n\
 pub fn c() {}\n";
-    let mut scanner = Scanner::new_in(dir.path_(), new_alloc_()).expect("扫描器应当创建成功");
+    let mut scanner = Scanner::new_in_async(dir.path_(), new_alloc_())
+        .await
+        .expect("扫描器应当创建成功");
     scanner
         .set_file(Path::new("src/lib.rs"), source)
         .expect("set_file 应当成功");
@@ -443,4 +490,54 @@ pub fn c() {}\n";
             .map(|name| name.as_str()),
         Some("c")
     );
+
+    dir.cleanup_().await;
+}
+
+/// 测试目标：已取消的令牌让异步扫描入口立即返回 `Cancelled`，未取消令牌正常完成。
+/// Test goal: an already-cancelled token makes async scan entry points return `Cancelled`
+/// immediately, while an uncancelled token completes normally.
+///
+/// - 手段：构造扫描器与 `CancelledToken`，分别对 `new_in_async` 与 `scan_all_async`
+///   调用 `may_cancel_with`；再对 `scan_all_async` 传入 `NonCancellableToken`。
+/// - 判定：取消路径返回 `Err(ScanError::Cancelled)` 且不会因为不存在的文件报告 IO 错误；
+///   未取消路径返回 `Ok` 且 delta 为空。
+/// - Method: with a `CancelledToken`, call `may_cancel_with` on `new_in_async` and
+///   `scan_all_async`; then call `scan_all_async` with a `NonCancellableToken`.
+/// - Verdict: the cancelled paths return `Err(ScanError::Cancelled)` without reporting an
+///   IO error for the missing file; the uncancelled path returns `Ok` with an empty delta.
+#[compio::test]
+async fn cancellation_path_() {
+    let dir = TestDir::new_().await;
+    let cancelled = Scanner::new_in_async(dir.path_(), new_alloc_())
+        .may_cancel_with(CancelledToken::new())
+        .await;
+    assert!(
+        matches!(cancelled, Err(ScanError::Cancelled)),
+        "构造扫描器时已取消应返回 Cancelled"
+    );
+
+    let mut scanner = Scanner::new_in_async(dir.path_(), new_alloc_())
+        .await
+        .expect("扫描器应当创建成功");
+    let missing = vec![dir.path_().join("missing.rs")];
+    let cancelled = scanner
+        .scan_all_async(&missing)
+        .may_cancel_with(CancelledToken::new())
+        .await;
+    assert!(
+        matches!(cancelled, Err(ScanError::Cancelled)),
+        "扫描开始时已取消应返回 Cancelled"
+    );
+
+    let empty: Vec<PathBuf> = Vec::new();
+    let delta = scanner
+        .scan_all_async(&empty)
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .expect("未取消的令牌应正常完成");
+    assert_eq!(delta.added.len(), 0);
+    assert_eq!(scanner.hits().count(), 0);
+
+    dir.cleanup_().await;
 }

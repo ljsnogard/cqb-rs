@@ -12,9 +12,20 @@
 //!
 //! # 增量扫描
 //!
-//! [`Scanner`] 按文件缓存 [`FileOutline`]；[`Scanner::refresh`] 只重新解析内容发生
-//! 变化的文件，未变文件直接复用已有轮廓，并通过 [`ScanDelta`] 报告增删改。
+//! [`Scanner`] 按文件缓存 [`FileOutline`]；[`Scanner::refresh_async`] 只重新解析内容
+//! 发生变化的文件，未变文件直接复用已有轮廓，并通过 [`ScanDelta`] 报告增删改。
 //! [`Scanner::set_file`] 用于在内存中更新单个文件。
+//!
+//! # 异步 IO 与取消
+//!
+//! 扫描器不枚举目录：调用方把要扫描的文件列表传给 [`Scanner::scan_all_async`] 或
+//! [`Scanner::refresh_async`]。扫描根校验通过 `compio::fs::metadata` 完成，文件内容
+//! 读取通过 `compio::fs::read` 完成，全部文件系统访问都是 compio 异步接口。
+//!
+//! 公开异步入口按 `abs_cancel` v0.2 约定不强制接收取消令牌，而是返回 `{Op}Async`
+//! 类型（例如 [`ScanAllAsync`]）：不需要取消时直接 `.await`；需要取消时先
+//! `.may_cancel_with(token)` 再 `.await`，取消会映射为 [`ScanError::Cancelled`]。
+//! 异步入口必须运行在 compio 运行时内。
 //!
 //! # allocator
 //!
@@ -26,20 +37,30 @@
 //! # 示例
 //!
 //! ```no_run
+//! use abs_cancel::{NonCancellableToken, TrMayCancel};
 //! use bumplist_alloc::{BumpListAlloc, PageSize};
 //! use cqb_rs_scan::Scanner;
-//! use std::path::Path;
+//! use std::path::{Path, PathBuf};
 //!
+//! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //! let alloc = BumpListAlloc::new(PageSize::P64K)?;
-//! let mut scanner = Scanner::new_in(Path::new("."), alloc)?;
-//! scanner.scan_all()?;
+//! let mut scanner = Scanner::new_in_async(Path::new("crates/cqb_core"), alloc).await?;
+//! let files = vec![PathBuf::from("src/lib.rs"), PathBuf::from("src/labels.rs")];
+//! // 不可取消路径 / non-cancellable path
+//! scanner.scan_all_async(&files).await?;
+//! // 可取消路径 / cancellable path（取消错误为 ScanError::Cancelled）
+//! scanner
+//!     .refresh_async(&files)
+//!     .may_cancel_with(NonCancellableToken::new())
+//!     .await?;
 //! for hit in scanner.hits() {
 //!     println!("{}: {}", hit.file.as_str(), hit.tag.raw.as_str());
 //! }
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # Ok(())
+//! # }
 //! ```
 
-#![feature(allocator_ext, btreemap_alloc)]
+#![feature(allocator_ext, btreemap_alloc, impl_trait_in_assoc_type)]
 
 extern crate alloc;
 
@@ -55,5 +76,5 @@ pub use model::{
     DeclKind, DeclTarget, DiagnosticKind, DocBlock, FileFingerprint, FileOutline, FileUpdate,
     LabelHit, OutlineItem, ScanDelta, ScanDiagnostic, Tag,
 };
-pub use project::Scanner;
+pub use project::{RefreshAsync, ScanAllAsync, Scanner, ScannerNewAsync};
 pub use span::{SourcePath, SourcePos, SourceSpan, TextRange};

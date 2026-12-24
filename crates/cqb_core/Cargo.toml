@@ -1,0 +1,7 @@
+[package]
+edition = "2024"
+name = "cqb_core"
+version = "0.1.0"
+
+description = "Core of Code Query Base"
+repository = "https://github.com/ljsnogard/cqb-rs"

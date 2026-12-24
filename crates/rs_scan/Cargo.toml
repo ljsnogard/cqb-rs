@@ -1,0 +1,10 @@
+[package]
+edition = "2024"
+name = "cqb_rs_scan"
+version = "0.1.0"
+
+description = "Tools of CQB to scan and index Rust source code."
+repository = "https://github.com/ljsnogard/cqb-rs"
+
+[dependencies]
+cqb_core = { path = "../cqb_core" }

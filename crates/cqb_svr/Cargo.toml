@@ -1,0 +1,7 @@
+[package]
+edition = "2024"
+name = "cqb_svr"
+version = "0.1.0"
+
+description = "CQB Service Damon"
+repository = "https://github.com/ljsnogard/cqb-rs"

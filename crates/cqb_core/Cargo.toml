@@ -5,3 +5,10 @@ version = "0.1.0"
 
 description = "Core of Code Query Base"
 repository = "https://github.com/ljsnogard/cqb-rs"
+
+[dependencies]
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+] }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }

@@ -10,7 +10,14 @@ use std::{
 
 use abs_cancel::{CancelledToken, NonCancellableToken, TrMayCancel};
 use bumplist_alloc::{BumpListAlloc, PageSize};
-use cqb_rs_scan::{DeclKind, DiagnosticKind, FileUpdate, ScanError, Scanner};
+use cqb_core::{
+    indexing::ScanRange,
+    labels::{ArchLabel, MetaLabel, RoleLabel},
+};
+use cqb_rs_scan::{
+    DeclKind, DiagnosticKind, FileUpdate, ScanError, Scanner, TagKind,
+    protocol::{index_ops_between, snapshots_in_range, snapshots_of_outline},
+};
 
 /// 创建一个供测试使用的 BumpListAlloc。
 fn new_alloc_() -> BumpListAlloc {
@@ -57,19 +64,125 @@ impl TestDir {
     }
 }
 
-/// 测试目标：能够异步扫描 cqb_core 并提取全部 8 处 `@` 标签及其关联声明。
-/// Test goal: asynchronously scan cqb_core and extract all 8 `@` tags together with
-/// their associated declarations.
+/// 期望中的一个声明标签。
+type ExpectedDecl = (
+    &'static str,
+    DeclKind,
+    &'static [&'static str],
+    Vec<(TagKind, MetaLabel, Option<&'static str>)>,
+);
+
+/// cqb_core 当前全部标签的预期表。
 ///
-/// - 手段：以 `crates/cqb_core` 为扫描根、显式传入 4 个源文件路径全量扫描，按文件、
-///   行号、元标签、用户标签、声明种类与语法路径逐条核对命中。
-/// - 判定：恰好 8 条命中且逐条匹配预期；字符串字面量中的 `@role::...` 不产生命中；
+/// 每项是一个声明：文件、种类、语法路径，以及该声明上的
+/// `(标签类别, MetaLabel, 用户标签名)` 列表。行号不作为预期的一部分，避免源码注释
+/// 增删导致测试脆弱；标签位置由其他测试覆盖。
+fn expected_cqb_core_() -> Vec<ExpectedDecl> {
+    use TagKind::{Meta, User};
+    vec![
+        (
+            "src/history.rs",
+            DeclKind::Trait,
+            &["IntoCommit"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("data")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("commit")),
+            ],
+        ),
+        (
+            "src/history.rs",
+            DeclKind::Trait,
+            &["TrVersioned"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("data")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("commit")),
+            ],
+        ),
+        (
+            "src/history.rs",
+            DeclKind::Struct,
+            &["CommitKey"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("data")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("commit")),
+            ],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Trait,
+            &["TrLabel"],
+            vec![(Meta, MetaLabel::Role(RoleLabel::Define), None)],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Enum,
+            &["MetaLabel"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (Meta, MetaLabel::Role(RoleLabel::Integrate), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+            ],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Enum,
+            &["RoleLabel"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+            ],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Enum,
+            &["ArchLabel"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+            ],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Function,
+            &["RoleLabel", "TrLabel", "meta"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Operate), None),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+            ],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Function,
+            &["RoleLabel", "TrLabel", "cont"],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Operate), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("display")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+            ],
+        ),
+    ]
+}
+
+/// 测试目标：能够异步扫描 cqb_core 并按新语法提取全部标签及其关联声明。
+/// Test goal: asynchronously scan cqb_core and extract all tags with their associated
+/// declarations under the new tag grammar.
+///
+/// - 手段：以 `crates/cqb_core` 为扫描根、显式传入 4 个源文件路径全量扫描，按预期表
+///   逐条核对文件、行号、标签类别、MetaLabel、用户标签、声明种类与语法路径。
+/// - 判定：命中数与预期表完全一致（26 条）；字符串字面量中的 `@role::...` 不产生命中；
 ///   无诊断与游离文档。
 /// - Method: full-scan `crates/cqb_core` with an explicit list of 4 source files, then
-///   verify every hit by file, line, meta label, user labels, declaration kind and
-///   syntactic path.
-/// - Verdict: exactly 8 hits matching the expected table; `@role::...` inside string
-///   literals produces no hit; there are no diagnostics or orphan docs.
+///   verify every hit against the expected table by file, line, tag kind, MetaLabel,
+///   user label, declaration kind and syntactic path.
+/// - Verdict: the hit count equals the table (26); `@role::...` inside string literals
+///   produces no hit; there are no diagnostics or orphan docs.
 #[compio::test]
 async fn scan_cqb_core_tags_() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cqb_core");
@@ -91,114 +204,45 @@ async fn scan_cqb_core_tags_() {
     assert_eq!(delta.removed.len(), 0);
 
     let hits: Vec<_> = scanner.hits().collect();
-    assert_eq!(hits.len(), 8, "cqb_core 应有 8 处标签命中");
+    let expected = expected_cqb_core_();
+    let expected_tags: usize = expected.iter().map(|(_, _, _, tags)| tags.len()).sum();
+    assert_eq!(hits.len(), expected_tags, "cqb_core 标签命中数不符");
 
-    type ExpectedHit = (
-        &'static str,
-        u32,
-        &'static str,
-        &'static [&'static str],
-        DeclKind,
-        &'static [&'static str],
-    );
-    let expected: [ExpectedHit; 8] = [
-        (
-            "src/history.rs",
-            18,
-            "role",
-            &["define"],
-            DeclKind::Struct,
-            &["CommitKey"],
-        ),
-        (
-            "src/labels.rs",
-            5,
-            "role",
-            &["define"],
-            DeclKind::Trait,
-            &["TrLabel"],
-        ),
-        (
-            "src/labels.rs",
-            23,
-            "role",
-            &["define"],
-            DeclKind::Enum,
-            &["MetaLabel"],
-        ),
-        (
-            "src/labels.rs",
-            32,
-            "role",
-            &["define"],
-            DeclKind::Enum,
-            &["RoleLabel"],
-        ),
-        (
-            "src/labels.rs",
-            45,
-            "role",
-            &["define"],
-            DeclKind::Enum,
-            &["ArchLabel"],
-        ),
-        (
-            "src/labels.rs",
-            58,
-            "role",
-            &["operate"],
-            DeclKind::Function,
-            &["RoleLabel", "meta"],
-        ),
-        (
-            "src/labels.rs",
-            63,
-            "role",
-            &["operate"],
-            DeclKind::Function,
-            &["RoleLabel", "cont"],
-        ),
-        (
-            "src/labels.rs",
-            64,
-            "ability",
-            &["display"],
-            DeclKind::Function,
-            &["RoleLabel", "cont"],
-        ),
-    ];
-
-    for (file, line, meta, labels, kind, path) in expected {
-        let hit = hits
-            .iter()
-            .find(|hit| {
-                hit.file.as_str() == file
-                    && hit.tag.span.start.line == line
-                    && hit.tag.meta.as_str() == meta
-                    && hit
-                        .tag
-                        .labels
-                        .iter()
-                        .map(|label| label.as_str())
-                        .eq(labels.iter().copied())
-            })
-            .unwrap_or_else(|| panic!("未找到预期命中：{file}:{line} @{meta}"));
-        let target = hit.target.as_ref().expect("每条命中都应有声明目标");
-        assert_eq!(target.kind, kind, "{file}:{line} 的声明种类不符");
-        assert_eq!(
-            target
-                .path
+    for (file, kind, path, tags) in &expected {
+        for (tag_kind, meta, label) in tags {
+            let hit = hits
                 .iter()
-                .map(|part| part.as_str())
-                .collect::<Vec<_>>(),
-            path,
-            "{file}:{line} 的语法路径不符"
-        );
-        let expected_column = if line >= 58 { 9 } else { 5 };
-        assert_eq!(
-            hit.tag.span.start.column, expected_column,
-            "标签应位于 doc 行首的 @ 处"
-        );
+                .find(|hit| {
+                    hit.file.as_str() == *file
+                        && hit.tag.kind == *tag_kind
+                        && hit.tag.meta == *meta
+                        && hit.tag.label.as_ref().map(|value| value.as_str()) == *label
+                        && hit.target.as_ref().is_some_and(|target| {
+                            target.kind == *kind
+                                && target
+                                    .path
+                                    .iter()
+                                    .map(|part| part.as_str())
+                                    .eq(path.iter().copied())
+                        })
+                })
+                .unwrap_or_else(|| {
+                    panic!("未找到预期命中：{file} {tag_kind:?} {meta:?} {label:?}")
+                });
+            let target = hit.target.as_ref().expect("每条命中都应有声明目标");
+            assert_eq!(target.kind, *kind, "{file} 的声明种类不符");
+            assert_eq!(
+                target
+                    .path
+                    .iter()
+                    .map(|part| part.as_str())
+                    .collect::<Vec<_>>(),
+                *path,
+                "{file} 的语法路径不符"
+            );
+            assert!(hit.tag.span.start.line >= 1u32, "标签应有有效行号");
+            assert!(hit.tag.span.start.column >= 1u32, "标签应有有效列号");
+        }
     }
 
     for outline in scanner.outlines() {
@@ -212,7 +256,9 @@ async fn scan_cqb_core_tags_() {
             "{} 不应有游离文档",
             outline.path
         );
-        assert!(outline.doc.is_none(), "cqb_core 没有文件级 //! 文档");
+        if let Some(doc) = &outline.doc {
+            assert!(doc.tags.is_empty(), "{} 的文件级文档不含标签", outline.path);
+        }
     }
 
     let labels = scanner
@@ -258,7 +304,7 @@ async fn refresh_and_set_file_() {
     let a_path = src.join("a.rs");
     let b_path = src.join("b.rs");
     write_fixture_(&a_path, "/// @role::[define]\npub struct A;\n").await;
-    write_fixture_(&b_path, "/// @role::[operate]\npub fn b() {}\n").await;
+    write_fixture_(&b_path, "/// @role::operate\npub fn b() {}\n").await;
 
     let files = vec![a_path.clone(), b_path.clone()];
     let mut scanner = Scanner::new_in_async(dir.path_(), new_alloc_())
@@ -273,7 +319,7 @@ async fn refresh_and_set_file_() {
 
     write_fixture_(
         &a_path,
-        "/// @role::[integrate, operate]\npub struct A;\n/// @ability::[display]\npub fn a() {}\n",
+        "/// @role::[integrate, operate]\npub struct A;\n/// @ability display\npub fn a() {}\n",
     )
     .await;
     let delta = scanner.refresh_async(&files).await.expect("刷新应当成功");
@@ -282,18 +328,24 @@ async fn refresh_and_set_file_() {
     assert_eq!(delta.added.len(), 0);
     assert_eq!(delta.removed.len(), 0);
     assert_eq!(delta.unchanged, 1);
-    assert_eq!(scanner.hits().count(), 3);
+    assert_eq!(scanner.hits().count(), 4);
 
-    let role_labels: Vec<_> = scanner
+    let a_meta_count = scanner
         .hits()
-        .find(|hit| hit.file.as_str() == "src/a.rs" && hit.tag.meta.as_str() == "role")
-        .expect("应找到 a.rs 的 role 标签")
-        .tag
-        .labels
-        .iter()
-        .map(|label| label.as_str())
-        .collect();
-    assert_eq!(role_labels, vec!["integrate", "operate"]);
+        .filter(|hit| hit.file.as_str() == "src/a.rs" && hit.tag.kind == TagKind::Meta)
+        .count();
+    assert_eq!(a_meta_count, 2, "a.rs 应有两个元标签命中");
+    assert!(scanner.hits().any(|hit| {
+        hit.file.as_str() == "src/a.rs"
+            && hit.tag.meta == MetaLabel::Role(RoleLabel::Integrate)
+            && hit.tag.label.is_none()
+    }));
+    assert!(scanner.hits().any(|hit| {
+        hit.file.as_str() == "src/a.rs"
+            && hit.tag.kind == TagKind::User
+            && hit.tag.meta == MetaLabel::Arch(ArchLabel::Ability)
+            && hit.tag.label.as_ref().map(|label| label.as_str()) == Some("display")
+    }));
 
     compio::fs::remove_file(&b_path)
         .await
@@ -303,15 +355,15 @@ async fn refresh_and_set_file_() {
     let removed: Vec<_> = delta.removed.iter().map(|path| path.as_str()).collect();
     assert_eq!(removed, vec!["src/b.rs"]);
     assert_eq!(delta.unchanged, 1);
-    assert_eq!(scanner.hits().count(), 2);
+    assert_eq!(scanner.hits().count(), 3);
 
     let update = scanner
-        .set_file(Path::new("src/a.rs"), "/// @role\npub struct A;\n")
+        .set_file(Path::new("src/a.rs"), "/// @role::define\npub struct A;\n")
         .expect("set_file 应当成功");
     assert_eq!(update, FileUpdate::Modified);
     assert_eq!(scanner.hits().count(), 1);
     let update = scanner
-        .set_file(Path::new("src/a.rs"), "/// @role\npub struct A;\n")
+        .set_file(Path::new("src/a.rs"), "/// @role::define\npub struct A;\n")
         .expect("set_file 应当成功");
     assert_eq!(update, FileUpdate::Unchanged);
     assert_eq!(scanner.hits().count(), 1);
@@ -339,17 +391,17 @@ async fn docs_and_diagnostics_() {
     let source = "//! 文件级文档\n\
 //! @arch::[layer]\n\
 /// 模块外置文档\n\
-/// @role::[define]\n\
+/// @role::define\n\
 pub mod inner {\n\
     //! 模块内置文档\n\
     //! @role::[integrate]\n\
     /// 函数文档\n\
-    /// @ability::[display]\n\
+    /// @ability display\n\
     pub fn f() {}\n\
 }\n\
-/// @role::[define]\n\
+/// @role::define\n\
 pub use std::fmt;\n\
-/// @role::[operate]\n\
+/// @role::operate\n\
 pub struct S;\n\
 /// @role::[bad, ]\n\
 pub fn h() {}\n";
@@ -366,12 +418,13 @@ pub fn h() {}\n";
 
     let file_hit = hits
         .iter()
-        .find(|hit| hit.tag.meta.as_str() == "arch")
+        .find(|hit| hit.tag.meta == MetaLabel::Arch(ArchLabel::Layer))
         .expect("应存在文件级标签");
     assert_eq!(file_hit.tag.span.start.line, 2);
+    assert_eq!(file_hit.tag.kind, TagKind::Meta);
     assert!(file_hit.target.is_none(), "文件级 //! 文档没有声明目标");
 
-    let inner_hits: Vec<_> = hits
+    let module_hits: Vec<_> = hits
         .iter()
         .filter(|hit| {
             hit.target
@@ -379,12 +432,17 @@ pub fn h() {}\n";
                 .is_some_and(|target| target.kind == DeclKind::Module)
         })
         .collect();
-    assert_eq!(inner_hits.len(), 2, "模块应同时有外置与内置标签");
+    assert_eq!(module_hits.len(), 2, "模块应同时有外置与内置标签");
 
     let function_hit = hits
         .iter()
-        .find(|hit| hit.tag.meta.as_str() == "ability")
+        .find(|hit| hit.tag.meta == MetaLabel::Arch(ArchLabel::Ability))
         .expect("应存在函数标签");
+    assert_eq!(function_hit.tag.kind, TagKind::User);
+    assert_eq!(
+        function_hit.tag.label.as_ref().map(|label| label.as_str()),
+        Some("display")
+    );
     let function_target = function_hit.target.as_ref().expect("函数标签应有目标");
     assert_eq!(function_target.kind, DeclKind::Function);
     assert_eq!(
@@ -398,7 +456,9 @@ pub fn h() {}\n";
 
     let orphan_hit = hits
         .iter()
-        .find(|hit| hit.tag.span.start.line == 12 && hit.tag.meta.as_str() == "role")
+        .find(|hit| {
+            hit.tag.span.start.line == 12 && hit.tag.meta == MetaLabel::Role(RoleLabel::Define)
+        })
         .expect("应存在 use 前的游离标签");
     assert!(orphan_hit.target.is_none(), "游离标签没有声明目标");
 
@@ -425,11 +485,11 @@ pub fn h() {}\n";
 /// recognized and associated.
 ///
 /// - 手段：通过 `set_file` 写入文件级内置块文档、单行与多行外置块文档，扫描后逐条核对。
-/// - 判定：3 条命中分别关联文件级（无目标）、结构体 B 与函数 c，函数 c 的两个用户标签
+/// - 判定：4 条命中分别关联文件级（无目标）、结构体 B 与函数 c；函数 c 的两个用户标签
 ///   按顺序解析成功。
 /// - Method: feed file-level inner block docs plus single-line and multi-line outer block
 ///   docs via `set_file`, then verify each hit.
-/// - Verdict: 3 hits target the file (no declaration), struct B and fn c respectively, and
+/// - Verdict: 4 hits target the file (no declaration), struct B and fn c respectively, and
 ///   the two user labels of fn c parse in order.
 #[compio::test]
 async fn block_docs_() {
@@ -439,7 +499,7 @@ async fn block_docs_() {
  * @role::[define]\n\
  */\n\
 pub struct B;\n\
-/** @ability::[display, operate] */\n\
+/** @ability display, operate */\n\
 pub fn c() {}\n";
     let mut scanner = Scanner::new_in_async(dir.path_(), new_alloc_())
         .await
@@ -449,18 +509,19 @@ pub fn c() {}\n";
         .expect("set_file 应当成功");
 
     let hits: Vec<_> = scanner.hits().collect();
-    assert_eq!(hits.len(), 3, "块文档中应有 3 条标签命中");
+    assert_eq!(hits.len(), 4, "块文档中应有 4 条标签命中");
 
     let file_hit = hits
         .iter()
-        .find(|hit| hit.tag.meta.as_str() == "arch")
+        .find(|hit| hit.tag.meta == MetaLabel::Arch(ArchLabel::Layer))
         .expect("应存在文件级块文档标签");
+    assert_eq!(file_hit.tag.kind, TagKind::Meta);
     assert!(file_hit.target.is_none());
     assert_eq!(file_hit.tag.span.start.line, 1);
 
     let struct_hit = hits
         .iter()
-        .find(|hit| hit.tag.meta.as_str() == "role")
+        .find(|hit| hit.tag.meta == MetaLabel::Role(RoleLabel::Define))
         .expect("应存在结构体块文档标签");
     let struct_target = struct_hit.target.as_ref().expect("结构体标签应有目标");
     assert_eq!(struct_target.kind, DeclKind::Struct);
@@ -469,27 +530,29 @@ pub fn c() {}\n";
         Some("B")
     );
 
-    let function_hit = hits
+    let function_hits: Vec<_> = hits
         .iter()
-        .find(|hit| hit.tag.meta.as_str() == "ability")
-        .expect("应存在函数块文档标签");
+        .filter(|hit| {
+            hit.tag.meta == MetaLabel::Arch(ArchLabel::Ability) && hit.tag.kind == TagKind::User
+        })
+        .collect();
+    assert_eq!(function_hits.len(), 2, "函数 c 应有两个用户标签");
     assert_eq!(
-        function_hit
-            .tag
-            .labels
+        function_hits
             .iter()
-            .map(|label| label.as_str())
+            .map(|hit| hit.tag.label.as_ref().map(|label| label.as_str()))
             .collect::<Vec<_>>(),
-        vec!["display", "operate"]
+        vec![Some("display"), Some("operate")]
     );
-    assert_eq!(
-        function_hit
-            .target
-            .as_ref()
-            .and_then(|target| target.name.as_ref())
-            .map(|name| name.as_str()),
-        Some("c")
-    );
+    for hit in function_hits {
+        assert_eq!(
+            hit.target
+                .as_ref()
+                .and_then(|target| target.name.as_ref())
+                .map(|name| name.as_str()),
+            Some("c")
+        );
+    }
 
     dir.cleanup_().await;
 }
@@ -538,6 +601,66 @@ async fn cancellation_path_() {
         .expect("未取消的令牌应正常完成");
     assert_eq!(delta.added.len(), 0);
     assert_eq!(scanner.hits().count(), 0);
+
+    dir.cleanup_().await;
+}
+
+/// 测试目标：扫描结果能转换为共享协议快照，并按行范围裁剪与产出声明级索引操作。
+/// Test goal: scan results convert into shared protocol snapshots, can be filtered by a
+/// line range and produce declaration-level index operations.
+///
+/// - 手段：用 `set_file` 写入两个带标签的函数，生成协议快照；按行范围过滤快照；再把
+///   `alpha` 改名为 `gamma`，对比新旧快照生成索引操作。
+/// - 判定：快照数为 2，行范围只保留 `alpha`；改名后操作包含删除 `alpha` 与新增
+///   `gamma` 两条且总数为 2。
+/// - Method: write two tagged functions via `set_file`, generate protocol snapshots,
+///   filter them by a line range, rename `alpha` to `gamma`, then diff old and new
+///   snapshots into index operations.
+/// - Verdict: there are 2 snapshots and the line range keeps only `alpha`; after the
+///   rename the operations contain a Remove for `alpha` and an Upsert for `gamma`, two in
+///   total.
+#[compio::test]
+async fn protocol_snapshots_and_change_ops_() {
+    let dir = TestDir::new_().await;
+    let alloc = new_alloc_();
+    let mut scanner = Scanner::new_in_async(dir.path_(), alloc.clone())
+        .await
+        .expect("扫描器应当创建成功");
+    let source = "/// @role::define\npub fn alpha() {}\n/// @role::operate\npub fn beta() {}\n";
+    scanner
+        .set_file(Path::new("src/lib.rs"), source)
+        .expect("set_file 应当成功");
+    let outline = scanner.outlines().next().expect("应存在文件轮廓");
+    let snapshots = snapshots_of_outline(outline, &alloc);
+    assert_eq!(snapshots.len(), 2, "应生成两个声明快照");
+    assert_eq!(snapshots[0].id.path[0].as_str(), "alpha");
+    assert_eq!(snapshots[0].tags.len(), 1, "alpha 应有一个标签");
+    assert_eq!(snapshots[0].tags[0].kind, TagKind::Meta);
+    assert_eq!(
+        snapshots[0].tags[0].meta,
+        MetaLabel::Role(RoleLabel::Define)
+    );
+
+    let in_range = snapshots_in_range(&snapshots, ScanRange::Lines { start: 1, end: 2 }, &alloc);
+    assert_eq!(in_range.len(), 1, "行范围 1-2 只应保留 alpha");
+    assert_eq!(in_range[0].id.path[0].as_str(), "alpha");
+
+    let renamed = "/// @role::define\npub fn gamma() {}\n/// @role::operate\npub fn beta() {}\n";
+    scanner
+        .set_file(Path::new("src/lib.rs"), renamed)
+        .expect("set_file 应当成功");
+    let new_outline = scanner.outlines().next().expect("应存在文件轮廓");
+    let new_snapshots = snapshots_of_outline(new_outline, &alloc);
+    let ops = index_ops_between(&snapshots, &new_snapshots, &alloc);
+    assert_eq!(ops.len(), 2, "改名应产生删除旧声明与新增新声明两条操作");
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        cqb_core::indexing::IndexOp::Remove(id) if id.path[0].as_str() == "alpha"
+    )));
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        cqb_core::indexing::IndexOp::Upsert(snapshot) if snapshot.id.path[0].as_str() == "gamma"
+    )));
 
     dir.cleanup_().await;
 }

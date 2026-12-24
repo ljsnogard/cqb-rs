@@ -8,50 +8,26 @@ use core::{alloc::Allocator, fmt};
 
 use abs_str::String as AbsString;
 
+pub use cqb_core::indexing::{DeclKind, TagKind};
+use cqb_core::labels::MetaLabel;
+
 use crate::span::{SourcePath, SourceSpan};
 
-/// Rust 声明的种类。
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum DeclKind {
-    /// 函数、方法或 trait 中的函数签名。
-    Function,
-    /// 结构体。
-    Struct,
-    /// 枚举。
-    Enum,
-    /// union。
-    Union,
-    /// trait。
-    Trait,
-    /// 类型别名。
-    TypeAlias,
-    /// 常量。
-    Const,
-    /// 静态变量。
-    Static,
-    /// 模块。
-    Module,
-    /// impl 块。
-    Impl,
-    /// `macro_rules!` 宏定义。
-    Macro,
-}
-
-/// 一条符合标签语法的 `@` 标签。
+/// 一条展开后的 `@` 标签。
 ///
-/// 语法为 `@` + 元标签（小写标识符）+ 可选的 `::` 与用户标签列表；用户标签列表
-/// 可以是单个标识符，也可以是 `[a, b, ...]`。换行终结一个标签语法单元。
+/// 元标签 `@role::[define, operate]` 展开为两条 `TagKind::Meta`；用户标签
+/// `@domain document, comment` 展开为两条 `TagKind::User`。`meta` 使用
+/// [`MetaLabel`]，用户标签的具体标签名放在 `label` 中。
 ///
 /// @role::define
 /// @domain tag
 pub struct Tag<A: Allocator = Global> {
-    /// 元标签，例如 `@role::[define]` 中的 `role`。
-    pub meta: AbsString<A>,
-    /// 用户标签列表，例如 `@role::[define, integrate]` 中的 `define` 与 `integrate`。
-    /// `@role` 这种不带列表的标签对应空列表。
-    pub labels: Vec<AbsString<A>, A>,
-    /// 标签原文，例如 `@role::[define]`。
-    pub raw: AbsString<A>,
+    /// 标签类别。
+    pub kind: TagKind,
+    /// 元标签部分。
+    pub meta: MetaLabel,
+    /// 用户标签名；元标签为 `None`。
+    pub label: Option<AbsString<A>>,
     /// 标签在源码中的位置。
     pub span: SourceSpan<A>,
 }
@@ -59,9 +35,9 @@ pub struct Tag<A: Allocator = Global> {
 impl<A: Allocator + Clone> Clone for Tag<A> {
     fn clone(&self) -> Self {
         Self {
-            meta: self.meta.clone(),
-            labels: self.labels.clone(),
-            raw: self.raw.clone(),
+            kind: self.kind,
+            meta: self.meta,
+            label: self.label.clone(),
             span: self.span.clone(),
         }
     }
@@ -70,9 +46,9 @@ impl<A: Allocator + Clone> Clone for Tag<A> {
 impl<A: Allocator> fmt::Debug for Tag<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Tag")
+            .field("kind", &self.kind)
             .field("meta", &self.meta)
-            .field("labels", &self.labels)
-            .field("raw", &self.raw)
+            .field("label", &self.label)
             .field("span", &self.span)
             .finish()
     }

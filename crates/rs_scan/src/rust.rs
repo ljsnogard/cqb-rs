@@ -20,7 +20,7 @@ use crate::{
 ///
 /// @role::operate
 /// @ability scan
-/// @domain tree-sitter
+/// @domain tree_sitter
 fn item_kind_(kind: &str) -> Option<DeclKind> {
     match kind {
         "function_item" | "function_signature_item" => Some(DeclKind::Function),
@@ -195,6 +195,11 @@ fn build_item_<A: Allocator + Clone>(
     }
     if let Some(name) = &name {
         path.push(name.clone());
+    }
+    if kind == DeclKind::Impl
+        && let Some(trait_node) = node.child_by_field_name("trait")
+    {
+        path.push(impl_type_name_(trait_node, source_, alloc_));
     }
 
     let span = SourceSpan::from_range_(

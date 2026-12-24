@@ -8,14 +8,26 @@ repository = "https://github.com/ljsnogard/cqb-rs"
 
 [dependencies]
 abs_cancel = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+    "driver-std",
+] }
 abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
     "str_alloc",
 ] }
 bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
-compio = { version = "0.19.*", features = ["fs", "runtime"] }
+compio = { version = "0.19.*", features = ["fs", "io", "net", "runtime"] }
+cqb_core = { path = "../cqb_core" }
 gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
+glob = "0.3"
+json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 tree-sitter = "0.27.3"
 tree-sitter-rust = "0.24.2"
 
 [dev-dependencies]
-compio = { version = "0.19.*", features = ["fs", "macros", "runtime"] }
+compio = { version = "0.19.*", features = ["fs", "io", "macros", "net", "runtime", "time"] }
+
+[[bin]]
+name = "rs_scan"
+path = "src/main.rs"

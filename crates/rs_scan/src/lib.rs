@@ -2,8 +2,10 @@
 //!
 //! # 扫描内容
 //!
-//! - doc comment 中以 `@` 开头的标签行，语法为 `@` + 小写元标签 + 可选
-//!   `::` 与用户标签列表（单个标识符，或 `[a, b, ...]`）；
+//! - doc comment 中以 `@` 开头的标签行：
+//!   - `@role::[define, operate]` 是元标签列表，展开为多个元标签；
+//!   - `@domain document, comment` 是用户标签列表（逗号分隔，允许尾逗号）；
+//!   - 元标签与用户标签都统一成 `TagKind` + [`cqb_core::labels::MetaLabel`] + 用户名；
 //! - 标签所在的文档块、字节范围与 1-based 行列号；
 //! - 文档关联的 Rust 声明（类型、函数、模块等）及其文件内语法路径；
 //! - 每个文件的代码轮廓，供增量重建使用。
@@ -54,7 +56,14 @@
 //!     .may_cancel_with(NonCancellableToken::new())
 //!     .await?;
 //! for hit in scanner.hits() {
-//!     println!("{}: {}", hit.file.as_str(), hit.tag.raw.as_str());
+//!     println!(
+//!         "{}:{} {:?} {:?} {:?}",
+//!         hit.file.as_str(),
+//!         hit.tag.span.start.line,
+//!         hit.tag.kind,
+//!         hit.tag.meta,
+//!         hit.tag.label.as_ref().map(|label| label.as_str()),
+//!     );
 //! }
 //! # Ok(())
 //! # }
@@ -68,9 +77,11 @@ mod doc;
 mod error;
 mod model;
 mod project;
+pub mod protocol;
 mod rust;
 mod span;
 
+pub use cqb_core::{indexing::TagKind, labels::MetaLabel};
 pub use error::ScanError;
 pub use model::{
     DeclKind, DeclTarget, DiagnosticKind, DocBlock, FileFingerprint, FileOutline, FileUpdate,

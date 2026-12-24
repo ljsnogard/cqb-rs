@@ -7,4 +7,9 @@ description = "Tools of CQB to scan and index Rust source code."
 repository = "https://github.com/ljsnogard/cqb-rs"
 
 [dependencies]
-cqb_core = { path = "../cqb_core" }
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+] }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
+tree-sitter = "0.27.3"
+tree-sitter-rust = "0.24.2"

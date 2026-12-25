@@ -18,6 +18,89 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
 - 每个版本保存完整行集；增量通过克隆父版本行再应用键级幂等的 Added/Removed/Updated/
   Moved/Renamed 变化实现，事务内原子切换当前版本。
 
+## Turso 表结构
+
+schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使用
+`CREATE ... IF NOT EXISTS`；`IndexDb::open` 与 `migrate()` 会重复执行 `ensure_schema_()`。
+当前共有 4 张表、1 个 FTS 索引和 5 个普通索引。
+
+### `versions`
+
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | INTEGER | 自增版本号，主键 |
+| `repo` | TEXT | 仓库标识 |
+| `branch` | TEXT | 分支名 |
+| `commit_id` | TEXT | 提交号；工作区快照可为 NULL |
+| `parent_commit` | TEXT | 父提交号，可为 NULL |
+| `created_at` | INTEGER | Unix 秒 |
+| `workspace` | INTEGER | 是否工作区快照（0/1） |
+| `check_status` | TEXT | `passed`/`failed`/`skipped` |
+| `is_current` | INTEGER | 当前版本指针（0/1） |
+
+### `symbols`
+
+列：`version_id`、`key`、`file`、`kind`、`path`、`name`、`full_path`、`crate_name`、
+`module_path`、`visibility`、`signature`、`doc`、`tags_text`、`fingerprint`、
+`span_start_byte`、`span_end_byte`、`start_line`、`start_col`、`end_line`、`end_col`。
+主键 `(version_id, key)`。
+
+- `key` = `file \x1e kind \x1e path`；`path` 的段用 `\x1f` 连接，`kind` 使用声明种类线上名
+  （`function`/`struct`/`enum`/`union`/`trait`/`type_alias`/`const`/`static`/`module`/
+  `impl`/`macro`）；
+- `module_path` 用 `::` 连接；`fingerprint` 以十进制文本保存 u64；
+- `tags_text` 把该符号的标签文本折叠进 FTS，用于全文检索；结构化标签仍存 `tags` 表。
+
+### `tags`
+
+列：`version_id`、`symbol_key`、`tag_index`、`kind`、`meta`、`label`、`file`、
+`start_byte`、`end_byte`、`start_line`、`start_col`、`end_line`、`end_col`。
+主键 `(version_id, symbol_key, tag_index)`。
+
+- `symbol_key` 引用 `symbols.key`；`kind` 为 `meta`（元标签）或 `user`（用户标签）；
+- `meta` 是 `MetaLabel` 线上名（如 `role::define`、`arch::domain`）；
+- `label` 是用户标签名（元标签为 NULL），位置列记录标签原文 span。
+
+### `relations`
+
+列：`version_id`、`relation_key`、`source_key`、`kind`、`target_kind`、`target_ref`、
+`resolution`、`span_file`、`start_byte`、`end_byte`、`start_line`、`start_col`、
+`end_line`、`end_col`。主键 `(version_id, relation_key)`。
+
+- `source_key` 引用 `symbols.key`；
+- `kind` 是关系种类线上名：`contains`/`impl`/`uses`/`calls`/`type_ref`/`depends`/
+  `type_contains`/`signature_depends`/`type_depends`/`external_depends`；
+- `target_kind` 为 `symbol` 或 `external`；`target_kind = symbol` 时 `target_ref` 是符号
+  存储键，`external` 时是外部 crate 根名（resolution=external）或原始路径诊断文本
+  （resolution=unresolved）；
+- `resolution` 为 `resolved`（目标符号存在）、`external`（已归一化外部 crate）或
+  `unresolved`（未解析诊断，不是正式依赖边）；
+- `relation_key` 由 `source_key`、`kind`、`target_kind`、`target_ref`、`span_file` 与
+  起止字节/行列组成，字段间以 `\x1d` 分隔，用于同版本内的去重与增量键；
+- 表内**没有 weight/version 之外的额外元数据列**；分析时的边权重（如按关系种类加权、
+  按 `(source,target,kind)` 聚合计数）由查询侧根据这些行计算。
+
+### 索引
+
+| 名称 | 定义 |
+| --- | --- |
+| `symbols_fts` | `symbols USING fts (name, full_path, signature, doc, tags_text)`（Turso FTS 索引，不是 SQLite FTS5 虚拟表） |
+| `versions_current` | `versions (is_current)` |
+| `symbols_full_path` | `symbols (version_id, full_path)` |
+| `symbols_file` | `symbols (version_id, file)` |
+| `tags_symbol` | `tags (version_id, symbol_key)` |
+| `relations_source` | `relations (version_id, source_key)` |
+
+### 格式稳定性
+
+当前 v0.1.0（Issue #1 后）的物理表列与索引没有变化：Issue #1 新增的关系种类与
+`RelationResolution::External` 只是既有文本列的新枚举值；旧数据库可直接打开，旧版本的
+快照仍按原样可读，重建索引后才会产生新语义关系。但当前没有 `schema_version` 表或
+`PRAGMA user_version`，`migrate()` 等价于重复执行 `CREATE ... IF NOT EXISTS`，不会对
+已有表做 `ALTER`。因此目前可把上述表结构/键编码视为当前版本的事实约定，但尚不是带版本
+号与升级迁移承诺的稳定外部格式；若后续新增列、表或改变键编码，需要显式迁移与兼容性
+说明。
+
 ## API
 
 - 生命周期：`IndexDb::open(path)`（自动建表/迁移）、`open_in_memory()`、`migrate()`；

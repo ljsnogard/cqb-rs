@@ -23,7 +23,7 @@ use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
         DeclKind, ErrorResponse, QueryRequest, QueryResponse, QueryResult, RelationHit,
-        RelationKind, SymbolSnapshot, TagKind,
+        RelationKind, RelationResolution, RelationTarget, SymbolSnapshot, TagKind,
     },
     labels::{ArchLabel, MetaLabel},
 };
@@ -51,6 +51,7 @@ struct TypeNode_ {
     full_path_: String,
     name_: String,
     kind_: DeclKind,
+    external_: bool,
     layer_: Option<String>,
     domain_: Option<String>,
     x_: f64,
@@ -70,6 +71,7 @@ struct EdgeData_ {
 struct GraphStats_ {
     total_symbols_: usize,
     type_nodes_: usize,
+    external_nodes_: usize,
     relations_fetched_: usize,
     edges_aggregated_: usize,
     skipped_unresolved_target_: usize,
@@ -407,6 +409,7 @@ fn build_graph_(
             full_path_: symbol.full_path.as_str().to_string(),
             name_: symbol.name.as_str().to_string(),
             kind_: symbol.id.kind,
+            external_: false,
             layer_: arch_tag_(symbol, ArchLabel::Layer),
             domain_: arch_tag_(symbol, ArchLabel::Domain),
             x_: 0.0,
@@ -453,6 +456,8 @@ fn build_graph_(
         relations_fetched_: relations_.len(),
         ..GraphStats_::default()
     };
+    let mut external_nodes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen_external_hits: HashSet<(usize, usize, String, u64, u64)> = HashSet::new();
     for hit in relations_ {
         let Some(src) = owner_of_(&hit.source, &type_paths, &type_names) else {
             stats.skipped_source_owner_ += 1;
@@ -462,25 +467,70 @@ fn build_graph_(
                 .or_insert(0usize) += 1;
             continue;
         };
-        let Some(target) = hit.target.as_ref() else {
-            stats.skipped_unresolved_target_ += 1;
-            continue;
+        let (dst, edge_kind) = match &hit.relation.target {
+            RelationTarget::External(crate_name)
+                if hit.relation.resolution == RelationResolution::External =>
+            {
+                let name = crate_name.as_str().to_string();
+                let index = if let Some(&index) = external_nodes.get(&name) {
+                    index
+                } else {
+                    let index = nodes.len();
+                    nodes.push(TypeNode_ {
+                        full_path_: name.clone(),
+                        name_: name.clone(),
+                        kind_: DeclKind::Module,
+                        external_: true,
+                        layer_: None,
+                        domain_: None,
+                        x_: 0.0,
+                        y_: 0.0,
+                    });
+                    external_nodes.insert(name, index);
+                    index
+                };
+                (index, RelationKind::ExternalDepends)
+            }
+            RelationTarget::External(_) => {
+                stats.skipped_unresolved_target_ += 1;
+                continue;
+            }
+            RelationTarget::Symbol(_) => {
+                let Some(target) = hit.target.as_ref() else {
+                    stats.skipped_unresolved_target_ += 1;
+                    continue;
+                };
+                let Some(dst) = owner_of_(target, &type_paths, &type_names) else {
+                    stats.skipped_target_owner_ += 1;
+                    *stats
+                        .target_skip_kinds_
+                        .entry(format!("{:?}", target.id.kind))
+                        .or_insert(0usize) += 1;
+                    continue;
+                };
+                (dst, hit.relation.kind)
+            }
         };
-        let Some(dst) = owner_of_(target, &type_paths, &type_names) else {
-            stats.skipped_target_owner_ += 1;
-            *stats
-                .target_skip_kinds_
-                .entry(format!("{:?}", target.id.kind))
-                .or_insert(0usize) += 1;
-            continue;
-        };
+        if edge_kind == RelationKind::ExternalDepends {
+            let key = (
+                src,
+                dst,
+                hit.relation.span.file.as_str().to_string(),
+                hit.relation.span.range.start,
+                hit.relation.span.range.end,
+            );
+            if !seen_external_hits.insert(key) {
+                continue;
+            }
+        }
         if src == dst {
             stats.self_edges_ += 1;
         }
         *edge_counts
-            .entry((src, dst, hit.relation.kind))
+            .entry((src, dst, edge_kind))
             .or_insert(0u64) += 1;
     }
+    stats.external_nodes_ = external_nodes.len();
     let edges: Vec<EdgeData_> = edge_counts
         .into_iter()
         .map(|((src, dst, kind), count)| EdgeData_ {
@@ -736,6 +786,14 @@ fn relation_style_(kind_: RelationKind) -> (&'static str, &'static str, &'static
         RelationKind::Impl => ("impl", "实现 Impl", "#7c3aed"),
         RelationKind::Contains => ("contains", "包含 Contains", "#64748b"),
         RelationKind::Depends => ("depends", "依赖 Depends", "#0891b2"),
+        RelationKind::TypeContains => ("type_contains", "类型包含 TypeContains", "#0ea5e9"),
+        RelationKind::SignatureDepends => {
+            ("signature_depends", "签名依赖 SignatureDepends", "#f97316")
+        }
+        RelationKind::TypeDepends => ("type_depends", "类型依赖 TypeDepends", "#e11d48"),
+        RelationKind::ExternalDepends => {
+            ("external_depends", "外部依赖 ExternalDepends", "#475569")
+        }
     }
 }
 
@@ -834,6 +892,9 @@ fn render_svg_(
         ColorBy_::Kind => {
             let mut kinds: BTreeSet<&'static str> = BTreeSet::new();
             for node in nodes_ {
+                if node.external_ {
+                    continue;
+                }
                 let (kind, color) = kind_style_(node.kind_);
                 kinds.insert(kind);
                 node_legend.push((kind.to_string(), color.to_string()));
@@ -856,6 +917,9 @@ fn render_svg_(
                 node_legend.push((value, PALETTE_[index % PALETTE_.len()].to_string()));
             }
         }
+    }
+    if nodes_.iter().any(|node| node.external_) {
+        node_legend.push(("external crate".to_string(), "#334155".to_string()));
     }
     let mut edge_legend: Vec<(String, String)> = Vec::new();
     let mut edge_kinds: BTreeSet<RelationKind> = BTreeSet::new();
@@ -921,8 +985,9 @@ fn render_svg_(
     let mut ly = 58.0_f64;
     let _ = writeln!(
         svg,
-        r##"<text x="32" y="{ly:.1}" class="legend"><tspan font-weight="700">类型节点</tspan>：{n} 个类型（{s}），{e} 条聚合关系边；{drawn} 条关系已映射</text>"##,
+        r##"<text x="32" y="{ly:.1}" class="legend"><tspan font-weight="700">类型节点</tspan>：{n} 个类型 + {x} 个外部 crate（{s} 个符号），{e} 条聚合关系边；{drawn} 条关系已映射</text>"##,
         n = stats_.type_nodes_,
+        x = stats_.external_nodes_,
         s = stats_.total_symbols_,
         e = stats_.edges_aggregated_,
         drawn = stats_.relations_fetched_
@@ -1094,20 +1159,24 @@ fn render_svg_(
     // Type nodes + labels.
     for (index, node) in nodes_.iter().enumerate() {
         let (x, y) = positions[index];
-        let fill = match color_by_ {
-            ColorBy_::Kind => kind_style_(node.kind_).1.to_string(),
-            ColorBy_::Layer => node
-                .layer_
-                .as_ref()
-                .and_then(|value| tag_colors.get(value))
-                .cloned()
-                .unwrap_or_else(|| "#94a3b8".to_string()),
-            ColorBy_::Domain => node
-                .domain_
-                .as_ref()
-                .and_then(|value| tag_colors.get(value))
-                .cloned()
-                .unwrap_or_else(|| "#94a3b8".to_string()),
+        let fill = if node.external_ {
+            "#334155".to_string()
+        } else {
+            match color_by_ {
+                ColorBy_::Kind => kind_style_(node.kind_).1.to_string(),
+                ColorBy_::Layer => node
+                    .layer_
+                    .as_ref()
+                    .and_then(|value| tag_colors.get(value))
+                    .cloned()
+                    .unwrap_or_else(|| "#94a3b8".to_string()),
+                ColorBy_::Domain => node
+                    .domain_
+                    .as_ref()
+                    .and_then(|value| tag_colors.get(value))
+                    .cloned()
+                    .unwrap_or_else(|| "#94a3b8".to_string()),
+            }
         };
         let mut label = node.name_.clone();
         if label.chars().count() > 28 {
@@ -1132,16 +1201,33 @@ fn render_svg_(
         if let Some(domain) = &node.domain_ {
             let _ = write!(tags, "domain={domain} ");
         }
-        let title = format!(
-            "{}\nkind={:?}\n{}",
-            node.full_path_,
-            node.kind_,
-            if tags.is_empty() {
-                "（无 arch 标签）"
-            } else {
-                tags.trim()
-            }
-        );
+        let title = if node.external_ {
+            format!("{}\n外部 crate（遍历终点）", node.full_path_)
+        } else {
+            format!(
+                "{}\nkind={:?}\n{}",
+                node.full_path_,
+                node.kind_,
+                if tags.is_empty() {
+                    "（无 arch 标签）"
+                } else {
+                    tags.trim()
+                }
+            )
+        };
+        if node.external_ {
+            let _ = writeln!(
+                svg,
+                r##"<g class="node external-node"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="2" fill="{fill}" stroke="#ffffff" stroke-width="1.2"/><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
+                xml_escape_(&title),
+                x - node_r,
+                y - node_r,
+                node_r * 2.0,
+                node_r * 2.0,
+                xml_escape_(&label)
+            );
+            continue;
+        }
         let _ = writeln!(
             svg,
             r##"<g class="node"><title>{}</title><circle cx="{x:.1}" cy="{y:.1}" r="{node_r}" fill="{fill}" stroke="#ffffff" stroke-width="1.2"/><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
@@ -1276,6 +1362,125 @@ mod tests_ {
         assert_eq!(
             xml_escape_("<a & \"b\" 'c'>"),
             "&lt;a &amp; &quot;b&quot; &apos;c&apos;&gt;"
+        );
+    }
+
+    /// 测试目标：图构建消费新语义关系并创建外部 crate 节点，SVG 包含对应关系颜色与外部节点。
+    /// Test goal: graph building consumes new semantic relations and creates external crate
+    /// nodes, and the SVG contains the matching relation colors and external nodes.
+    ///
+    /// - 手段：构造两个项目类型与 TypeContains/TypeDepends/TypeRef->External("std") 关系，
+    ///   调用 `build_graph_`、`layout_radial_` 与 `render_svg_`，并检查新关系样式函数。
+    /// - 判定：统计有 1 个外部节点、3 个节点；边包含新关系种类与到 std 的 ExternalDepends；
+    ///   SVG 含 ExternalDepends 图例、external-node 节点与 std 标签；SignatureDepends 有独立样式。
+    /// - Method: build two project types plus TypeContains/TypeDepends/TypeRef->External("std")
+    ///   relations, call `build_graph_`, `layout_radial_` and `render_svg_`, and inspect the
+    ///   style helper for new kinds.
+    /// - Verdict: stats report one external node and three nodes; edges include the new kinds
+    ///   and ExternalDepends to std; the SVG contains the ExternalDepends legend, an
+    ///   external-node element and the std label; SignatureDepends has its own style.
+    #[test]
+    fn graph_handles_semantic_and_external_nodes_() {
+        let symbol = |name: &str| SymbolSnapshot::<Global> {
+            id: cqb_core::indexing::SymbolId {
+                file: AbsString::from_str_in("src/lib.rs", Global),
+                kind: DeclKind::Struct,
+                path: vec![AbsString::from_str_in(name, Global)],
+            },
+            name: AbsString::from_str_in(name, Global),
+            full_path: AbsString::from_str_in(&format!("demo::{name}"), Global),
+            crate_name: Some(AbsString::from_str_in("demo", Global)),
+            module_path: Vec::new(),
+            visibility: cqb_core::indexing::Visibility::Public,
+            signature: AbsString::from_str_in(&format!("struct {name}"), Global),
+            doc: AbsString::from_str_in("", Global),
+            span: cqb_core::indexing::SourceSpan {
+                file: AbsString::from_str_in("src/lib.rs", Global),
+                range: cqb_core::indexing::TextRange { start: 0, end: 1 },
+                start: cqb_core::indexing::SourcePos { line: 1, column: 1 },
+                end: cqb_core::indexing::SourcePos { line: 1, column: 2 },
+            },
+            tags: Vec::new(),
+            fingerprint: 1,
+        };
+        let a = symbol("A");
+        let b = symbol("B");
+        let hit = |kind: RelationKind, target: RelationTarget<Global>, resolution, line: u32| {
+            RelationHit::<Global> {
+                relation: cqb_core::indexing::RelationSnapshot {
+                    source: a.id.clone(),
+                    target,
+                    kind,
+                    resolution,
+                    span: cqb_core::indexing::SourceSpan {
+                        file: AbsString::from_str_in("src/lib.rs", Global),
+                        range: cqb_core::indexing::TextRange {
+                            start: u64::from(line),
+                            end: u64::from(line) + 1,
+                        },
+                        start: cqb_core::indexing::SourcePos { line, column: 1 },
+                        end: cqb_core::indexing::SourcePos { line, column: 2 },
+                    },
+                },
+                source: a.clone(),
+                target: None,
+                revision: None,
+            }
+        };
+        let contains = RelationHit::<Global> {
+            target: Some(b.clone()),
+            ..hit(
+                RelationKind::TypeContains,
+                RelationTarget::Symbol(b.id.clone()),
+                RelationResolution::Resolved,
+                1,
+            )
+        };
+        let depends = RelationHit::<Global> {
+            target: Some(b.clone()),
+            ..hit(
+                RelationKind::TypeDepends,
+                RelationTarget::Symbol(b.id.clone()),
+                RelationResolution::Resolved,
+                2,
+            )
+        };
+        let external = hit(
+            RelationKind::TypeRef,
+            RelationTarget::External(AbsString::from_str_in("std", Global)),
+            RelationResolution::External,
+            3,
+        );
+        let relations = vec![contains, depends, external];
+        let (mut nodes, edges, mut stats) =
+            build_graph_(&[a.clone(), b.clone()], &relations);
+        assert_eq!(stats.type_nodes_, 2usize);
+        assert_eq!(stats.external_nodes_, 1usize);
+        assert_eq!(nodes.len(), 3usize);
+        let external_index = nodes
+            .iter()
+            .position(|node| node.external_)
+            .expect("应创建外部 crate 节点");
+        assert_eq!(nodes[external_index].name_, "std");
+        assert!(edges.iter().any(|edge| edge.kind_ == RelationKind::TypeContains));
+        assert!(edges.iter().any(|edge| edge.kind_ == RelationKind::TypeDepends));
+        assert!(edges.iter().any(|edge| {
+            edge.kind_ == RelationKind::ExternalDepends && edge.dst_ == external_index
+        }));
+        let layout = layout_radial_(&nodes, &edges, &mut stats);
+        for (index, node) in nodes.iter_mut().enumerate() {
+            if let Some((x, y)) = layout.positions_.get(index) {
+                node.x_ = *x;
+                node.y_ = *y;
+            }
+        }
+        let svg = render_svg_(&nodes, &edges, &stats, &layout, ColorBy_::Kind);
+        assert!(svg.contains("外部依赖 ExternalDepends"));
+        assert!(svg.contains("external-node"));
+        assert!(svg.contains(">std<"));
+        assert_eq!(
+            relation_style_(RelationKind::SignatureDepends).0,
+            "signature_depends"
         );
     }
 }

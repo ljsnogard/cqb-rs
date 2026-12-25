@@ -361,6 +361,8 @@ struct Builder_<'a, A: Allocator + Clone> {
     relations_: Vec<RelationSnapshot<A>, A>,
     /// 诊断。
     diagnostics_: Vec<ScanDiagnostic<A>, A>,
+    /// 已收集的 use 导入别名（alias -> 规范化目标路径）。
+    imports_: Vec<(String, String)>,
 }
 
 impl<A: Allocator + Clone> Builder_<'_, A> {
@@ -596,6 +598,17 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
 
     /// 收集一个类型中的全部 type_ref 关系。
     fn add_type_refs_(&mut self, source: &SymbolId<A>, ty: &Type, generics: &[String]) {
+        self.add_type_refs_with_(source, ty, generics, None);
+    }
+
+    /// 收集一个类型中的 type_ref 关系，并可同时生成语义关系种类。
+    fn add_type_refs_with_(
+        &mut self,
+        source: &SymbolId<A>,
+        ty: &Type,
+        generics: &[String],
+        semantic_kind: Option<RelationKind>,
+    ) {
         let paths = {
             let mut collector = TypeCollector_ {
                 paths_: Vec::new_in(A::clone(self.alloc_)),
@@ -609,6 +622,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                 continue;
             }
             self.push_path_relation_(source, RelationKind::TypeRef, path.as_str(), range);
+            if let Some(kind) = semantic_kind {
+                self.push_path_relation_(source, kind, path.as_str(), range);
+            }
         }
     }
 
@@ -621,11 +637,21 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
     ) {
         for input in &sig.inputs {
             if let FnArg::Typed(typed) = input {
-                self.add_type_refs_(source, &typed.ty, generics);
+                self.add_type_refs_with_(
+                    source,
+                    &typed.ty,
+                    generics,
+                    Some(RelationKind::SignatureDepends),
+                );
             }
         }
         if let ReturnType::Type(_, ty) = &sig.output {
-            self.add_type_refs_(source, ty, generics);
+            self.add_type_refs_with_(
+                source,
+                ty,
+                generics,
+                Some(RelationKind::SignatureDepends),
+            );
         }
     }
 
@@ -659,6 +685,17 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             if !matches!(first, "" | "crate" | "self" | "super") {
                 let root = self.root_id_.clone();
                 self.push_path_relation_(&root, RelationKind::Depends, first, range);
+            }
+        }
+        let mut imports = Vec::new();
+        collect_use_imports_(&item_use.tree, &mut Vec::new(), &mut imports);
+        for (alias, full_path) in imports {
+            let normalized = self.normalize_target_(&full_path);
+            if !self.imports_.iter().any(|(existing_alias, existing_path)| {
+                existing_alias == &alias && existing_path == normalized.as_str()
+            }) {
+                self.imports_
+                    .push((alias, normalized.as_str().to_string()));
             }
         }
     }
@@ -761,7 +798,12 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         let mut generics = Vec::new();
         generic_names_(&item_struct.generics, &mut generics);
         for field in &item_struct.fields {
-            self.add_type_refs_(&id, &field.ty, &generics);
+            self.add_type_refs_with_(
+                &id,
+                &field.ty,
+                &generics,
+                Some(RelationKind::TypeContains),
+            );
         }
     }
 
@@ -787,7 +829,12 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         generic_names_(&item_enum.generics, &mut generics);
         for variant in &item_enum.variants {
             for field in &variant.fields {
-                self.add_type_refs_(&id, &field.ty, &generics);
+                self.add_type_refs_with_(
+                    &id,
+                    &field.ty,
+                    &generics,
+                    Some(RelationKind::TypeContains),
+                );
             }
         }
     }
@@ -813,7 +860,12 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         let mut generics = Vec::new();
         generic_names_(&item_union.generics, &mut generics);
         for field in &item_union.fields.named {
-            self.add_type_refs_(&id, &field.ty, &generics);
+            self.add_type_refs_with_(
+                &id,
+                &field.ty,
+                &generics,
+                Some(RelationKind::TypeContains),
+            );
         }
     }
 
@@ -1093,6 +1145,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
 
     /// 在当前文件范围内把外部路径目标解析到符号。
     fn resolve_local_(&mut self) {
+        let import_map: Vec<(String, String)> = self.imports_.clone();
         let mut by_full_path: Vec<(AbsString<A>, SymbolId<A>), A> =
             Vec::new_in(A::clone(self.alloc_));
         let mut by_name: Vec<(AbsString<A>, SymbolId<A>), A> =
@@ -1105,7 +1158,34 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             let RelationTarget::External(path) = &relation.target else {
                 continue;
             };
-            let path_text = path.as_str().to_string();
+            let original_text = path.as_str().to_string();
+            let mut path_text = original_text.clone();
+            if !path_text.contains("::") {
+                let mut matched: Option<&str> = None;
+                let mut ambiguous = false;
+                for (alias, full_path) in &import_map {
+                    if alias != &path_text {
+                        continue;
+                    }
+                    match matched {
+                        None => matched = Some(full_path.as_str()),
+                        Some(previous) if previous == full_path.as_str() => {}
+                        Some(_) => {
+                            ambiguous = true;
+                            break;
+                        }
+                    }
+                }
+                if !ambiguous && let Some(full_path) = matched {
+                    path_text = full_path.to_string();
+                }
+            }
+            if path_text != original_text {
+                relation.target = RelationTarget::External(AbsString::from_str_in(
+                    &path_text,
+                    A::clone(self.alloc_),
+                ));
+            }
             let mut prefix_candidates = Vec::new_in(A::clone(self.alloc_));
             if let Some(crate_name) = &self.crate_name_ {
                 let mut prefixed = AbsString::new_in(A::clone(self.alloc_));
@@ -1216,6 +1296,40 @@ fn collect_use_paths_(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<St
     }
 }
 
+/// 递归收集 use tree 的导入别名映射（alias -> 完整路径）。
+fn collect_use_imports_(
+    tree: &UseTree,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(String, String)>,
+) {
+    match tree {
+        UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            collect_use_imports_(&path.tree, prefix, out);
+            prefix.pop();
+        }
+        UseTree::Name(name) => {
+            let ident = name.ident.to_string();
+            if ident != "self" {
+                let mut parts = prefix.clone();
+                parts.push(ident.clone());
+                out.push((ident, parts.join("::")));
+            }
+        }
+        UseTree::Rename(rename) => {
+            let mut parts = prefix.clone();
+            parts.push(rename.ident.to_string());
+            out.push((rename.rename.to_string(), parts.join("::")));
+        }
+        UseTree::Glob(_) => {}
+        UseTree::Group(group) => {
+            for item in &group.items {
+                collect_use_imports_(item, prefix, out);
+            }
+        }
+    }
+}
+
 /// 读取文件主名。
 fn file_stem_<A: Allocator>(file: &SourcePath<A>) -> String {
     let text = file.as_str();
@@ -1311,6 +1425,7 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
         },
         relations_: Vec::new_in(A::clone(alloc)),
         diagnostics_: Vec::new_in(A::clone(alloc)),
+        imports_: Vec::new(),
     };
     match syn::parse_file(source) {
         Ok(parsed) => {

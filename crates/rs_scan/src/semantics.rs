@@ -29,10 +29,14 @@ pub(crate) fn kind_allows_relation_(kind: RelationKind, target: DeclKind) -> boo
         return false;
     }
     match kind {
-        RelationKind::TypeRef => is_type_kind_(target),
+        RelationKind::TypeRef
+        | RelationKind::TypeContains
+        | RelationKind::SignatureDepends
+        | RelationKind::TypeDepends => is_type_kind_(target),
         RelationKind::Calls => target == DeclKind::Function,
         RelationKind::Impl => target == DeclKind::Trait,
         RelationKind::Uses | RelationKind::Contains | RelationKind::Depends => true,
+        RelationKind::ExternalDepends => false,
     }
 }
 

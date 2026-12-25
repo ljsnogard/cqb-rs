@@ -17,7 +17,9 @@ use cqb_core::indexing::{
 
 use crate::{
     model::{FileOutline, OutlineItem, Tag},
-    semantics::{classify_unresolved_target_, kind_allows_relation_, TargetClass_},
+    semantics::{
+        classify_unresolved_target_, is_type_kind_, kind_allows_relation_, TargetClass_,
+    },
     span::SourceSpan as LocalSpan,
 };
 
@@ -150,20 +152,66 @@ fn symbol_id_eq_<A: Allocator>(left: &SymbolId<A>, right: &SymbolId<A>) -> bool 
     left.eq_id(right)
 }
 
+/// 构造符号身份的字符串键。
+fn symbol_key_<A: Allocator>(id: &SymbolId<A>) -> String {
+    let mut key = String::new();
+    key.push_str(id.file.as_str());
+    key.push('\u{1e}');
+    key.push_str(id.kind.name());
+    key.push('\u{1e}');
+    for part in &id.path {
+        key.push_str(part.as_str());
+        key.push('\u{1f}');
+    }
+    key
+}
+
+/// 解析 impl 块所归属的实现类型符号。
+fn owner_type_of_impl_<A: Allocator + Clone>(
+    impl_key: &str,
+    impl_name: &BTreeMap<String, String>,
+    impl_full_path: &BTreeMap<String, String>,
+    impl_last_segment: &BTreeMap<String, String>,
+    by_full_path: &BTreeMap<String, Vec<SymbolId<A>>>,
+    by_name: &BTreeMap<String, Vec<SymbolId<A>>>,
+) -> Option<SymbolId<A>> {
+    let name = impl_name.get(impl_key)?;
+    let full_path = impl_full_path.get(impl_key)?;
+    let last = impl_last_segment.get(impl_key)?;
+    let candidate_path = if last == name {
+        full_path.clone()
+    } else {
+        full_path.strip_suffix(&format!("::{last}"))?.to_string()
+    };
+    let mut candidate: Option<SymbolId<A>> = None;
+    let mut count = 0usize;
+    for id in by_full_path.get(&candidate_path).into_iter().flatten() {
+        if is_type_kind_(id.kind) {
+            candidate = Some(id.clone());
+            count += 1usize;
+        }
+    }
+    if count == 1usize {
+        return candidate;
+    }
+    let mut candidate: Option<SymbolId<A>> = None;
+    let mut count = 0usize;
+    for id in by_name.get(name).into_iter().flatten() {
+        if is_type_kind_(id.kind) {
+            candidate = Some(id.clone());
+            count += 1usize;
+        }
+    }
+    if count == 1usize {
+        return candidate;
+    }
+    None
+}
+
 /// 构造关系在存储层的唯一键（与 cidb 的 `relation_key` 语义一致）。
 fn relation_dedup_key_<A: Allocator>(relation: &RelationSnapshot<A>) -> String {
-    let push_symbol = |key: &mut String, id: &SymbolId<A>| {
-        key.push_str(id.file.as_str());
-        key.push('\u{1e}');
-        key.push_str(id.kind.name());
-        key.push('\u{1e}');
-        for part in &id.path {
-            key.push_str(part.as_str());
-            key.push('\u{1f}');
-        }
-    };
     let mut key = String::new();
-    push_symbol(&mut key, &relation.source);
+    key.push_str(&symbol_key_(&relation.source));
     key.push('\u{1d}');
     key.push_str(relation.kind.name());
     key.push('\u{1d}');
@@ -171,7 +219,7 @@ fn relation_dedup_key_<A: Allocator>(relation: &RelationSnapshot<A>) -> String {
         RelationTarget::Symbol(id) => {
             key.push_str("symbol");
             key.push('\u{1d}');
-            push_symbol(&mut key, id);
+            key.push_str(&symbol_key_(id));
         }
         RelationTarget::External(path) => {
             key.push_str("external");
@@ -263,19 +311,115 @@ fn resolve_snapshot_<A: Allocator + Clone>(snapshot: &mut Snapshot<A>, alloc: &A
             }
         }
     }
-    // 外部路径归一化后，同一 span 上的多条关系可能收敛到同一 crate 目标；
-    // 以存储唯一键去重，避免 cidb 插入时触发唯一约束。
-    let mut seen_keys = BTreeSet::new();
-    let old_relations = core::mem::replace(
-        &mut snapshot.relations,
-        Vec::new_in(A::clone(alloc)),
-    );
-    for relation in old_relations {
-        let key = relation_dedup_key_(&relation);
-        if seen_keys.insert(key) {
-            snapshot.relations.push(relation);
+    // 关联函数签名依赖提升到 owner 类型：impl 方法归到实现类型，trait 声明方法归到 trait。
+    let mut kind_by_key: BTreeMap<String, crate::model::DeclKind> = BTreeMap::new();
+    let mut id_by_key: BTreeMap<String, SymbolId<A>> = BTreeMap::new();
+    let mut impl_name: BTreeMap<String, String> = BTreeMap::new();
+    let mut impl_full_path: BTreeMap<String, String> = BTreeMap::new();
+    let mut impl_last_segment: BTreeMap<String, String> = BTreeMap::new();
+    for symbol in &snapshot.symbols {
+        let key = symbol_key_(&symbol.id);
+        kind_by_key.insert(key.clone(), symbol.id.kind);
+        id_by_key.insert(key.clone(), symbol.id.clone());
+        if symbol.id.kind == crate::model::DeclKind::Impl {
+            impl_name.insert(key.clone(), symbol.name.as_str().to_string());
+            impl_full_path.insert(key.clone(), symbol.full_path.as_str().to_string());
+            impl_last_segment.insert(
+                key,
+                symbol
+                    .id
+                    .path
+                    .last()
+                    .map(|part| part.as_str().to_string())
+                    .unwrap_or_default(),
+            );
         }
     }
+    let mut parent_of_child: BTreeMap<String, String> = BTreeMap::new();
+    for relation in &snapshot.relations {
+        if relation.kind != RelationKind::Contains {
+            continue;
+        }
+        let RelationTarget::Symbol(target) = &relation.target else {
+            continue;
+        };
+        let parent_key = symbol_key_(&relation.source);
+        if kind_by_key.get(&parent_key).is_some_and(|kind| {
+            matches!(
+                kind,
+                crate::model::DeclKind::Impl | crate::model::DeclKind::Trait
+            )
+        }) {
+            parent_of_child.insert(symbol_key_(target), parent_key);
+        }
+    }
+    let mut derived = Vec::new_in(A::clone(alloc));
+    for relation in &snapshot.relations {
+        if relation.kind != RelationKind::SignatureDepends
+            || relation.resolution == RelationResolution::Unresolved
+        {
+            continue;
+        }
+        let source_key = symbol_key_(&relation.source);
+        if kind_by_key.get(&source_key).copied() != Some(crate::model::DeclKind::Function) {
+            continue;
+        }
+        let Some(parent_key) = parent_of_child.get(&source_key) else {
+            continue;
+        };
+        let owner = match kind_by_key.get(parent_key).copied() {
+            Some(crate::model::DeclKind::Trait) => id_by_key.get(parent_key).cloned(),
+            Some(crate::model::DeclKind::Impl) => owner_type_of_impl_(
+                parent_key,
+                &impl_name,
+                &impl_full_path,
+                &impl_last_segment,
+                &by_full_path,
+                &by_name,
+            ),
+            _ => None,
+        };
+        let Some(owner) = owner else {
+            continue;
+        };
+        derived.push(RelationSnapshot {
+            source: owner,
+            target: relation.target.clone(),
+            kind: RelationKind::TypeDepends,
+            resolution: relation.resolution,
+            span: relation.span.clone(),
+        });
+    }
+    snapshot.relations.extend(derived);
+
+    // 任意指向项目外目标的关系都派生出统一的 ExternalDepends（同一源/crate/span 只保留一条）。
+    let mut seen_external: BTreeSet<String> = BTreeSet::new();
+    for relation in &snapshot.relations {
+        if relation.kind == RelationKind::ExternalDepends {
+            seen_external.insert(relation_dedup_key_(relation));
+        }
+    }
+    let mut external_derived = Vec::new_in(A::clone(alloc));
+    for relation in &snapshot.relations {
+        if relation.kind == RelationKind::ExternalDepends
+            || relation.resolution != RelationResolution::External
+            || !matches!(&relation.target, RelationTarget::External(_))
+        {
+            continue;
+        }
+        let derived = RelationSnapshot {
+            source: relation.source.clone(),
+            target: relation.target.clone(),
+            kind: RelationKind::ExternalDepends,
+            resolution: RelationResolution::External,
+            span: relation.span.clone(),
+        };
+        if seen_external.insert(relation_dedup_key_(&derived)) {
+            external_derived.push(derived);
+        }
+    }
+    snapshot.relations.extend(external_derived);
+
     let mut extra = Vec::new_in(A::clone(alloc));
     for module_symbol in &snapshot.symbols {
         if module_symbol.id.kind != crate::model::DeclKind::Module
@@ -328,6 +472,19 @@ fn resolve_snapshot_<A: Allocator + Clone>(snapshot: &mut Snapshot<A>, alloc: &A
     }
     for relation in extra {
         snapshot.relations.push(relation);
+    }
+    // 外部路径归一化后，同一 span 上的多条关系可能收敛到同一 crate 目标；
+    // 以存储唯一键去重，避免 cidb 插入时触发唯一约束。
+    let mut seen_keys = BTreeSet::new();
+    let old_relations = core::mem::replace(
+        &mut snapshot.relations,
+        Vec::new_in(A::clone(alloc)),
+    );
+    for relation in old_relations {
+        let key = relation_dedup_key_(&relation);
+        if seen_keys.insert(key) {
+            snapshot.relations.push(relation);
+        }
     }
 }
 

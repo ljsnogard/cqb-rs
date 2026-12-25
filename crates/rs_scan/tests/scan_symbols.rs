@@ -579,3 +579,241 @@ pub fn convert<T>(input: T, n: u32) -> Result<T, core::fmt::Error> { todo!() }\n
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 测试目标：字段/变体包含、函数签名依赖、关联函数向 owner 类型提升与外部 crate 依赖均被显式提取。
+/// Test goal: field/variant containment, function signature dependencies, associated
+/// function promotion to owner types and external crate dependencies are all explicit.
+///
+/// - 手段：构造含 `use std::path::Path`/`use serde::Serialize`、结构体/枚举字段与变体、
+///   泛型结构体、inherent impl、trait 声明与 trait impl、自由函数的临时 crate，扫描后检查
+///   快照关系。
+/// - 判定：`TypeContains` 覆盖字段、泛型实参与枚举变体；`SignatureDepends` 覆盖三类函数；
+///   `TypeDepends` 分别把它们提升到 inherent/trait impl 的实现类型与 trait；外部类型归一到
+///   `std`/`serde`/`alloc` 并派生 `ExternalDepends`；泛型参数/primitive 无边；未解析本地名保持
+///   unresolved；任何 External 目标都不含 `::`。
+/// - Method: create a temp crate with `use std::path::Path`/`use serde::Serialize`, struct/enum
+///   fields and variants, a generic struct, an inherent impl, a trait declaration, a trait impl
+///   and a free function, then inspect the snapshot relations.
+/// - Verdict: TypeContains covers fields, generic arguments and enum variants; SignatureDepends
+///   covers all three function forms; TypeDepends promotes them to the implementing type or
+///   trait as appropriate; external types normalize to std/serde/alloc and derive
+///   ExternalDepends; generic parameters/primitives have no edges; unresolved local names stay
+///   unresolved; no External target contains `::`.
+#[compio::test]
+async fn semantic_relations_and_external_depends_() {
+    let root = test_dir_().await;
+    compio::fs::create_dir_all(root.join("src"))
+        .await
+        .expect("创建 src 应成功");
+    write_file_(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .await;
+    let source = "use std::path::Path;\n\
+use serde::Serialize;\n\
+\n\
+pub struct Leaf;\n\
+pub struct InherentTarget;\n\
+pub struct TraitImplTarget;\n\
+pub struct TraitDeclTarget;\n\
+pub struct FreeTarget;\n\
+\n\
+pub struct Holder {\n\
+    pub leaf: Leaf,\n\
+    pub list: Vec<Leaf>,\n\
+    pub path: Path,\n\
+    pub ext: Serialize,\n\
+    pub missing: MissingType,\n\
+}\n\
+\n\
+pub enum Choice {\n\
+    Leaf(Leaf),\n\
+    Other { leaf: Leaf },\n\
+}\n\
+\n\
+pub struct Generic<T> {\n\
+    pub inner: T,\n\
+    pub count: u32,\n\
+}\n\
+\n\
+pub trait Provider {\n\
+    fn provide(&self) -> TraitDeclTarget;\n\
+}\n\
+\n\
+pub struct Service;\n\
+\n\
+impl Service {\n\
+    pub fn make(&self, target: InherentTarget) -> InherentTarget { target }\n\
+}\n\
+\n\
+impl Provider for Service {\n\
+    fn provide(&self) -> TraitImplTarget { TraitImplTarget }\n\
+}\n\
+\n\
+pub fn free(target: FreeTarget, n: u32) -> FreeTarget { let _ = n; target }\n";
+    write_file_(&root.join("src/lib.rs"), source).await;
+    let files = vec![root.join("src/lib.rs")];
+    let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+    let mut scanner = Scanner::new_in_async(&root, alloc.clone())
+        .await
+        .expect("创建扫描器应成功");
+    scanner
+        .scan_all_async(&files)
+        .await
+        .expect("扫描应成功");
+    let snapshot = snapshot_of_outlines_ref(
+        scanner.outlines(),
+        meta_(&alloc),
+        AllocVec::new_in(alloc.clone()),
+        &alloc,
+    );
+    let leaf = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["Leaf"]);
+    let holder = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["Holder"]);
+    let choice = find_symbol_(&snapshot.symbols, DeclKind::Enum, &["Choice"]);
+    let generic = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["Generic"]);
+    let provider = find_symbol_(&snapshot.symbols, DeclKind::Trait, &["Provider"]);
+    let service = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["Service"]);
+    let inherent_target = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["InherentTarget"]);
+    let trait_impl_target =
+        find_symbol_(&snapshot.symbols, DeclKind::Struct, &["TraitImplTarget"]);
+    let trait_decl_target =
+        find_symbol_(&snapshot.symbols, DeclKind::Struct, &["TraitDeclTarget"]);
+    let free_target = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["FreeTarget"]);
+    let has_resolved = |kind: RelationKind, source: &SymbolSnapshot<BumpListAlloc>, target: &SymbolSnapshot<BumpListAlloc>| {
+        snapshot.relations.iter().any(|relation| {
+            relation.kind == kind
+                && relation.source.eq_id(&source.id)
+                && relation.resolution == RelationResolution::Resolved
+                && matches!(
+                    &relation.target,
+                    RelationTarget::Symbol(id) if id.eq_id(&target.id)
+                )
+        })
+    };
+    assert!(
+        has_resolved(RelationKind::TypeContains, holder, leaf),
+        "Holder 字段/泛型实参应产生 TypeContains -> Leaf"
+    );
+    assert!(
+        has_resolved(RelationKind::TypeContains, choice, leaf),
+        "Choice 变体应产生 TypeContains -> Leaf"
+    );
+    assert!(
+        has_resolved(RelationKind::TypeDepends, service, inherent_target),
+        "inherent impl 方法签名应提升为 Service TypeDepends -> InherentTarget"
+    );
+    assert!(
+        has_resolved(RelationKind::TypeDepends, service, trait_impl_target),
+        "trait impl 方法签名应提升为 Service TypeDepends -> TraitImplTarget"
+    );
+    assert!(
+        has_resolved(RelationKind::TypeDepends, provider, trait_decl_target),
+        "trait 声明方法签名应提升为 Provider TypeDepends -> TraitDeclTarget"
+    );
+    assert!(
+        !snapshot.relations.iter().any(|relation| {
+            relation.kind == RelationKind::TypeDepends
+                && relation.source.eq_id(&provider.id)
+                && matches!(
+                    &relation.target,
+                    RelationTarget::Symbol(id) if id.eq_id(&trait_impl_target.id)
+                )
+        }),
+        "trait impl 方法不应提升到 trait 声明"
+    );
+    let make = find_symbol_(&snapshot.symbols, DeclKind::Function, &["Service", "make"]);
+    let trait_impl_fn = find_symbol_(
+        &snapshot.symbols,
+        DeclKind::Function,
+        &["Service", "Provider", "provide"],
+    );
+    let trait_decl_fn =
+        find_symbol_(&snapshot.symbols, DeclKind::Function, &["Provider", "provide"]);
+    let free_fn = find_symbol_(&snapshot.symbols, DeclKind::Function, &["free"]);
+    assert!(
+        has_resolved(RelationKind::SignatureDepends, make, inherent_target),
+        "inherent impl 方法应有 SignatureDepends"
+    );
+    assert!(
+        has_resolved(RelationKind::SignatureDepends, trait_impl_fn, trait_impl_target),
+        "trait impl 方法应有 SignatureDepends"
+    );
+    assert!(
+        has_resolved(RelationKind::SignatureDepends, trait_decl_fn, trait_decl_target),
+        "trait 声明方法应有 SignatureDepends"
+    );
+    assert!(
+        has_resolved(RelationKind::SignatureDepends, free_fn, free_target),
+        "自由函数应有 SignatureDepends"
+    );
+    assert!(
+        !snapshot.relations.iter().any(|relation| {
+            (relation.kind == RelationKind::TypeDepends
+                || relation.kind == RelationKind::TypeContains)
+                && relation.source.eq_id(&free_fn.id)
+        }),
+        "自由函数不应产生 TypeDepends/TypeContains"
+    );
+    assert!(
+        snapshot.relations.iter().all(|relation| {
+            !(relation.kind == RelationKind::TypeContains
+                && relation.source.eq_id(&generic.id)
+                && matches!(
+                    &relation.target,
+                    RelationTarget::External(path)
+                        if matches!(path.as_str(), "T" | "u32")
+                ))
+        }),
+        "泛型结构体字段中的泛型参数/primitive 不应产生 TypeContains"
+    );
+    for crate_name in ["alloc", "std", "serde"] {
+        assert!(
+            snapshot.relations.iter().any(|relation| {
+                relation.kind == RelationKind::TypeContains
+                    && relation.source.eq_id(&holder.id)
+                    && relation.resolution == RelationResolution::External
+                    && matches!(
+                        &relation.target,
+                        RelationTarget::External(path) if path.as_str() == crate_name
+                    )
+            }),
+            "Holder 应产生 TypeContains 到外部 crate {crate_name}"
+        );
+        assert!(
+            snapshot.relations.iter().any(|relation| {
+                relation.kind == RelationKind::ExternalDepends
+                    && relation.source.eq_id(&holder.id)
+                    && relation.resolution == RelationResolution::External
+                    && matches!(
+                        &relation.target,
+                        RelationTarget::External(path) if path.as_str() == crate_name
+                    )
+            }),
+            "Holder 应派生 ExternalDepends 到 {crate_name}"
+        );
+    }
+    assert!(
+        snapshot.relations.iter().any(|relation| {
+            relation.kind == RelationKind::TypeContains
+                && relation.source.eq_id(&holder.id)
+                && relation.resolution == RelationResolution::Unresolved
+                && matches!(
+                    &relation.target,
+                    RelationTarget::External(path) if path.as_str() == "MissingType"
+                )
+        }),
+        "未解析本地类型应保留 unresolved 语义关系诊断"
+    );
+    assert!(
+        snapshot.relations.iter().all(|relation| {
+            relation.resolution != RelationResolution::External
+                || matches!(
+                    &relation.target,
+                    RelationTarget::External(path) if !path.as_str().contains("::")
+                )
+        }),
+        "External 关系目标只能是 crate 根名"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

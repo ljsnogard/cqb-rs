@@ -159,6 +159,14 @@ pub enum RelationKind {
     TypeRef,
     /// crate/module 依赖。
     Depends,
+    /// 类型包含：类型 A 的字段或枚举变体类型中出现项目类型 B。
+    TypeContains,
+    /// 函数签名依赖：函数 F 的参数或返回类型中出现项目类型 P。
+    SignatureDepends,
+    /// 类型依赖：关联函数的签名依赖提升到所属类型或 trait。
+    TypeDepends,
+    /// 外部 crate 依赖：任意关系指向项目外目标时归一化到外部 crate。
+    ExternalDepends,
 }
 
 impl_wire_string_enum_!(RelationKind, {
@@ -168,6 +176,10 @@ impl_wire_string_enum_!(RelationKind, {
     Calls => "calls",
     TypeRef => "type_ref",
     Depends => "depends",
+    TypeContains => "type_contains",
+    SignatureDepends => "signature_depends",
+    TypeDepends => "type_depends",
+    ExternalDepends => "external_depends",
 });
 
 /// 关系目标的解析状态。
@@ -200,7 +212,7 @@ impl_wire_string_enum_!(RelationResolution, {
 pub enum RelationTarget<A: Allocator = Global> {
     /// 已解析到符号身份的目标。
     Symbol(SymbolId<A>),
-    /// 尚未解析的外部路径文本。
+    /// 外部 crate 根名（解析状态为 external）或未解析的原始路径文本（unresolved）。
     External(String<A>),
 }
 

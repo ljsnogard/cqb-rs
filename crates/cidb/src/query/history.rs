@@ -3,12 +3,72 @@
 use abs_str::String as AbsString;
 use cqb_core::indexing::{
     Delta, HistoryChange, HistoryRequest, HistoryResponse, SourceSpan, SymbolHistoryEntry,
-    SymbolSnapshot, delta_from_snapshots,
+    SymbolSnapshot, VersionInfo, delta_from_snapshots,
 };
 
 use crate::{error::DbError, store::WorkerState_};
 
+/// 计算当前版本相对上一版本的符号变化类型。
+fn history_change_(previous_: Option<&SymbolSnapshot>, symbol_: &SymbolSnapshot) -> HistoryChange {
+    let Some(previous) = previous_ else {
+        return HistoryChange::Added;
+    };
+    if !previous.id.eq_id(&symbol_.id) {
+        return HistoryChange::Renamed;
+    }
+    if previous.fingerprint != symbol_.fingerprint {
+        return HistoryChange::Updated;
+    }
+    if !span_eq_(&previous.span, &symbol_.span) {
+        return HistoryChange::Moved;
+    }
+    HistoryChange::Unchanged
+}
+
+/// 追加一个版本的符号历史条目。
+fn history_push_(
+    entries_: &mut Vec<SymbolHistoryEntry>,
+    previous_: &mut Option<SymbolSnapshot>,
+    present_: &mut bool,
+    info_: VersionInfo,
+    current_: Option<SymbolSnapshot>,
+) {
+    let Some(symbol) = current_ else {
+        if *present_ {
+            entries_.push(SymbolHistoryEntry {
+                version: info_,
+                symbol: None,
+                change: HistoryChange::Removed,
+            });
+            *previous_ = None;
+            *present_ = false;
+        }
+        return;
+    };
+    let change = history_change_(previous_.as_ref(), &symbol);
+    entries_.push(SymbolHistoryEntry {
+        version: info_,
+        symbol: Some(symbol.clone()),
+        change,
+    });
+    *previous_ = Some(symbol);
+    *present_ = true;
+}
+
 impl WorkerState_ {
+    /// 在指定版本中按名称查找第一个符号。
+    fn history_symbol_(
+        &self,
+        version_id_: i64,
+        symbol_: &str,
+    ) -> Result<Option<SymbolSnapshot>, DbError> {
+        let mut found = self.find_symbols_named_(version_id_, symbol_)?;
+        if found.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(found.remove(0usize)))
+    }
+
     /// 查询符号历史。
     pub(crate) fn history_(&self, request: &HistoryRequest) -> Result<HistoryResponse, DbError> {
         let max_version = self.version_by_revision_(
@@ -22,52 +82,14 @@ impl WorkerState_ {
             if version.id_ > max_version.id_ {
                 break;
             }
-            let mut found =
-                self.find_symbols_named_(version.id_, request.symbol.as_str())?;
-            let current = if found.is_empty() {
-                None
-            } else {
-                Some(found.remove(0usize))
-            };
-            let info = version.info_();
-            match current {
-                Some(symbol) => {
-                    let change = match &previous {
-                        None => HistoryChange::Added,
-                        Some(previous) => {
-                            if previous.id.eq_id(&symbol.id) {
-                                if previous.fingerprint != symbol.fingerprint {
-                                    HistoryChange::Updated
-                                } else if !span_eq_(&previous.span, &symbol.span) {
-                                    HistoryChange::Moved
-                                } else {
-                                    HistoryChange::Unchanged
-                                }
-                            } else {
-                                HistoryChange::Renamed
-                            }
-                        }
-                    };
-                    entries.push(SymbolHistoryEntry {
-                        version: info,
-                        symbol: Some(symbol.clone()),
-                        change,
-                    });
-                    previous = Some(symbol);
-                    present = true;
-                }
-                None => {
-                    if present {
-                        entries.push(SymbolHistoryEntry {
-                            version: info,
-                            symbol: None,
-                            change: HistoryChange::Removed,
-                        });
-                        previous = None;
-                        present = false;
-                    }
-                }
-            }
+            let current = self.history_symbol_(version.id_, request.symbol.as_str())?;
+            history_push_(
+                &mut entries,
+                &mut previous,
+                &mut present,
+                version.info_(),
+                current,
+            );
         }
         let revision = Some(AbsString::from_str_in(
             &max_version.revision_(),

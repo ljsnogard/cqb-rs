@@ -113,6 +113,14 @@ fn find_outline_item_<'a, A: Allocator>(
     path: &[AbsString<A>],
     kind: crate::model::DeclKind,
 ) -> Option<&'a OutlineItem<A>> {
+    let path = if path
+        .last()
+        .is_some_and(|part| part.as_str().starts_with('#'))
+    {
+        &path[..path.len() - 1]
+    } else {
+        path
+    };
     for item in items {
         if item.decl.kind == kind
             && item.decl.path.len() == path.len()

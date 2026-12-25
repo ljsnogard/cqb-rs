@@ -459,11 +459,48 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         };
         let fingerprint = self.fingerprint_(kind, name, item_span, signature.as_str());
         let full_path = self.full_path_of_(&path);
-        let id = SymbolId {
+        let mut id = SymbolId {
             file: AbsString::from_str_in(self.file_.as_str(), A::clone(self.alloc_)),
             kind,
             path,
         };
+        // 同一文件允许出现多个同路径的 impl 块（或 cfg 分支中的重名声明）；
+        // 为后续同路径符号追加顺序后缀，保证 (file, kind, path) 键唯一。
+        if self
+            .symbols_
+            .iter()
+            .any(|symbol| symbol.id.eq_id(&id))
+        {
+            let base_path = id.path;
+            let mut ordinal = 2usize;
+            loop {
+                let mut candidate_path = Vec::new_in(A::clone(self.alloc_));
+                for part in &base_path {
+                    candidate_path.push(part.clone());
+                }
+                let mut suffix = AbsString::new_in(A::clone(self.alloc_));
+                suffix.push('#');
+                suffix.push_str(&ordinal.to_string());
+                candidate_path.push(suffix);
+                let candidate = SymbolId {
+                    file: AbsString::from_str_in(
+                        self.file_.as_str(),
+                        A::clone(self.alloc_),
+                    ),
+                    kind,
+                    path: candidate_path,
+                };
+                if !self
+                    .symbols_
+                    .iter()
+                    .any(|symbol| symbol.id.eq_id(&candidate))
+                {
+                    id = candidate;
+                    break;
+                }
+                ordinal += 1usize;
+            }
+        }
         let symbol = SymbolSnapshot {
             id: id.clone(),
             name: AbsString::from_str_in(name, A::clone(self.alloc_)),

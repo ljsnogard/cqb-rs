@@ -278,3 +278,64 @@ async fn cross_file_module_contains_() {
     assert_eq!(relation.resolution, RelationResolution::Resolved);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 测试目标：同一类型的多个 inherent impl 块产生唯一符号身份，不导致索引键冲突。
+/// Test goal: multiple inherent impl blocks for one type get unique symbol identities and
+/// do not collide on index keys.
+///
+/// - 手段：构造含两个 `impl Dup` 块（分别有方法 a、b）的临时 crate，扫描并检查符号表。
+/// - 判定：两个 Impl 符号的路径不同且都包含各自方法；所有符号的 (file, kind, path) 键唯一。
+/// - Method: create a temp crate containing two `impl Dup` blocks (methods a and b), scan
+///   it and inspect the symbol table.
+/// - Verdict: the two Impl symbols have different paths and each contains its method; all
+///   (file, kind, path) symbol keys are unique.
+#[compio::test]
+async fn duplicate_impl_blocks_get_unique_keys_() {
+    let root = test_dir_().await;
+    compio::fs::create_dir_all(root.join("src"))
+        .await
+        .expect("创建 src 应成功");
+    write_file_(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .await;
+    let source = "pub struct Dup;\n\
+impl Dup {\n\
+    pub fn a(&self) {}\n\
+}\n\
+impl Dup {\n\
+    pub fn b(&self) {}\n\
+}\n";
+    write_file_(&root.join("src/lib.rs"), source).await;
+    let files = vec![root.join("src/lib.rs")];
+    let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+    let mut scanner = Scanner::new_in_async(&root, alloc.clone())
+        .await
+        .expect("创建扫描器应成功");
+    scanner
+        .scan_all_async(&files)
+        .await
+        .expect("扫描应成功");
+    let outline = scanner.outlines().next().expect("应存在文件轮廓");
+    let impls: Vec<_> = outline
+        .symbols
+        .iter()
+        .filter(|symbol| symbol.id.kind == DeclKind::Impl)
+        .collect();
+    assert_eq!(impls.len(), 2usize, "应有两个 Impl 符号");
+    assert_ne!(impls[0].id.path, impls[1].id.path, "Impl 路径应不同");
+    for method in ["a", "b"] {
+        find_symbol_(&outline.symbols, DeclKind::Function, &["Dup", method]);
+    }
+    for (index, left) in outline.symbols.iter().enumerate() {
+        for right in &outline.symbols[index + 1usize..] {
+            assert!(
+                !left.id.eq_id(&right.id),
+                "符号键应唯一：{:?}",
+                left.id.path
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

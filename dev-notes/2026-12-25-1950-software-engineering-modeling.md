@@ -50,6 +50,21 @@ A 扫描分支与 B 索引/查询分支是并列的，均只从 `model_layer` �
 `reporting_layer` 与 `service_layer` 不在同一条竖线上，没有上下层关系。
 `service_layer` 与 `client_layer` 同处 B3，都依赖 `query_layer`。
 
+### 编译依赖依据（各 crate `Cargo.toml`）
+
+| crate | workspace 内编译依赖 |
+| --- | --- |
+| `cqb_core` | 无 |
+| `cqb_rs_scan` | `cqb_core` |
+| `cidb` | `cqb_core` |
+| `cqb_query` | `cqb_core` |
+| `cqb_svr` | `cqb_core`、`cqb_query`、`cidb` |
+| `cqb` | `cqb_core`、`cqb_query` |
+
+可见 `cqb_svr` 与 `cqb_rs_scan` 之间没有编译依赖；把 `service_layer` 放在
+`reporting_layer` 之上没有依据。两者在运行时通过子进程启动与 `POST /index` 协作，
+因此只列入下面的运行时交互，不列入层依赖图。
+
 ### 运行时交互（不是层叠依赖）
 
 - `service_layer`（cqb_svr）启动 `rs_scan` 子进程，运行 A 分支
@@ -704,4 +719,3 @@ ability。15 个历史类型原有的 `@role` 标签保留（13 个 `role::defin
 `uses` / `calls` 等）导出函数清单，把结果与判断写入本文件，再根据类型标签传播
 ability/domain/layer，并按函数意图标注 `role::operate` / `role::integrate`（可两者都有）。
 **当前不执行第三步。**
-

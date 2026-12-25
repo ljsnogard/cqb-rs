@@ -12,6 +12,7 @@ mod dsm;
 mod layers;
 mod prepare;
 mod sarif;
+mod similarity;
 
 pub(super) use analyze::analyze_graph_;
 pub(super) use sarif::sarif_report_;

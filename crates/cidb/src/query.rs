@@ -2,10 +2,10 @@
 
 use abs_str::String as AbsString;
 use cqb_core::indexing::{
-    DeclKind, Delta, HistoryChange, QueryExpr, QueryField, QueryResult, QuerySpec,
-    RelationDirection, RelationHit, RelationKind, RelationQuery, RelationTarget, SourceSpan,
-    SymbolHistoryEntry, SymbolHit, SymbolSnapshot, parse_tag_filter, delta_from_snapshots,
-    query::{HistoryRequest, HistoryResponse, QueryResponse},
+    DeclKind, Delta, HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField,
+    QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit, RelationKind,
+    RelationQuery, RelationTarget, SourceSpan, SymbolHistoryEntry, SymbolHit, SymbolSnapshot,
+    parse_tag_filter, delta_from_snapshots,
 };
 use turso::Value as SqlValue;
 

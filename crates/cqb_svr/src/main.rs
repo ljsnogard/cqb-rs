@@ -1,14 +1,14 @@
 //! cqb_svr：通过 UDS 提供面向 coding agent 的 HTTP/JSON 代码搜索服务。
+//!
+//! 数据访问全部经过 `cidb` 的类型化 API；本服务只处理 HTTP、查询语法解析、协议编解码
+//! 与 rs_scan 子进程生命周期，不直接接触 Turso、表或 SQL。
 
-mod index;
-mod query;
 mod wire;
 
 use std::{
     alloc::Global,
     path::{Path, PathBuf},
     process::{Child, Command},
-    sync::{Arc, Mutex},
 };
 
 use abs_str::String as AbsString;
@@ -20,21 +20,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use compio::net::UnixListener;
+use cidb::{DbError, IndexDb};
+use compio::{net::UnixListener, runtime::spawn_blocking};
 use cqb_core::indexing::{
-    ErrorResponse, HealthResponse, IndexUpdate, IndexUpdateResponse, QueryRequest,
+    ErrorResponse, HistoryRequest, IndexRequest, QueryRequest,
 };
 
-use crate::index::Index;
-
-/// 请求体上限（byte）：足够容纳一次较大的索引批量更新。
+/// 请求体上限（byte）：足够容纳一次较大的索引快照或增量。
 const K_MAX_BODY_BYTES: usize = 64usize * 1024usize * 1024usize;
+
+/// 数据库文件在 `.cqb/` 下的相对路径。
+const K_DB_FILE: &str = "cidb.db";
 
 /// HTTP 服务状态。
 #[derive(Clone)]
 struct AppState_ {
-    /// 共享内存索引。
-    index_: Arc<Mutex<Index>>,
+    /// cidb 数据库句柄。
+    db_: IndexDb,
 }
 
 /// 构造 JSON 响应。
@@ -58,70 +60,138 @@ fn error_response_(status: StatusCode, message: &str) -> Response {
     }
 }
 
-/// `POST /index`：应用 rs_scan 提交的索引更新。
-async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response {
-    let update: IndexUpdate<Global> = match wire::decode_json_(&body[..], Global) {
-        Ok(update) => update,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+/// 把 cidb 错误映射为 HTTP 响应。
+fn db_error_response_(error: DbError) -> Response {
+    let status = match error {
+        DbError::InvalidQuery(_) | DbError::VersionNotFound(_) | DbError::BaseMismatch { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+        DbError::NotIndexed => StatusCode::CONFLICT,
+        DbError::Database(_) | DbError::Closed => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    let applied = {
-        let mut index = match state.index_.lock() {
-            Ok(index) => index,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        index.apply_ops_(&update.ops)
-    };
-    match wire::encode_json_(&IndexUpdateResponse { applied }) {
-        Ok(body) => json_response_(StatusCode::OK, body),
-        Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    error_response_(status, &error.to_string())
+}
+
+/// 在 compio 阻塞线程池中调用 cidb。
+async fn blocking_db_<T: Send + 'static>(
+    db: IndexDb,
+    work: impl FnOnce(IndexDb) -> Result<T, DbError> + Send + 'static,
+) -> Result<T, DbError> {
+    match spawn_blocking(move || work(db)).await {
+        Ok(result) => result,
+        Err(error) => Err(DbError::database(format!("cidb 任务失败：{error}"))),
     }
 }
 
-/// `POST /query`：执行查询并返回命中的代码位置。
+/// `POST /index`：应用 rs_scan 提交的快照或增量。
+async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: IndexRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    let result = match request {
+        IndexRequest::Snapshot(snapshot) => {
+            blocking_db_(state.db_.clone(), move |db| db.apply_snapshot(snapshot)).await
+        }
+        IndexRequest::Delta(delta) => {
+            blocking_db_(state.db_.clone(), move |db| db.apply_delta(delta)).await
+        }
+    };
+    match result {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `POST /query`：解析文本查询或直接接收 `QuerySpec`，返回当前/历史版本结果。
 async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response {
     let request: QueryRequest<Global> = match wire::decode_json_(&body[..], Global) {
         Ok(request) => request,
         Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
     };
-    let response = {
-        let index = match state.index_.lock() {
-            Ok(index) => index,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        query::execute_query_(&index, request.query.as_str())
+    let (mut spec, original_query) = match (request.query, request.spec) {
+        (Some(text), None) => {
+            let spec = match cqb_query::parse_query(text.as_str()) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    return error_response_(StatusCode::BAD_REQUEST, &error.to_string());
+                }
+            };
+            (spec, Some(text))
+        }
+        (None, Some(spec)) => (spec, None),
+        (Some(_), Some(_)) => {
+            return error_response_(
+                StatusCode::BAD_REQUEST,
+                "query 与 spec 只能提供一个",
+            );
+        }
+        (None, None) => {
+            return error_response_(
+                StatusCode::BAD_REQUEST,
+                "缺少 query 或 spec",
+            );
+        }
     };
-    match response {
+    if let Some(revision) = request.revision {
+        spec.revision = Some(revision);
+    }
+    if let Some(limit) = request.limit {
+        spec.limit = Some(limit);
+    }
+    if let Some(offset) = request.offset {
+        spec.offset = Some(offset);
+    }
+    match blocking_db_(state.db_.clone(), move |db| db.search(spec)).await {
+        Ok(mut response) => {
+            response.query = original_query;
+            match wire::encode_json_(&response) {
+                Ok(body) => json_response_(StatusCode::OK, body),
+                Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            }
+        }
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `POST /history`：查询一个符号跨版本的历史。
+async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: HistoryRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    match blocking_db_(state.db_.clone(), move |db| db.history(request)).await {
         Ok(response) => match wire::encode_json_(&response) {
             Ok(body) => json_response_(StatusCode::OK, body),
             Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
         },
-        Err(error) => error_response_(StatusCode::BAD_REQUEST, &error),
+        Err(error) => db_error_response_(error),
     }
 }
 
-/// `GET /health`：返回当前索引中的声明数。
+/// `GET /health`：返回当前版本、索引状态与符号/关系数。
 async fn handle_health_(State(state): State<AppState_>) -> Response {
-    let items = {
-        let index = match state.index_.lock() {
-            Ok(index) => index,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        index.item_count_()
-    };
-    match wire::encode_json_(&HealthResponse { items }) {
-        Ok(body) => json_response_(StatusCode::OK, body),
-        Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    match blocking_db_(state.db_.clone(), move |db| db.health()).await {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
     }
 }
 
 /// 构造路由。
-fn build_router_() -> Router {
+fn build_router_(db: IndexDb) -> Router {
     let state = AppState_ {
-        index_: Arc::new(Mutex::new(Index::new_())),
+        db_: db,
     };
     Router::new()
         .route("/index", post(handle_index_))
         .route("/query", post(handle_query_))
+        .route("/history", post(handle_history_))
         .route("/health", get(handle_health_))
         .layer(DefaultBodyLimit::max(K_MAX_BODY_BYTES))
         .with_state(state)
@@ -209,6 +279,19 @@ async fn run_async_(rs_scan: Option<PathBuf>) -> Result<(), String> {
             return Err(format!("清理旧 socket {} 失败：{error}", socket.display()));
         }
     }
+    let db_path = cqb_dir.join(K_DB_FILE);
+    let db = {
+        let db_path_for_open = db_path.clone();
+        match spawn_blocking(move || IndexDb::open(&db_path_for_open)).await {
+            Ok(Ok(db)) => db,
+            Ok(Err(error)) => {
+                return Err(format!("打开数据库 {} 失败：{error}", db_path.display()));
+            }
+            Err(error) => {
+                return Err(format!("打开数据库任务失败：{error}"));
+            }
+        }
+    };
     let listener = UnixListener::bind(&socket)
         .await
         .map_err(|error| format!("绑定 {} 失败：{error}", socket.display()))?;
@@ -222,7 +305,7 @@ async fn run_async_(rs_scan: Option<PathBuf>) -> Result<(), String> {
         }
     };
 
-    let result = cyper_axum::serve(listener, build_router_())
+    let result = cyper_axum::serve(listener, build_router_(db))
         .await
         .map_err(|error| format!("HTTP 服务退出：{error}"));
 
@@ -230,6 +313,7 @@ async fn run_async_(rs_scan: Option<PathBuf>) -> Result<(), String> {
         let _ = child.kill();
         let _ = child.wait();
     }
+    let _ = compio::fs::remove_file(&socket).await;
     result
 }
 

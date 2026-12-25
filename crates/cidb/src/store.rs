@@ -990,7 +990,7 @@ impl WorkerState_ {
     }
 
     /// 当前索引健康信息。
-    pub(crate) fn health_(&self) -> Result<cqb_core::indexing::query::HealthResponse, DbError> {
+    pub(crate) fn health_(&self) -> Result<cqb_core::indexing::HealthResponse, DbError> {
         let current = self.current_version_()?;
         let versions = self.count_versions_()?;
         match current {
@@ -998,7 +998,7 @@ impl WorkerState_ {
                 let symbols = self.count_symbols_(row.id_)?;
                 let relations = self.count_relations_(row.id_)?;
                 let check = row.meta_.check;
-                Ok(cqb_core::indexing::query::HealthResponse {
+                Ok(cqb_core::indexing::HealthResponse {
                     indexed: true,
                     version: Some(row.info_()),
                     symbols,
@@ -1007,7 +1007,7 @@ impl WorkerState_ {
                     check,
                 })
             }
-            None => Ok(cqb_core::indexing::query::HealthResponse {
+            None => Ok(cqb_core::indexing::HealthResponse {
                 indexed: false,
                 version: None,
                 symbols: 0,

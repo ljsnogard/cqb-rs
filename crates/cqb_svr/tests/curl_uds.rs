@@ -1,4 +1,4 @@
-//! `cqb_svr` 的 curl over UDS 集成测试：验证 curl 发出的 HTTP 请求可被正确处理。
+//! `cqb_svr` 的 curl over UDS 集成测试：验证新索引协议、查询语法与历史接口。
 
 use std::{
     alloc::Global,
@@ -8,12 +8,14 @@ use std::{
     time::Duration,
 };
 
-use abs_denco::{driver::sync::XtWriteEncode as _, message::TrEncode as _};
+use abs_denco::{driver::sync::XtWriteEncode as _, message::TrEncode};
 use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
-        DeclId, DeclKind, DeclSnapshot, IndexOp, IndexUpdate, SourcePos, SourceSpan, TagKind,
-        TagOccurrence, TextRange,
+        CheckStatus, DeclKind, HistoryRequest, IndexRequest, QueryExpr, QueryField, QueryRequest,
+        QuerySpec, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, Snapshot,
+        SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagKind, TagOccurrence, TextRange,
+        VersionMeta, Visibility, delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -117,7 +119,32 @@ fn curl_(
     )
 }
 
-/// 构造一个用于索引的源码位置。
+/// 用 json_denco 编码任意协议值为 JSON 文本。
+fn encode_json_<T: TrEncode>(value: &T) -> String {
+    let config = JsonFormatConfig::compact_default();
+    let generator = value.encoder_with_ctx(config.message);
+    let mut encoder = JsonEncoder::new(generator, config);
+    let mut out = Vec::new();
+    let mut window = [0u8; 8192usize];
+    out.encode::<T, _>(&mut encoder, &mut window)
+        .expect("JSON 编码应成功");
+    String::from_utf8(out).expect("JSON 应为 UTF-8")
+}
+
+/// 构造版本元数据。
+fn meta_(commit: &str) -> VersionMeta<Global> {
+    VersionMeta {
+        repo: AbsString::from_str_in("test", Global),
+        branch: AbsString::from_str_in("dev", Global),
+        commit: Some(AbsString::from_str_in(commit, Global)),
+        parent: None,
+        created_at: 0,
+        workspace: false,
+        check: CheckStatus::Passed,
+    }
+}
+
+/// 构造源码位置。
 fn span_(file: &str, line: u32) -> SourceSpan<Global> {
     SourceSpan {
         file: AbsString::from_str_in(file, Global),
@@ -135,66 +162,128 @@ fn tag_(
     kind: TagKind,
     meta: MetaLabel,
     label: Option<&str>,
-    span: SourceSpan<Global>,
+    line: u32,
 ) -> TagOccurrence<Global> {
     TagOccurrence {
         kind,
         meta,
         label: label.map(|text| AbsString::from_str_in(text, Global)),
-        span,
+        span: span_("src/lib.rs", line),
     }
 }
 
-/// 构造一条声明快照。
-fn snapshot_(
+/// 构造一条符号快照。
+fn symbol_(
     kind: DeclKind,
     name: &str,
     line: u32,
     fingerprint: u64,
     tags: Vec<TagOccurrence<Global>>,
-) -> DeclSnapshot<Global> {
-    DeclSnapshot {
-        id: DeclId {
+) -> SymbolSnapshot<Global> {
+    SymbolSnapshot {
+        id: SymbolId {
             file: AbsString::from_str_in("src/lib.rs", Global),
             kind,
             path: vec![AbsString::from_str_in(name, Global)],
         },
-        name: Some(AbsString::from_str_in(name, Global)),
+        name: AbsString::from_str_in(name, Global),
+        full_path: AbsString::from_str_in(&format!("demo::{name}"), Global),
+        crate_name: Some(AbsString::from_str_in("demo", Global)),
+        module_path: Vec::new(),
+        visibility: Visibility::Public,
+        signature: AbsString::from_str_in(&format!("pub {name}"), Global),
+        doc: AbsString::from_str_in("文档", Global),
         span: span_("src/lib.rs", line),
         tags,
         fingerprint,
     }
 }
 
-/// 用 json_denco 编码索引更新为 JSON 文本。
-fn encode_update_(update: &IndexUpdate<Global>) -> String {
-    let config = JsonFormatConfig::compact_default();
-    let generator = update.encoder_with_ctx(config.message);
-    let mut encoder = JsonEncoder::new(generator, config);
-    let mut out = Vec::new();
-    let mut window = [0u8; 8192usize];
-    out.encode::<IndexUpdate<Global>, _>(&mut encoder, &mut window)
-        .expect("JSON 编码应当成功");
-    String::from_utf8(out).expect("JSON 应为 UTF-8")
+/// 构造基础快照（两个符号与一条调用关系）。
+fn snapshot_one_() -> Snapshot<Global> {
+    let demo = symbol_(
+        DeclKind::Struct,
+        "Demo",
+        10,
+        1,
+        vec![
+            tag_(
+                TagKind::Meta,
+                MetaLabel::Role(RoleLabel::Define),
+                None,
+                1,
+            ),
+            tag_(
+                TagKind::User,
+                MetaLabel::Arch(ArchLabel::Domain),
+                Some("label"),
+                2,
+            ),
+        ],
+    );
+    let show = symbol_(
+        DeclKind::Function,
+        "show",
+        20,
+        2,
+        vec![
+            tag_(
+                TagKind::User,
+                MetaLabel::Arch(ArchLabel::Ability),
+                Some("display"),
+                3,
+            ),
+            tag_(
+                TagKind::User,
+                MetaLabel::Arch(ArchLabel::Domain),
+                Some("label"),
+                4,
+            ),
+        ],
+    );
+    let relation = RelationSnapshot {
+        source: show.id.clone(),
+        target: RelationTarget::Symbol(demo.id.clone()),
+        kind: RelationKind::Calls,
+        resolution: RelationResolution::Resolved,
+        span: span_("src/lib.rs", 5),
+    };
+    Snapshot {
+        meta: meta_("aaaa"),
+        symbols: vec![demo, show],
+        relations: vec![relation],
+        diagnostics: Vec::new(),
+    }
 }
 
-/// 测试目标：用真实 curl 通过 UDS 发送索引更新与查询，覆盖 AND/OR/NOT、错误处理与
-/// Expect: 100-continue。
-/// Test goal: use real curl over UDS for index updates and queries, covering AND/OR/NOT,
-/// error handling and `Expect: 100-continue`.
+/// 构造文本查询请求体。
+fn query_text_(text: &str) -> String {
+    encode_json_(&QueryRequest::<Global> {
+        query: Some(AbsString::from_str_in(text, Global)),
+        spec: None,
+        revision: None,
+        limit: None,
+        offset: None,
+    })
+}
+
+/// 测试目标：新协议下 curl 通过 UDS 能提交快照/增量，并完成查询、历史与健康检查。
+/// Test goal: under the new protocol curl over UDS can submit snapshots/deltas and run
+/// queries, history and health checks.
 ///
 /// - 手段：在带 `.git` 的临时仓库启动 cqb_svr（rs_scan 用 `/bin/true` 占位），用 curl
-///   发送 `POST /index` 与多组 `POST /query`、`GET /health`，并显式带
-///   `Expect: 100-continue` 头发送请求。
-/// - 判定：索引前后 health 的 `items` 正确；`define`、`domain label`、
-///   `display OR define`、`domain -display` 等查询命中符合预期；非法查询返回 400；
-///   最后删除文件后命中清空。
-/// - Method: start cqb_svr in a temp repo with `.git` (rs_scan stubbed by `/bin/true`),
-///   send `POST /index`, several `POST /query` requests and `GET /health` via curl,
-///   including a request with an explicit `Expect: 100-continue` header.
-/// - Verdict: `health.items` is correct before and after indexing; queries such as
-///   `define`, `domain label`, `display OR define` and `domain -display` return expected
-///   hits; malformed queries return 400; removing the file clears hits.
+///   发送 `POST /index`（带 `Expect: 100-continue`）、多组 `POST /query`（含文本查询、
+///   类型化 QuerySpec、关系与历史版本）、`POST /history` 与 `GET /health`，再提交增量。
+/// - 判定：health 在索引前后反映版本数/符号数；标签、布尔、括号、关系与 `rev` 查询命中
+///   符合预期；非法查询与非法字段返回 400；历史包含 Added/Unchanged；增量后符号数变为 3。
+/// - Method: start cqb_svr in a temp repo with `.git` (rs_scan stubbed with `/bin/true`),
+///   send `POST /index` with `Expect: 100-continue`, several `POST /query` requests
+///   (text, typed QuerySpec, relation and old revision), `POST /history` and
+///   `GET /health`, then submit a delta.
+/// - Verdict: health reflects version/symbol counts before and after indexing; tag,
+///   boolean, parenthesized, relation and `rev` queries return expected hits; malformed
+///   queries and fields return 400; history includes Added/Unchanged; after the delta there
+///   are 3 symbols.
 #[test]
 fn curl_over_uds_() {
     let repo = TestRepo::new_();
@@ -213,74 +302,36 @@ fn curl_over_uds_() {
 
     let (status, body) = curl_(&socket, "GET", "/health", None, &[]);
     assert_eq!(status, 200u16);
-    assert!(body.contains("\"items\":0"), "初始索引应为空：{body}");
+    assert!(body.contains("\"indexed\":false"), "初始状态应未索引：{body}");
+    assert!(body.contains("\"symbols\":0"), "初始符号数应为 0：{body}");
 
-    let demo = snapshot_(
-        DeclKind::Struct,
-        "Demo",
-        10,
-        1,
-        vec![
-            tag_(
-                TagKind::Meta,
-                MetaLabel::Role(RoleLabel::Define),
-                None,
-                span_("src/lib.rs", 1),
-            ),
-            tag_(
-                TagKind::User,
-                MetaLabel::Arch(ArchLabel::Domain),
-                Some("label"),
-                span_("src/lib.rs", 2),
-            ),
-        ],
-    );
-    let show = snapshot_(
-        DeclKind::Function,
-        "show",
-        20,
-        2,
-        vec![
-            tag_(
-                TagKind::User,
-                MetaLabel::Arch(ArchLabel::Ability),
-                Some("display"),
-                span_("src/lib.rs", 3),
-            ),
-            tag_(
-                TagKind::User,
-                MetaLabel::Arch(ArchLabel::Domain),
-                Some("label"),
-                span_("src/lib.rs", 4),
-            ),
-        ],
-    );
-    let update = IndexUpdate {
-        ops: vec![IndexOp::Upsert(demo), IndexOp::Upsert(show)],
-    };
-    let update_json = encode_update_(&update);
+    let first = snapshot_one_();
+    let request = IndexRequest::Snapshot(first.clone());
     let (status, body) = curl_(
         &socket,
         "POST",
         "/index",
-        Some(&update_json),
+        Some(&encode_json_(&request)),
         &["-H", "Expect: 100-continue"],
     );
-    assert_eq!(status, 200u16, "索引更新应成功：{body}");
-    assert!(body.contains("\"applied\":2"), "应应用 2 条操作：{body}");
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+    assert!(body.contains("\"symbols\":2"), "应索引 2 个符号：{body}");
+    assert!(body.contains("\"relations\":1"), "应索引 1 条关系：{body}");
 
     let (status, body) = curl_(&socket, "GET", "/health", None, &[]);
     assert_eq!(status, 200u16);
-    assert!(body.contains("\"items\":2"), "应索引 2 条声明：{body}");
+    assert!(body.contains("\"indexed\":true"), "索引后应已索引：{body}");
+    assert!(body.contains("\"symbols\":2"), "health 应报告 2 个符号：{body}");
+    assert!(body.contains("\"versions\":1"), "health 应报告 1 个版本：{body}");
 
     let (status, body) = curl_(
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"define"}"#),
+        Some(&query_text_("define")),
         &[],
     );
-    assert_eq!(status, 200u16);
+    assert_eq!(status, 200u16, "define 查询应成功：{body}");
     assert!(body.contains("\"Demo\""), "define 应命中 Demo：{body}");
     assert!(
         !body.contains("\"show\""),
@@ -295,7 +346,7 @@ fn curl_over_uds_() {
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"domain label"}"#),
+        Some(&query_text_("domain label")),
         &[],
     );
     assert_eq!(status, 200u16);
@@ -308,7 +359,7 @@ fn curl_over_uds_() {
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"display OR define"}"#),
+        Some(&query_text_("display OR define")),
         &[],
     );
     assert_eq!(status, 200u16);
@@ -321,14 +372,11 @@ fn curl_over_uds_() {
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"domain -display"}"#),
+        Some(&query_text_("domain -display")),
         &[],
     );
     assert_eq!(status, 200u16);
-    assert!(
-        body.contains("\"Demo\""),
-        "domain -display 应命中 Demo：{body}"
-    );
+    assert!(body.contains("\"Demo\""), "domain -display 应命中 Demo：{body}");
     assert!(
         !body.contains("\"show\""),
         "show 含 display 应被排除：{body}"
@@ -338,7 +386,7 @@ fn curl_over_uds_() {
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"(define OR display) AND label"}"#),
+        Some(&query_text_("(define OR display) AND label")),
         &[],
     );
     assert_eq!(status, 200u16);
@@ -351,33 +399,125 @@ fn curl_over_uds_() {
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"define AND"}"#),
+        Some(&query_text_("calls:show")),
         &[],
     );
-    assert_eq!(status, 400u16, "非法查询应返回 400：{body}");
+    assert_eq!(status, 200u16, "关系查询应成功：{body}");
     assert!(
-        body.contains("\"error\""),
-        "错误响应应包含 error 字段：{body}"
+        body.contains("\"kind\":\"calls\"") && body.contains("\"show\""),
+        "calls:show 应返回 show 的调用边：{body}"
     );
 
-    let remove = IndexUpdate {
-        ops: vec![IndexOp::RemoveFile(AbsString::from_str_in(
-            "src/lib.rs",
-            Global,
-        ))],
-    };
-    let remove_json = encode_update_(&remove);
-    let (status, body) = curl_(&socket, "POST", "/index", Some(&remove_json), &[]);
-    assert_eq!(status, 200u16, "删除文件应成功：{body}");
     let (status, body) = curl_(
         &socket,
         "POST",
         "/query",
-        Some(r#"{"query":"define"}"#),
+        Some(&query_text_("rev:aaaa tag:\"@role::define\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "历史版本查询应成功：{body}");
+    assert!(
+        body.contains("\"revision\":\"aaaa\"") && body.contains("\"Demo\""),
+        "rev:aaaa 应返回旧版本命中：{body}"
+    );
+
+    let typed = QueryRequest::<Global> {
+        query: None,
+        spec: Some(QuerySpec {
+            nodes: vec![QueryExpr::Field {
+                field: QueryField::Tag,
+                value: AbsString::from_str_in("@role::define", Global),
+                prefix: false,
+            }],
+            root: 0u32,
+            revision: None,
+            limit: None,
+            offset: None,
+        }),
+        revision: None,
+        limit: Some(10),
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&encode_json_(&typed)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "类型化查询应成功：{body}");
+    assert!(body.contains("\"Demo\""), "类型化 tag 查询应命中 Demo：{body}");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("define AND")),
+        &[],
+    );
+    assert_eq!(status, 400u16, "语法错误应返回 400：{body}");
+    assert!(body.contains("\"error\""), "错误响应应包含 error 字段：{body}");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("unknown:x")),
+        &[],
+    );
+    assert_eq!(status, 400u16, "非法字段应返回 400：{body}");
+    assert!(
+        body.contains("kind") && body.contains("error"),
+        "错误应提示候选字段：{body}"
+    );
+
+    let mut second = snapshot_one_();
+    second.meta = meta_("bbbb");
+    second.meta.parent = Some(AbsString::from_str_in("aaaa", Global));
+    second
+        .symbols
+        .push(symbol_(DeclKind::Function, "extra", 40, 3, Vec::new()));
+    let delta = delta_from_snapshots(&first, &second, &Global);
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Delta(delta))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "增量提交应成功：{body}");
+    assert!(body.contains("\"symbols\":3"), "增量后应索引 3 个符号：{body}");
+
+    let history = HistoryRequest::<Global> {
+        symbol: AbsString::from_str_in("Demo", Global),
+        revision: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/history",
+        Some(&encode_json_(&history)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "历史查询应成功：{body}");
+    assert!(
+        body.contains("\"change\":\"added\"") && body.contains("\"change\":\"unchanged\""),
+        "历史应包含 Added 与 Unchanged：{body}"
+    );
+    assert!(body.contains("\"total\":2"), "Demo 历史应有 2 条：{body}");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("kind:function")),
         &[],
     );
     assert_eq!(status, 200u16);
-    assert!(body.contains("\"hits\":[]"), "删除后应无命中：{body}");
+    assert!(
+        body.contains("\"show\"") && body.contains("\"extra\"") && body.contains("\"total\":2"),
+        "kind:function 应命中 show/extra 且总数为 2：{body}"
+    );
 
     drop(server);
 }

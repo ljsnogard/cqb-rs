@@ -336,45 +336,11 @@ pub struct IndexUpdateResponse {
     pub applied: u64,
 }
 
-/// `/health` 的响应。
-#[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
-pub struct HealthResponse {
-    /// 当前索引中的声明数。
-    pub items: u64,
-}
-
 /// 错误响应。
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct ErrorResponse<A: Allocator = Global> {
     /// 面向调用方的错误说明。
     pub error: abs_str::String<A>,
-}
-
-/// 查询请求。
-#[derive(Clone, Debug, Decode, Encode)]
-pub struct QueryRequest<A: Allocator = Global> {
-    /// 查询表达式。
-    pub query: abs_str::String<A>,
-}
-
-/// 一条查询命中。
-#[derive(Clone, Debug, Decode, Encode)]
-pub struct SearchHit<A: Allocator = Global> {
-    /// 命中的声明身份。
-    pub decl: DeclId<A>,
-    /// 声明名。
-    pub name: Option<abs_str::String<A>>,
-    /// 声明位置。
-    pub span: SourceSpan<A>,
-    /// 该声明的全部标签。
-    pub tags: Vec<TagOccurrence<A>, A>,
-}
-
-/// 查询响应。
-#[derive(Clone, Debug, Decode, Encode)]
-pub struct QueryResponse<A: Allocator = Global> {
-    /// 全部命中；按文件与起始行排序。
-    pub hits: Vec<SearchHit<A>, A>,
 }
 
 /// 文件内的扫描范围。

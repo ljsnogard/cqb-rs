@@ -7,8 +7,8 @@ use std::{
 };
 
 use cqb_core::indexing::{
-    Delta, IndexResponse, QuerySpec, RelationQuery, Snapshot,
-    query::{HealthResponse, HistoryRequest, HistoryResponse, QueryResponse},
+    Delta, HealthResponse, HistoryRequest, HistoryResponse, IndexResponse, QueryResponse, QuerySpec,
+    RelationQuery, Snapshot,
 };
 
 use crate::{

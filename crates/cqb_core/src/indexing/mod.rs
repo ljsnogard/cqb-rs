@@ -11,14 +11,14 @@ mod symbol;
 
 pub use diff::{changes_to_ops, diff_declarations};
 pub use model::{
-    DeclChange, DeclId, DeclKind, DeclSnapshot, ErrorResponse, HealthResponse, IndexOp,
-    IndexUpdate, IndexUpdateResponse, QueryRequest, QueryResponse, ScanRange, ScanScope, SearchHit,
-    SourcePos, SourceSpan, TagKind, TagOccurrence, TextRange,
+    DeclChange, DeclId, DeclKind, DeclSnapshot, ErrorResponse, IndexOp, IndexUpdate,
+    IndexUpdateResponse, ScanRange, ScanScope, SourcePos, SourceSpan, TagKind, TagOccurrence,
+    TextRange,
 };
 pub use query::{
-    HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField, QueryResult, QuerySpec,
-    RelationDirection, RelationHit, RelationQuery, SymbolHistoryEntry, SymbolHit, TagFilter,
-    parse_tag_filter,
+    HealthResponse, HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField,
+    QueryRequest, QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit,
+    RelationQuery, SymbolHistoryEntry, SymbolHit, TagFilter, parse_tag_filter,
 };
 pub use symbol::{
     CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,

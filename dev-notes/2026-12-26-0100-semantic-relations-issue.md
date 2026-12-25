@@ -13,7 +13,7 @@
   - 关联文档：`2026-12-26-0235-architecture-analysis-extensions.md`、
     `2026-12-26-0139-parser-evaluation.md`
 - **#3**：CQB-rs 自分析标签复核：新增类型标签、layer 边界与 analysis 层/域提案
-  - 状态：open（标签/架构词表待确认；证据见注释与自分析 dev-note）
+  - 状态：实现完成（2026-12-26；标签/层边界/契约调整与自分析验证见注释）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/3
   - 关联文档：`2026-12-26-0255-self-architecture-review.md`
 

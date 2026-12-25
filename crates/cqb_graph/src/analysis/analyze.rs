@@ -6,16 +6,20 @@ use serde_json::{Value, json};
 
 use crate::{
     algorithms::{
-        community_groups_, conflict_value_, connected_components_,
-        dfs_entry_paths_, dfs_layer_paths_, edge_betweenness_, edge_evidence_, induced_components_,
-        kind_weight_, leiden_communities_, louvain_communities_, modularity_, strongly_connected_,
+        conflict_value_, dfs_entry_paths_, dfs_layer_paths_, edge_betweenness_, edge_evidence_,
+        induced_components_, strongly_connected_,
     },
     contract::{
         Analysis_, ArchContract_, ExternalDepsAgg_, Violation_, is_analysis_kind_,
         is_contract_kind_, is_signature_kind_,
     },
     graph::{EdgeData_, TypeNode_},
-    params::{AnalysisParams_, ClusterBy_, cluster_name_},
+    params::{AnalysisParams_, cluster_name_},
+};
+
+use super::{
+    context::GraphView_,
+    prepare::{Prepared_, prepare_graph_},
 };
 
 /// 执行架构分析并生成 JSON 报告（不含顶层 schema/summary/contract）。
@@ -26,279 +30,26 @@ pub(crate) fn analyze_graph_(
     contract_: &ArchContract_,
     cochange_commits_: &[BTreeSet<String>],
 ) -> Analysis_ {
-    let project_nodes: Vec<usize> = (0..nodes_.len())
-        .filter(|&index| !nodes_[index].external_)
-        .collect();
-    let dense_count = project_nodes.len();
-    let mut dense_of = vec![usize::MAX; nodes_.len()];
-    for (dense, &global) in project_nodes.iter().enumerate() {
-        dense_of[global] = dense;
-    }
-    let node_path = |dense: usize| -> String {
-        nodes_[project_nodes[dense]].full_path_.clone()
-    };
-    let mut directed = vec![Vec::new(); dense_count];
-    let mut undirected = vec![Vec::new(); dense_count];
-    for edge in edges_ {
-        if !is_analysis_kind_(edge.kind_) {
-            continue;
-        }
-        let Some(src) = dense_of.get(edge.src_).copied() else {
-            continue;
-        };
-        let Some(dst) = dense_of.get(edge.dst_).copied() else {
-            continue;
-        };
-        if src == usize::MAX || dst == usize::MAX {
-            continue;
-        }
-        directed[src].push(dst);
-        undirected[src].push(dst);
-        undirected[dst].push(src);
-    }
-    for list in &mut directed {
-        list.sort_unstable();
-        list.dedup();
-    }
-    for list in &mut undirected {
-        list.sort_unstable();
-        list.dedup();
-    }
-    // 异构边加权、hub 降权、相似度与共变弱修正。
-    let path_to_dense: BTreeMap<String, usize> = (0..dense_count)
-        .map(|dense| (node_path(dense), dense))
-        .collect();
-    let mut weighted_pair: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    for edge in edges_ {
-        if !is_analysis_kind_(edge.kind_) {
-            continue;
-        }
-        let Some(src) = dense_of.get(edge.src_).copied() else {
-            continue;
-        };
-        let Some(dst) = dense_of.get(edge.dst_).copied() else {
-            continue;
-        };
-        if src == usize::MAX || dst == usize::MAX || src == dst {
-            continue;
-        }
-        let weight = edge.count_ as f64 * kind_weight_(params_, edge.kind_);
-        if weight <= 0.0 {
-            continue;
-        }
-        let pair = if src < dst {
-            (src, dst)
-        } else {
-            (dst, src)
-        };
-        *weighted_pair.entry(pair).or_insert(0.0) += weight;
-    }
-    let mut raw_degree = vec![0.0_f64; dense_count];
-    for (&(left, right), &weight) in &weighted_pair {
-        raw_degree[left] += weight;
-        raw_degree[right] += weight;
-    }
-    let hub_factor = |dense: usize| -> f64 {
-        let degree = raw_degree[dense];
-        if params_.hub_threshold_ > 0.0 && degree > params_.hub_threshold_ {
-            params_.hub_threshold_ / degree
-        } else {
-            1.0
-        }
-    };
-    let mut weighted_adj: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); dense_count];
-    for (&(left, right), &weight) in &weighted_pair {
-        let factor = (hub_factor(left) * hub_factor(right)).sqrt();
-        let weight = weight * factor;
-        if weight <= 0.0 {
-            continue;
-        }
-        *weighted_adj[left].entry(right).or_insert(0.0) += weight;
-        *weighted_adj[right].entry(left).or_insert(0.0) += weight;
-    }
-    let mut node_commit_counts = vec![0usize; dense_count];
-    let mut pair_commit_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for commit in cochange_commits_ {
-        let changed: Vec<usize> = commit
-            .iter()
-            .filter_map(|path| path_to_dense.get(path).copied())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        for &node in &changed {
-            node_commit_counts[node] += 1usize;
-        }
-        for left_index in 0..changed.len() {
-            for right_index in left_index + 1usize..changed.len() {
-                let pair = (changed[left_index], changed[right_index]);
-                *pair_commit_counts.entry(pair).or_insert(0usize) += 1usize;
-            }
-        }
-    }
-    let mut cochange_entries: Vec<(f64, usize, usize, usize)> = Vec::new();
-    for (&(left, right), &count) in &pair_commit_counts {
-        let union = node_commit_counts[left] + node_commit_counts[right] - count;
-        let jaccard = if union > 0usize {
-            count as f64 / union as f64
-        } else {
-            0.0
-        };
-        cochange_entries.push((jaccard, count, left, right));
-        if params_.cochange_weight_ > 0.0 && jaccard > 0.0 {
-            let weight = params_.cochange_weight_ * jaccard;
-            *weighted_adj[left].entry(right).or_insert(0.0) += weight;
-            *weighted_adj[right].entry(left).or_insert(0.0) += weight;
-        }
-    }
-    cochange_entries.sort_by(|left, right| {
-        right
-            .0
-            .partial_cmp(&left.0)
-            .unwrap_or(core::cmp::Ordering::Equal)
-            .then_with(|| right.1.cmp(&left.1))
-            .then_with(|| node_path(left.2).cmp(&node_path(right.2)))
-            .then_with(|| node_path(left.3).cmp(&node_path(right.3)))
-    });
-    let cochange_pairs: Vec<Value> = cochange_entries
-        .iter()
-        .take(50usize)
-        .map(|(jaccard, count, left, right)| {
-            json!({
-                "left": node_path(*left),
-                "right": node_path(*right),
-                "count": count,
-                "jaccard": jaccard,
-            })
-        })
-        .collect();
-    let mut similarity_entries: Vec<(f64, f64, usize, usize)> = Vec::new();
-    if dense_count <= 2000usize {
-        for left in 0..dense_count {
-            let left_neighbors: BTreeSet<usize> = weighted_adj[left]
-                .keys()
-                .copied()
-                .filter(|&neighbor| neighbor != left)
-                .collect();
-            for right in left + 1usize..dense_count {
-                let right_neighbors: BTreeSet<usize> = weighted_adj[right]
-                    .keys()
-                    .copied()
-                    .filter(|&neighbor| neighbor != right)
-                    .collect();
-                if left_neighbors.is_empty() && right_neighbors.is_empty() {
-                    continue;
-                }
-                let common: Vec<usize> = left_neighbors
-                    .intersection(&right_neighbors)
-                    .copied()
-                    .collect();
-                let union = left_neighbors.union(&right_neighbors).count();
-                let jaccard = if union > 0usize {
-                    common.len() as f64 / union as f64
-                } else {
-                    0.0
-                };
-                let adamic_adar: f64 = common
-                    .iter()
-                    .map(|&neighbor| {
-                        let degree = weighted_adj[neighbor].len();
-                        if degree > 1usize {
-                            1.0 / (degree as f64).ln()
-                        } else {
-                            0.0
-                        }
-                    })
-                    .sum();
-                if jaccard > 0.0 || adamic_adar > 0.0 {
-                    similarity_entries.push((jaccard, adamic_adar, left, right));
-                }
-            }
-        }
-        similarity_entries.sort_by(|left, right| {
-            right
-                .0
-                .partial_cmp(&left.0)
-                .unwrap_or(core::cmp::Ordering::Equal)
-                .then_with(|| {
-                    right
-                        .1
-                        .partial_cmp(&left.1)
-                        .unwrap_or(core::cmp::Ordering::Equal)
-                })
-                .then_with(|| node_path(left.2).cmp(&node_path(right.2)))
-                .then_with(|| node_path(left.3).cmp(&node_path(right.3)))
-        });
-        similarity_entries.truncate(params_.similarity_top_n_);
-    }
-    let similarity_values: Vec<Value> = similarity_entries
-        .iter()
-        .map(|(jaccard, adamic_adar, left, right)| {
-            json!({
-                "left": node_path(*left),
-                "right": node_path(*right),
-                "jaccard": jaccard,
-                "adamic_adar": adamic_adar,
-            })
-        })
-        .collect();
-    let mut sccs = strongly_connected_(&directed);
-    sccs.sort_by(|left, right| {
-        right
-            .len()
-            .cmp(&left.len())
-            .then_with(|| node_path(left[0]).cmp(&node_path(right[0])))
-    });
-    let mut clusters = match params_.cluster_ {
-        ClusterBy_::Scc => sccs.clone(),
-        ClusterBy_::Component => connected_components_(&undirected),
-        ClusterBy_::Louvain => community_groups_(&louvain_communities_(
-            &weighted_adj,
-            params_.resolution_,
-            params_.seed_,
-            params_.min_cluster_size_,
-        )),
-        ClusterBy_::Leiden => community_groups_(&leiden_communities_(
-            &weighted_adj,
-            params_.resolution_,
-            params_.seed_,
-            params_.min_cluster_size_,
-        )),
-    };
-    clusters.sort_by(|left, right| node_path(left[0]).cmp(&node_path(right[0])));
-    let cluster_ids: Vec<String> = (0..clusters.len())
-        .map(|index| format!("cluster-{}", index + 1usize))
-        .collect();
-    let mut cluster_of = vec![0usize; dense_count];
-    for (cluster_index, cluster) in clusters.iter().enumerate() {
-        for &member in cluster {
-            cluster_of[member] = cluster_index;
-        }
-    }
-    let modularity = if matches!(
-        params_.cluster_,
-        ClusterBy_::Louvain | ClusterBy_::Leiden
-    ) {
-        modularity_(&weighted_adj, &cluster_of, params_.resolution_)
-    } else {
-        0.0
-    };
-    let mut scc_of = vec![0usize; dense_count];
-    for (scc_index, scc) in sccs.iter().enumerate() {
-        for &member in scc {
-            scc_of[member] = scc_index;
-        }
-    }
-    let mut scc_values = Vec::new();
-    for (scc_index, scc) in sccs.iter().enumerate() {
-        let cyclic = scc.len() > 1usize
-            || scc.iter().any(|&member| directed[member].contains(&member));
-        scc_values.push(json!({
-            "id": format!("scc-{}", scc_index + 1usize),
-            "size": scc.len(),
-            "cyclic": cyclic,
-            "members": scc.iter().map(|&member| node_path(member)).collect::<Vec<_>>(),
-        }));
-    }
+    let view = GraphView_::new_(nodes_, edges_);
+    let dense_count = view.dense_count_();
+    let project_nodes = view.project_nodes_.as_slice();
+    let dense_of = view.dense_of_.as_slice();
+    let node_path = |dense: usize| view.node_path_(dense);
+    let Prepared_ {
+        directed_: directed,
+        undirected_: undirected,
+        weighted_pair_count_: weighted_pair_count,
+        weighted_adj_: weighted_adj,
+        cochange_pairs_: cochange_pairs,
+        similarity_values_: similarity_values,
+        sccs_: sccs,
+        clusters_: clusters,
+        cluster_of_: cluster_of,
+        cluster_ids_: cluster_ids,
+        modularity_: modularity,
+        scc_of_: scc_of,
+        scc_values_: scc_values,
+    } = prepare_graph_(&view, params_, cochange_commits_);
 
     let mut cluster_values = Vec::new();
     let mut domain_candidates = Vec::new();
@@ -1474,7 +1225,7 @@ pub(crate) fn analyze_graph_(
             "min_cluster_size": params_.min_cluster_size_,
             "hub_threshold": params_.hub_threshold_,
             "weights": params_.weights_,
-            "weighted_edges": weighted_pair.len(),
+            "weighted_edges": weighted_pair_count,
         },
         "similarity": {
             "metric": "jaccard+adamic_adar",

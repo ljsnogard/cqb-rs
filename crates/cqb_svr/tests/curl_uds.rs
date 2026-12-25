@@ -885,3 +885,349 @@ fn deps_over_uds_() {
 
     drop(server);
 }
+
+/// 测试目标：异步分析任务接口支持提交、轮询、结果读取、版本级缓存、latest 与取消/错误路径。
+/// Test goal: the async analysis job API supports submission, polling, result retrieval,
+/// version-based caching, latest and cancel/error paths.
+///
+/// - 手段：启动 cqb_svr（指定 cqb_graph），提交带语义关系/标签的快照，POST `/analysis/jobs`
+///   并轮询状态，读取 JSON/SARIF，重复提交验证缓存命中，`/analysis/latest` 读取缓存，再提交新
+///   版本验证缓存失效；同时检查 malformed 请求、未知任务与 DELETE。
+/// - 判定：任务成功完成且报告含 v2 schema/leiden/clusters/suggested_domain；重复请求返回
+///   cached=true；新版本返回 cached=false；latest 返回报告；JSON/SARIF HTTP 200；错误路径
+///   返回 400/404；DELETE 已完成任务返回 200。
+/// - Method: start cqb_svr with an explicit cqb_graph, submit a snapshot with semantic
+///   relations/tags, POST `/analysis/jobs` and poll, read JSON/SARIF, resubmit to verify cache
+///   hit, read `/analysis/latest`, then submit a new version to verify cache invalidation; also
+///   check malformed requests, unknown jobs and DELETE.
+/// - Verdict: the job succeeds and the report contains v2 schema/leiden/clusters/suggested_domain;
+///   repeated requests return cached=true; a new version returns cached=false; latest returns
+///   the report; JSON/SARIF return HTTP 200; error paths return 400/404; DELETE of a completed
+///   job returns 200.
+#[test]
+fn analysis_jobs_over_uds_() {
+    let repo = TestRepo::new_();
+    let socket = repo.socket_();
+    let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_cqb_svr"));
+    let cqb_graph_bin = server_bin
+        .parent()
+        .expect("服务二进制应有父目录")
+        .join("cqb_graph");
+    assert!(
+        cqb_graph_bin.exists(),
+        "cqb_graph 应存在于服务二进制同目录：{}",
+        cqb_graph_bin.display()
+    );
+    let server = Server {
+        child_: Command::new(&server_bin)
+            .arg("--rs-scan")
+            .arg("/bin/true")
+            .arg("--cqb-graph")
+            .arg(&cqb_graph_bin)
+            .current_dir(repo.path_())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cqb_svr 应当可以启动"),
+    };
+    wait_socket_(&socket);
+
+    let a = symbol_(
+        DeclKind::Struct,
+        "TypeA",
+        10,
+        1,
+        vec![
+            tag_(
+                TagKind::User,
+                MetaLabel::Arch(ArchLabel::Layer),
+                Some("model_layer"),
+                1,
+            ),
+            tag_(
+                TagKind::User,
+                MetaLabel::Arch(ArchLabel::Domain),
+                Some("core"),
+                2,
+            ),
+            tag_(
+                TagKind::User,
+                MetaLabel::Arch(ArchLabel::Ability),
+                Some("flow"),
+                3,
+            ),
+        ],
+    );
+    let b = symbol_(
+        DeclKind::Struct,
+        "TypeB",
+        20,
+        2,
+        vec![tag_(
+            TagKind::User,
+            MetaLabel::Arch(ArchLabel::Domain),
+            Some("core"),
+            4,
+        )],
+    );
+    let c = symbol_(DeclKind::Struct, "TypeC", 25, 5, Vec::new());
+    let f = symbol_(DeclKind::Function, "FnF", 30, 3, Vec::new());
+    let relation = |source: &SymbolSnapshot<Global>,
+                    target: RelationTarget<Global>,
+                    kind: RelationKind,
+                    resolution: RelationResolution,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target,
+        kind,
+        resolution,
+        span: span_("src/lib.rs", line),
+    };
+    let snapshot = Snapshot {
+        meta: meta_("eeee"),
+        symbols: vec![a.clone(), b.clone(), c.clone(), f.clone()],
+        relations: vec![
+            relation(
+                &a,
+                RelationTarget::Symbol(b.id.clone()),
+                RelationKind::TypeContains,
+                RelationResolution::Resolved,
+                40,
+            ),
+            relation(
+                &a,
+                RelationTarget::Symbol(c.id.clone()),
+                RelationKind::TypeContains,
+                RelationResolution::Resolved,
+                41,
+            ),
+            relation(
+                &f,
+                RelationTarget::Symbol(b.id.clone()),
+                RelationKind::SignatureDepends,
+                RelationResolution::Resolved,
+                42,
+            ),
+        ],
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(snapshot))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+
+    let request_json = serde_json::json!({
+        "revision": null,
+        "params": {
+            "cluster": "leiden",
+            "seed": 7,
+            "cochange_commits": 0,
+            "entry_symbols": ["demo::TypeA"],
+        },
+        "contract": null,
+    });
+    let request_body = serde_json::to_string(&request_json).expect("请求应可编码");
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/analysis/jobs",
+        Some(&request_body),
+        &[],
+    );
+    assert_eq!(status, 202u16, "任务提交应返回 202：{body}");
+    let submitted: serde_json::Value =
+        serde_json::from_str(&body).expect("提交响应应为 JSON");
+    let job_id = submitted["job_id"]
+        .as_str()
+        .expect("提交响应应包含 job_id")
+        .to_string();
+    assert_eq!(submitted["status"], "queued");
+    assert_eq!(submitted["cached"], false);
+    assert_eq!(submitted["algorithm_version"], "cqb-analysis/1");
+
+    let mut current = submitted;
+    for _ in 0..300usize {
+        let status_name = current["status"].as_str().unwrap_or("");
+        if status_name == "succeeded" {
+            break;
+        }
+        assert!(
+            !matches!(status_name, "failed" | "cancelled"),
+            "任务不应失败：{current}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        let (code, body) = curl_(
+            &socket,
+            "GET",
+            &format!("/analysis/jobs/{job_id}"),
+            None,
+            &[],
+        );
+        assert_eq!(code, 200u16, "任务状态查询应成功：{body}");
+        current = serde_json::from_str(&body).expect("任务状态应为 JSON");
+    }
+    assert_eq!(current["status"], "succeeded", "任务应完成：{current}");
+
+    let (status, body) = curl_(
+        &socket,
+        "GET",
+        &format!("/analysis/jobs/{job_id}/result?format=json"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200u16, "JSON 结果应可读取：{body}");
+    let report: serde_json::Value =
+        serde_json::from_str(&body).expect("结果应为 JSON");
+    assert_eq!(report["schema"], "cqb-architecture-report/v2");
+    assert_eq!(report["community"]["algorithm"], "leiden");
+    assert_eq!(report["cluster_algorithm"], "leiden");
+    assert_eq!(report["revision"], "v1");
+    assert!(
+        report["clusters"]
+            .as_array()
+            .is_some_and(|clusters| !clusters.is_empty())
+    );
+    assert!(
+        report["suggested_domain"]
+            .as_array()
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["type"].as_str() == Some("demo::TypeC"))
+            }),
+        "无标签类型应出现在 suggested_domain：{}",
+        report["suggested_domain"]
+    );
+    let (status, body) = curl_(
+        &socket,
+        "GET",
+        &format!("/analysis/jobs/{job_id}/result?format=sarif"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200u16, "SARIF 结果应可读取：{body}");
+    let sarif: serde_json::Value =
+        serde_json::from_str(&body).expect("SARIF 结果应为 JSON");
+    assert_eq!(sarif["version"], "2.1.0");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/analysis/jobs",
+        Some(&request_body),
+        &[],
+    );
+    assert_eq!(status, 200u16, "同版本同参数应命中缓存：{body}");
+    let cached: serde_json::Value =
+        serde_json::from_str(&body).expect("缓存响应应为 JSON");
+    assert_eq!(cached["cached"], true);
+    assert_eq!(cached["status"], "succeeded");
+    assert_eq!(cached["version_id"], 1);
+
+    let (status, body) = curl_(
+        &socket,
+        "GET",
+        "/analysis/latest",
+        None,
+        &[],
+    );
+    assert_eq!(status, 200u16, "latest 应返回缓存报告：{body}");
+    assert!(body.contains("cqb-architecture-report/v2"));
+
+    let params_path = repo.path_().join("params.json");
+    std::fs::write(
+        &params_path,
+        serde_json::to_string(&request_json["params"]).expect("参数应可编码"),
+    )
+    .expect("写入参数文件应成功");
+    let async_report = repo.path_().join("async-report.json");
+    let output = Command::new(&cqb_graph_bin)
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--async")
+        .arg("--report")
+        .arg(&async_report)
+        .arg("--params")
+        .arg(&params_path)
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("cqb_graph 应可执行");
+    assert!(
+        output.status.success(),
+        "cqb_graph --async 应成功：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let async_text =
+        std::fs::read_to_string(&async_report).expect("异步报告应写入文件");
+    let async_report: serde_json::Value =
+        serde_json::from_str(&async_text).expect("异步报告应为 JSON");
+    assert_eq!(async_report["schema"], "cqb-architecture-report/v2");
+    assert_eq!(async_report["community"]["algorithm"], "leiden");
+
+    let (status, body) = curl_(
+        &socket,
+        "GET",
+        &format!("/analysis/jobs/{job_id}/result?format=xml"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 400u16, "非法 format 应返回 400：{body}");
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/analysis/jobs",
+        Some("{\"params\":[]}"),
+        &[],
+    );
+    assert_eq!(status, 400u16, "非法 params 应返回 400：{body}");
+    let (status, _) = curl_(
+        &socket,
+        "GET",
+        "/analysis/jobs/missing",
+        None,
+        &[],
+    );
+    assert_eq!(status, 404u16, "未知任务应返回 404");
+    let (status, body) = curl_(
+        &socket,
+        "DELETE",
+        &format!("/analysis/jobs/{job_id}"),
+        None,
+        &[],
+    );
+    assert_eq!(status, 200u16, "DELETE 应成功：{body}");
+
+    let second = Snapshot {
+        meta: meta_("ffff"),
+        symbols: vec![a, b, c, f],
+        relations: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(second))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "第二版本快照提交应成功：{body}");
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/analysis/jobs",
+        Some(&request_body),
+        &[],
+    );
+    assert_eq!(status, 202u16, "新版本应重新计算：{body}");
+    let fresh: serde_json::Value =
+        serde_json::from_str(&body).expect("新任务响应应为 JSON");
+    assert_eq!(fresh["cached"], false);
+    assert_ne!(fresh["version_id"], cached["version_id"]);
+
+    drop(server);
+}

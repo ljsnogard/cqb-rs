@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -23,7 +23,7 @@ use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
         DeclKind, ErrorResponse, QueryRequest, QueryResponse, QueryResult, RelationHit,
-        RelationKind, RelationResolution, RelationTarget, SymbolSnapshot, TagKind,
+        RelationKind, RelationResolution, RelationTarget, SymbolSnapshot, TagKind, Visibility,
     },
     labels::{ArchLabel, MetaLabel},
 };
@@ -45,6 +45,7 @@ enum ColorBy_ {
 enum ReportFormat_ {
     Json,
     Sarif,
+    Both,
 }
 
 /// 簇/聚类算法。
@@ -52,6 +53,8 @@ enum ReportFormat_ {
 enum ClusterBy_ {
     Scc,
     Component,
+    Louvain,
+    Leiden,
 }
 
 /// 命令行选项。
@@ -61,8 +64,231 @@ struct Options_ {
     color_by_: ColorBy_,
     report_: Option<PathBuf>,
     format_: ReportFormat_,
-    cluster_: ClusterBy_,
+    cluster_: Option<ClusterBy_>,
     contract_: Option<PathBuf>,
+    params_: Option<PathBuf>,
+    rev_: Option<String>,
+    no_svg_: bool,
+    async_: bool,
+}
+
+/// 架构分析的算法参数。
+#[derive(Clone, Debug)]
+struct AnalysisParams_ {
+    /// 聚类算法。
+    cluster_: ClusterBy_,
+    /// 随机顺序/确定性 seed。
+    seed_: u64,
+    /// 模块度分辨率。
+    resolution_: f64,
+    /// 最小簇大小（louvain/leiden 后处理）。
+    min_cluster_size_: usize,
+    /// hub 加权度阈值；0 表示不降权。
+    hub_threshold_: f64,
+    /// 关系种类线上名 -> 权重。
+    weights_: BTreeMap<String, f64>,
+    /// 相似度输出对数。
+    similarity_top_n_: usize,
+    /// ability 入口符号过滤（空表示入度为 0 的节点）。
+    entry_symbols_: Vec<String>,
+    /// 入口路径最大条数与最大长度。
+    max_paths_: usize,
+    max_path_length_: usize,
+    /// Git 共变采集的最近提交数；0 表示关闭。
+    cochange_commits_: usize,
+    /// 共变 Jaccard 对聚类权重的修正系数。
+    cochange_weight_: f64,
+}
+
+impl Default for AnalysisParams_ {
+    fn default() -> Self {
+        let mut weights_ = BTreeMap::new();
+        for (name, weight) in [
+            ("contains", 0.5),
+            ("impl", 2.0),
+            ("uses", 0.5),
+            ("calls", 2.0),
+            ("type_ref", 1.0),
+            ("depends", 0.5),
+            ("type_contains", 4.0),
+            ("signature_depends", 3.5),
+            ("type_depends", 3.0),
+            ("external_depends", 0.0),
+        ] {
+            weights_.insert(name.to_string(), weight);
+        }
+        Self {
+            cluster_: ClusterBy_::Scc,
+            seed_: 42u64,
+            resolution_: 1.0,
+            min_cluster_size_: 1usize,
+            hub_threshold_: 20.0,
+            weights_,
+            similarity_top_n_: 20usize,
+            entry_symbols_: Vec::new(),
+            max_paths_: 200usize,
+            max_path_length_: 8usize,
+            cochange_commits_: 100usize,
+            cochange_weight_: 0.5,
+        }
+    }
+}
+
+/// 解析聚类算法名。
+fn cluster_by_name_(name_: &str) -> std::result::Result<ClusterBy_, String> {
+    match name_ {
+        "scc" => Ok(ClusterBy_::Scc),
+        "component" | "components" | "weak" => Ok(ClusterBy_::Component),
+        "louvain" => Ok(ClusterBy_::Louvain),
+        "leiden" => Ok(ClusterBy_::Leiden),
+        other => Err(format!(
+            "cluster 只支持 scc|component|louvain|leiden，收到 {other:?}"
+        )),
+    }
+}
+
+/// 返回聚类算法的报告名。
+fn cluster_name_(cluster_: ClusterBy_) -> &'static str {
+    match cluster_ {
+        ClusterBy_::Scc => "scc",
+        ClusterBy_::Component => "component",
+        ClusterBy_::Louvain => "louvain",
+        ClusterBy_::Leiden => "leiden",
+    }
+}
+
+/// 解析 JSON 形式的分析参数；未提供的字段使用默认值。
+fn parse_params_(value_: &Value) -> std::result::Result<AnalysisParams_, String> {
+    let mut params = AnalysisParams_::default();
+    let Some(object) = value_.as_object() else {
+        return Err("params 必须是 JSON 对象".to_string());
+    };
+    if let Some(value) = object.get("cluster") {
+        let Some(name) = value.as_str() else {
+            return Err("params.cluster 必须是字符串".to_string());
+        };
+        params.cluster_ = cluster_by_name_(name)?;
+    }
+    if let Some(value) = object.get("seed") {
+        params.seed_ = value
+            .as_u64()
+            .ok_or_else(|| "params.seed 必须是非负整数".to_string())?;
+    }
+    if let Some(value) = object.get("resolution") {
+        let resolution = value
+            .as_f64()
+            .ok_or_else(|| "params.resolution 必须是数字".to_string())?;
+        if !resolution.is_finite() || resolution <= 0.0 {
+            return Err("params.resolution 必须大于 0".to_string());
+        }
+        params.resolution_ = resolution;
+    }
+    if let Some(value) = object.get("min_cluster_size") {
+        params.min_cluster_size_ = usize::try_from(
+            value
+                .as_u64()
+                .ok_or_else(|| "params.min_cluster_size 必须是非负整数".to_string())?,
+        )
+        .map_err(|_| "params.min_cluster_size 过大".to_string())?;
+    }
+    if let Some(value) = object.get("hub_threshold") {
+        let threshold = value
+            .as_f64()
+            .ok_or_else(|| "params.hub_threshold 必须是数字".to_string())?;
+        if threshold < 0.0 {
+            return Err("params.hub_threshold 不能为负".to_string());
+        }
+        params.hub_threshold_ = threshold;
+    }
+    if let Some(value) = object.get("weights") {
+        let Some(weights) = value.as_object() else {
+            return Err("params.weights 必须是对象".to_string());
+        };
+        for (name, weight) in weights {
+            if RelationKind::parse_name(name).is_none() {
+                return Err(format!("params.weights 包含未知关系种类：{name}"));
+            }
+            let weight = weight
+                .as_f64()
+                .ok_or_else(|| format!("params.weights.{name} 必须是数字"))?;
+            if weight < 0.0 {
+                return Err(format!("params.weights.{name} 不能为负"));
+            }
+            params.weights_.insert(name.clone(), weight);
+        }
+    }
+    if let Some(value) = object.get("similarity_top_n") {
+        params.similarity_top_n_ = usize::try_from(
+            value
+                .as_u64()
+                .ok_or_else(|| "params.similarity_top_n 必须是非负整数".to_string())?,
+        )
+        .map_err(|_| "params.similarity_top_n 过大".to_string())?;
+    }
+    if let Some(value) = object.get("entry_symbols") {
+        let Some(array) = value.as_array() else {
+            return Err("params.entry_symbols 必须是字符串数组".to_string());
+        };
+        params.entry_symbols_.clear();
+        for item in array {
+            let Some(symbol) = item.as_str() else {
+                return Err("params.entry_symbols 必须是字符串数组".to_string());
+            };
+            params.entry_symbols_.push(symbol.to_string());
+        }
+    }
+    if let Some(value) = object.get("max_paths") {
+        params.max_paths_ = usize::try_from(
+            value
+                .as_u64()
+                .ok_or_else(|| "params.max_paths 必须是非负整数".to_string())?,
+        )
+        .map_err(|_| "params.max_paths 过大".to_string())?;
+    }
+    if let Some(value) = object.get("max_path_length") {
+        params.max_path_length_ = usize::try_from(
+            value
+                .as_u64()
+                .ok_or_else(|| "params.max_path_length 必须是非负整数".to_string())?,
+        )
+        .map_err(|_| "params.max_path_length 过大".to_string())?;
+    }
+    if let Some(value) = object.get("cochange_commits") {
+        params.cochange_commits_ = usize::try_from(
+            value
+                .as_u64()
+                .ok_or_else(|| "params.cochange_commits 必须是非负整数".to_string())?,
+        )
+        .map_err(|_| "params.cochange_commits 过大".to_string())?;
+    }
+    if let Some(value) = object.get("cochange_weight") {
+        let weight = value
+            .as_f64()
+            .ok_or_else(|| "params.cochange_weight 必须是数字".to_string())?;
+        if weight < 0.0 {
+            return Err("params.cochange_weight 不能为负".to_string());
+        }
+        params.cochange_weight_ = weight;
+    }
+    Ok(params)
+}
+
+/// 把分析参数转换为 JSON 值（用于报告与异步任务请求）。
+fn params_value_(params_: &AnalysisParams_) -> Value {
+    json!({
+        "cluster": cluster_name_(params_.cluster_),
+        "seed": params_.seed_,
+        "resolution": params_.resolution_,
+        "min_cluster_size": params_.min_cluster_size_,
+        "hub_threshold": params_.hub_threshold_,
+        "weights": params_.weights_,
+        "similarity_top_n": params_.similarity_top_n_,
+        "entry_symbols": params_.entry_symbols_,
+        "max_paths": params_.max_paths_,
+        "max_path_length": params_.max_path_length_,
+        "cochange_commits": params_.cochange_commits_,
+        "cochange_weight": params_.cochange_weight_,
+    })
 }
 
 /// 一个类型节点。
@@ -71,6 +297,8 @@ struct TypeNode_ {
     name_: String,
     kind_: DeclKind,
     external_: bool,
+    file_: String,
+    public_: bool,
     layer_: Option<String>,
     domain_: Option<String>,
     ability_: Option<String>,
@@ -187,23 +415,40 @@ fn parse_response_(raw_: &[u8]) -> std::result::Result<(u16, Vec<u8>), String> {
 /// 同步 Unix socket HTTP 客户端。
 struct Client_ {
     socket_: PathBuf,
+    revision_: Option<String>,
 }
 
 impl Client_ {
     /// 创建客户端。
-    fn new_(socket_: PathBuf) -> Self {
-        Self { socket_ }
+    fn new_(socket_: PathBuf, revision_: Option<String>) -> Self {
+        Self {
+            socket_,
+            revision_,
+        }
     }
 
-    /// 发送一次 JSON POST 请求。
-    fn post_(&self, path_: &str, body_: &[u8]) -> Result_<(u16, Vec<u8>)> {
+    /// 发送一次 HTTP 请求。
+    fn request_(
+        &self,
+        method_: &str,
+        path_: &str,
+        body_: Option<&[u8]>,
+    ) -> Result_<(u16, Vec<u8>)> {
         let mut stream = UnixStream::connect(&self.socket_)?;
-        let head = format!(
-            "POST {path_} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body_.len()
-        );
+        let body_len = body_.map(|body| body.len()).unwrap_or(0usize);
+        let head = if body_.is_some() {
+            format!(
+                "{method_} {path_} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
+            )
+        } else {
+            format!(
+                "{method_} {path_} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
         stream.write_all(head.as_bytes())?;
-        stream.write_all(body_)?;
+        if let Some(body) = body_ {
+            stream.write_all(body)?;
+        }
         let mut raw = Vec::new();
         let mut expected_total = None;
         let mut chunk = [0u8; 8192usize];
@@ -238,12 +483,25 @@ impl Client_ {
         parse_response_(&raw).map_err(Into::into)
     }
 
+    /// 发送一次 JSON POST 请求。
+    fn post_(&self, path_: &str, body_: &[u8]) -> Result_<(u16, Vec<u8>)> {
+        self.request_("POST", path_, Some(body_))
+    }
+
+    /// 发送一次 GET 请求。
+    fn get_(&self, path_: &str) -> Result_<(u16, Vec<u8>)> {
+        self.request_("GET", path_, None)
+    }
+
     /// 执行查询文本。
     fn query_(&self, expr_: &str, limit_: u64, offset_: u64) -> Result_<QueryResponse<Global>> {
         let request = QueryRequest::<Global> {
             query: Some(AbsString::from_str_in(expr_, Global)),
             spec: None,
-            revision: None,
+            revision: self
+                .revision_
+                .as_deref()
+                .map(|value| AbsString::from_str_in(value, Global)),
             limit: Some(limit_),
             offset: Some(offset_),
         };
@@ -439,6 +697,8 @@ fn build_graph_(
             name_: symbol.name.as_str().to_string(),
             kind_: symbol.id.kind,
             external_: false,
+            file_: symbol.span.file.as_str().to_string(),
+            public_: matches!(symbol.visibility, Visibility::Public),
             layer_: arch_tag_(symbol, ArchLabel::Layer),
             domain_: arch_tag_(symbol, ArchLabel::Domain),
             ability_: arch_tag_(symbol, ArchLabel::Ability),
@@ -512,6 +772,8 @@ fn build_graph_(
                         name_: name.clone(),
                         kind_: DeclKind::Module,
                         external_: true,
+                        file_: String::new(),
+                        public_: false,
                         layer_: None,
                         domain_: None,
                         ability_: None,
@@ -877,8 +1139,12 @@ fn parse_options_() -> std::result::Result<Options_, String> {
     let mut color_by = ColorBy_::Kind;
     let mut report = None;
     let mut format = ReportFormat_::Json;
-    let mut cluster = ClusterBy_::Scc;
+    let mut cluster = None;
     let mut contract = None;
+    let mut params = None;
+    let mut rev = None;
+    let mut no_svg = false;
+    let mut async_run = false;
     let mut args = std::env::args().skip(1usize);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -909,21 +1175,19 @@ fn parse_options_() -> std::result::Result<Options_, String> {
                 format = match args.next().as_deref() {
                     Some("json") => ReportFormat_::Json,
                     Some("sarif") => ReportFormat_::Sarif,
+                    Some("both") => ReportFormat_::Both,
                     other => {
-                        return Err(format!("--format 只支持 json|sarif，收到 {other:?}"));
+                        return Err(format!(
+                            "--format 只支持 json|sarif|both，收到 {other:?}"
+                        ));
                     }
                 };
             }
             "--cluster" => {
-                cluster = match args.next().as_deref() {
-                    Some("scc") => ClusterBy_::Scc,
-                    Some("component") => ClusterBy_::Component,
-                    other => {
-                        return Err(format!(
-                            "--cluster 只支持 scc|component，收到 {other:?}"
-                        ));
-                    }
+                let Some(value) = args.next() else {
+                    return Err("--cluster 缺少数值".to_string());
                 };
+                cluster = Some(cluster_by_name_(&value)?);
             }
             "--contract" => {
                 contract = Some(PathBuf::from(
@@ -931,9 +1195,19 @@ fn parse_options_() -> std::result::Result<Options_, String> {
                         .ok_or_else(|| "--contract 缺少数值".to_string())?,
                 ));
             }
+            "--params" => {
+                params = Some(PathBuf::from(
+                    args.next().ok_or_else(|| "--params 缺少数值".to_string())?,
+                ));
+            }
+            "--rev" => {
+                rev = Some(args.next().ok_or_else(|| "--rev 缺少数值".to_string())?);
+            }
+            "--no-svg" => no_svg = true,
+            "--async" => async_run = true,
             "--help" | "-h" => {
                 return Err(
-                    "用法: cqb_graph [--socket <uds>] [--output <svg>] [--color-by kind|layer|domain] [--report <path>] [--format json|sarif] [--cluster scc|component] [--contract <json>]"
+                    "用法: cqb_graph [--socket <uds>] [--output <svg>] [--color-by kind|layer|domain] [--report <path>] [--format json|sarif|both] [--cluster scc|component|louvain|leiden] [--contract <json>] [--params <json>] [--rev <rev>] [--no-svg] [--async]"
                         .into(),
                 );
             }
@@ -948,6 +1222,10 @@ fn parse_options_() -> std::result::Result<Options_, String> {
         format_: format,
         cluster_: cluster,
         contract_: contract,
+        params_: params,
+        rev_: rev,
+        no_svg_: no_svg,
+        async_: async_run,
     })
 }
 
@@ -1347,11 +1625,38 @@ fn run_() -> Result_<()> {
             return Err(message.into());
         }
     };
-    let client = Client_::new_(options.socket_);
+    let params = load_params_(options.params_.as_ref(), options.cluster_)?;
+    if options.async_ {
+        if options.report_.is_none() {
+            return Err("--async 需要同时提供 --report".into());
+        }
+        return run_async_report_(&options, &params);
+    }
+    let client = Client_::new_(options.socket_.clone(), options.rev_.clone());
     let symbols = fetch_symbols_(&client)?;
     eprintln!("cqb_graph: symbols={}", symbols.len());
     let relations = fetch_relations_(&client, &symbols)?;
     let (mut nodes, edges, mut stats) = build_graph_(&symbols, &relations);
+    let (git_commits, cochange_error) = if params.cochange_commits_ > 0usize {
+        collect_git_cochange_commits_(&find_repo_root_(), params.cochange_commits_)
+    } else {
+        (Vec::new(), None)
+    };
+    let cochange_sets: Vec<BTreeSet<String>> = git_commits
+        .iter()
+        .filter_map(|files| {
+            let set: BTreeSet<String> = nodes
+                .iter()
+                .filter(|node| !node.external_ && files.contains(&node.file_))
+                .map(|node| node.full_path_.clone())
+                .collect();
+            if set.is_empty() {
+                None
+            } else {
+                Some(set)
+            }
+        })
+        .collect();
     let layout = layout_radial_(&nodes, &edges, &mut stats);
     eprintln!(
         "cqb_graph: types={} relations={} edges={} mapped_relations={} skipped=(unresolved={}, source={}, target={}) self={} components={} isolated={} root={} depth={}",
@@ -1393,54 +1698,71 @@ fn run_() -> Result_<()> {
             node.y_ = *y;
         }
     }
-    let svg = render_svg_(&nodes, &edges, &stats, &layout, options.color_by_);
-    if let Some(parent) = options.output_.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
+    if !options.no_svg_ {
+        let svg = render_svg_(&nodes, &edges, &stats, &layout, options.color_by_);
+        if let Some(parent) = options.output_.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&options.output_, svg)?;
+        eprintln!("cqb_graph: wrote {}", options.output_.display());
     }
-    fs::write(&options.output_, svg)?;
-    eprintln!("cqb_graph: wrote {}", options.output_.display());
     if let Some(report_path) = &options.report_ {
         let contract = load_contract_(options.contract_.as_ref())?;
-        let analysis = analyze_graph_(&nodes, &edges, options.cluster_, &contract);
-        let report = if options.format_ == ReportFormat_::Sarif {
-            sarif_report_(&analysis.violations_)
-        } else {
-            let mut report = json!({
-                "schema": "cqb-architecture-report/v1",
-                "cluster_algorithm": match options.cluster_ {
-                    ClusterBy_::Scc => "scc",
-                    ClusterBy_::Component => "component",
-                },
-                "summary": {
-                    "symbols": stats.total_symbols_,
-                    "type_nodes": stats.type_nodes_,
-                    "external_nodes": stats.external_nodes_,
-                    "relations_fetched": stats.relations_fetched_,
-                    "edges_aggregated": stats.edges_aggregated_,
-                    "mapped_relations": stats.mapped_relations_,
-                },
-                "contract": {
-                    "layer_dependencies": contract.layer_dependencies_,
-                    "domain_dependencies": contract.domain_dependencies_,
-                },
-            });
-            if let (Some(target), Some(analysis_object)) =
-                (report.as_object_mut(), analysis.report_.as_object())
-            {
-                for (key, value) in analysis_object {
-                    target.insert(key.clone(), value.clone());
-                }
+        let analysis =
+            analyze_graph_(&nodes, &edges, &params, &contract, &cochange_sets);
+        let sarif = sarif_report_(&analysis.violations_);
+        let mut report = json!({
+            "schema": "cqb-architecture-report/v2",
+            "algorithm_version": "cqb-analysis/1",
+            "cluster_algorithm": cluster_name_(params.cluster_),
+            "revision": options.rev_,
+            "seed": params.seed_,
+            "params": params_value_(&params),
+            "generated_at": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0),
+            "cochange_error": cochange_error,
+            "summary": {
+                "symbols": stats.total_symbols_,
+                "type_nodes": stats.type_nodes_,
+                "external_nodes": stats.external_nodes_,
+                "relations_fetched": stats.relations_fetched_,
+                "edges_aggregated": stats.edges_aggregated_,
+                "mapped_relations": stats.mapped_relations_,
+            },
+            "contract": {
+                "layer_dependencies": contract.layer_dependencies_,
+                "domain_dependencies": contract.domain_dependencies_,
+            },
+        });
+        if let (Some(target), Some(analysis_object)) =
+            (report.as_object_mut(), analysis.report_.as_object())
+        {
+            for (key, value) in analysis_object {
+                target.insert(key.clone(), value.clone());
             }
-            report
-        };
+        }
         if let Some(parent) = report_path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
-        fs::write(report_path, serde_json::to_string_pretty(&report)?)?;
+        let sarif_path = report_path.with_extension("sarif");
+        match options.format_ {
+            ReportFormat_::Json => {
+                fs::write(report_path, serde_json::to_string_pretty(&report)?)?;
+            }
+            ReportFormat_::Sarif => {
+                fs::write(report_path, serde_json::to_string_pretty(&sarif)?)?;
+            }
+            ReportFormat_::Both => {
+                fs::write(report_path, serde_json::to_string_pretty(&report)?)?;
+                fs::write(&sarif_path, serde_json::to_string_pretty(&sarif)?)?;
+            }
+        }
         eprintln!(
             "cqb_graph: wrote report {} (clusters={}, violations={})",
             report_path.display(),
@@ -1453,6 +1775,132 @@ fn run_() -> Result_<()> {
             analysis.violations_.len()
         );
     }
+    Ok(())
+}
+
+/// 从错误响应体提取错误文本。
+fn error_message_(body_: &[u8]) -> String {
+    serde_json::from_slice::<Value>(body_)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| String::from_utf8_lossy(body_).to_string())
+}
+
+/// 作为推荐客户端，向 cqb_svr 提交异步分析任务、轮询并下载结果。
+fn run_async_report_(
+    options_: &Options_,
+    params_: &AnalysisParams_,
+) -> Result_<()> {
+    let Some(report_path) = options_.report_.as_ref() else {
+        return Err("--async 需要 --report".into());
+    };
+    let contract_value = if let Some(path) = &options_.contract_ {
+        let text = fs::read_to_string(path)
+            .map_err(|error| format!("读取契约 {} 失败：{error}", path.display()))?;
+        Some(
+            serde_json::from_str::<Value>(&text)
+                .map_err(|error| format!("解析契约 {} 失败：{error}", path.display()))?,
+        )
+    } else {
+        None
+    };
+    let request = json!({
+        "revision": options_.rev_,
+        "params": params_value_(params_),
+        "contract": contract_value,
+    });
+    let body = serde_json::to_vec(&request)?;
+    let client = Client_::new_(options_.socket_.clone(), None);
+    let (status, response) = client.post_("/analysis/jobs", &body)?;
+    if !(200u16..300u16).contains(&status) {
+        return Err(format!(
+            "提交分析任务失败（HTTP {status}）：{}",
+            error_message_(&response)
+        )
+        .into());
+    }
+    let submitted: Value = serde_json::from_slice(&response)
+        .map_err(|error| format!("解析分析任务响应失败：{error}"))?;
+    let Some(job_id) = submitted
+        .get("job_id")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+    else {
+        return Err("分析任务响应缺少 job_id".into());
+    };
+    eprintln!("cqb_graph: 已提交分析任务 {job_id}");
+    let mut current = submitted;
+    loop {
+        let status_name = current
+            .get("status")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        match status_name {
+            "succeeded" => break,
+            "failed" | "cancelled" => {
+                let message = current
+                    .get("error")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("分析任务未成功");
+                return Err(format!(
+                    "分析任务 {job_id} 状态 {status_name}：{message}"
+                )
+                .into());
+            }
+            _ => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let (code, body) = client.get_(&format!("/analysis/jobs/{job_id}"))?;
+                if !(200u16..300u16).contains(&code) {
+                    return Err(format!(
+                        "查询分析任务失败（HTTP {code}）：{}",
+                        error_message_(&body)
+                    )
+                    .into());
+                }
+                current = serde_json::from_slice(&body)
+                    .map_err(|error| format!("解析任务状态失败：{error}"))?;
+            }
+        }
+    }
+    let fetch = |format_: &str| -> Result_<Vec<u8>> {
+        let (code, body) =
+            client.get_(&format!("/analysis/jobs/{job_id}/result?format={format_}"))?;
+        if !(200u16..300u16).contains(&code) {
+            return Err(format!(
+                "读取分析结果失败（HTTP {code}）：{}",
+                error_message_(&body)
+            )
+            .into());
+        }
+        Ok(body)
+    };
+    if let Some(parent) = report_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let sarif_path = report_path.with_extension("sarif");
+    match options_.format_ {
+        ReportFormat_::Json => {
+            fs::write(report_path, fetch("json")?)?;
+        }
+        ReportFormat_::Sarif => {
+            fs::write(report_path, fetch("sarif")?)?;
+        }
+        ReportFormat_::Both => {
+            fs::write(report_path, fetch("json")?)?;
+            fs::write(&sarif_path, fetch("sarif")?)?;
+        }
+    }
+    eprintln!(
+        "cqb_graph: 分析任务 {job_id} 完成，已写入 {}",
+        report_path.display()
+    );
     Ok(())
 }
 
@@ -1613,6 +2061,27 @@ fn load_contract_(
     let value: Value = serde_json::from_str(&text)
         .map_err(|error| format!("解析契约 {} 失败：{error}", path.display()))?;
     contract_from_value_(&value)
+}
+
+/// 加载分析参数文件；未指定时使用默认参数。
+fn load_params_(
+    path_: Option<&PathBuf>,
+    cluster_override_: Option<ClusterBy_>,
+) -> std::result::Result<AnalysisParams_, String> {
+    let mut params = match path_ {
+        Some(path) => {
+            let text = fs::read_to_string(path)
+                .map_err(|error| format!("读取参数 {} 失败：{error}", path.display()))?;
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|error| format!("解析参数 {} 失败：{error}", path.display()))?;
+            parse_params_(&value)?
+        }
+        None => AnalysisParams_::default(),
+    };
+    if let Some(cluster) = cluster_override_ {
+        params.cluster_ = cluster;
+    }
+    Ok(params)
 }
 
 /// 第一遍 DFS 后序列。
@@ -1795,12 +2264,493 @@ fn dfs_layer_paths_(
     }
 }
 
+/// 返回关系种类的分析权重。
+fn kind_weight_(params_: &AnalysisParams_, kind_: RelationKind) -> f64 {
+    params_
+        .weights_
+        .get(kind_.name())
+        .copied()
+        .unwrap_or(0.0)
+}
+
+/// 使用 LCG 生成确定性的洗牌顺序。
+fn shuffle_order_(n_: usize, state_: &mut u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n_).collect();
+    for index in (1..n_).rev() {
+        *state_ = state_
+            .wrapping_mul(6364136223846793005u64)
+            .wrapping_add(1442695040888963407u64);
+        let next = ((*state_ >> 33) as usize) % (index + 1usize);
+        order.swap(index, next);
+    }
+    order
+}
+
+/// 把社区 id 规范化为连续编号。
+fn normalize_communities_(membership_: &[usize]) -> (Vec<usize>, usize) {
+    let ids: Vec<usize> = membership_
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut mapping: BTreeMap<usize, usize> = BTreeMap::new();
+    for (new_id, old_id) in ids.into_iter().enumerate() {
+        mapping.insert(old_id, new_id);
+    }
+    let normalized: Vec<usize> = membership_
+        .iter()
+        .map(|old_id| mapping.get(old_id).copied().unwrap_or(0usize))
+        .collect();
+    (normalized, mapping.len())
+}
+
+/// 把社区成员向量转换为按节点编号排序的簇列表。
+fn community_groups_(membership_: &[usize]) -> Vec<Vec<usize>> {
+    let (normalized, count) = normalize_communities_(membership_);
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (node, community) in normalized.into_iter().enumerate() {
+        groups
+            .get_mut(community)
+            .expect("社区编号应在范围内")
+            .push(node);
+    }
+    groups.retain(|group| !group.is_empty());
+    groups
+}
+
+/// Louvain 局部移动阶段：返回每个节点的社区编号与社区数量。
+fn louvain_local_moving_(
+    graph_: &[BTreeMap<usize, f64>],
+    resolution_: f64,
+    seed_: u64,
+) -> (Vec<usize>, usize) {
+    let n = graph_.len();
+    if n == 0usize {
+        return (Vec::new(), 0usize);
+    }
+    let mut community: Vec<usize> = (0..n).collect();
+    let mut community_degree: Vec<f64> = graph_
+        .iter()
+        .map(|neighbors| neighbors.values().sum())
+        .collect();
+    let total_degree: f64 = community_degree.iter().sum();
+    if total_degree <= 0.0 {
+        return (community, n);
+    }
+    let mut state = seed_ ^ 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..64usize {
+        let order = shuffle_order_(n, &mut state);
+        let mut improved = false;
+        for &node in &order {
+            let current = community[node];
+            let ki = community_degree[node];
+            let mut neighbor_weights: BTreeMap<usize, f64> = BTreeMap::new();
+            for (&neighbor, &weight) in &graph_[node] {
+                if neighbor == node {
+                    continue;
+                }
+                *neighbor_weights
+                    .entry(community[neighbor])
+                    .or_insert(0.0) += weight;
+            }
+            community_degree[current] -= ki;
+            let mut best = current;
+            let mut best_gain = neighbor_weights.get(&current).copied().unwrap_or(0.0)
+                - resolution_ * ki * community_degree[current] / total_degree;
+            for (&candidate, &weight) in &neighbor_weights {
+                if candidate == current {
+                    continue;
+                }
+                let gain = weight
+                    - resolution_ * ki * community_degree[candidate] / total_degree;
+                if gain > best_gain + 1e-12 {
+                    best = candidate;
+                    best_gain = gain;
+                }
+            }
+            community_degree[best] += ki;
+            if best != current {
+                community[node] = best;
+                improved = true;
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    normalize_communities_(&community)
+}
+
+/// 按社区划分聚合加权无向图（忽略社区内部边）。
+fn aggregate_graph_(
+    graph_: &[BTreeMap<usize, f64>],
+    assign_: &[usize],
+    count_: usize,
+) -> Vec<BTreeMap<usize, f64>> {
+    let mut new_graph: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); count_];
+    for (left, neighbors) in graph_.iter().enumerate() {
+        for (&right, &weight) in neighbors {
+            if left >= right {
+                continue;
+            }
+            let left_community = assign_.get(left).copied().unwrap_or(0usize);
+            let right_community = assign_.get(right).copied().unwrap_or(0usize);
+            if left_community == right_community {
+                continue;
+            }
+            *new_graph[left_community]
+                .entry(right_community)
+                .or_insert(0.0) += weight;
+            *new_graph[right_community]
+                .entry(left_community)
+                .or_insert(0.0) += weight;
+        }
+    }
+    new_graph
+}
+
+/// 合并小于最小规模的社区到连接权重最大的相邻社区。
+fn merge_small_communities_(
+    graph_: &[BTreeMap<usize, f64>],
+    membership_: Vec<usize>,
+    min_size_: usize,
+) -> Vec<usize> {
+    if min_size_ <= 1usize || membership_.is_empty() {
+        return membership_;
+    }
+    let mut membership = membership_;
+    loop {
+        let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
+        for &community in &membership {
+            *sizes.entry(community).or_insert(0usize) += 1usize;
+        }
+        let candidates: Vec<usize> = sizes
+            .iter()
+            .filter(|(_, size)| **size < min_size_)
+            .map(|(&community, _)| community)
+            .collect();
+        if candidates.is_empty() {
+            break;
+        }
+        let mut merged = false;
+        for small in candidates {
+            let members: Vec<usize> = membership
+                .iter()
+                .enumerate()
+                .filter(|(_, community)| **community == small)
+                .map(|(node, _)| node)
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let mut weights: BTreeMap<usize, f64> = BTreeMap::new();
+            for &node in &members {
+                for (&neighbor, &weight) in &graph_[node] {
+                    let community = membership[neighbor];
+                    if community != small {
+                        *weights.entry(community).or_insert(0.0) += weight;
+                    }
+                }
+            }
+            let target = weights
+                .iter()
+                .max_by(|left, right| {
+                    left.1
+                        .partial_cmp(right.1)
+                        .unwrap_or(core::cmp::Ordering::Equal)
+                        .then_with(|| right.0.cmp(left.0))
+                })
+                .map(|(&community, _)| community);
+            let Some(target) = target else {
+                continue;
+            };
+            for &node in &members {
+                membership[node] = target;
+            }
+            merged = true;
+        }
+        if !merged {
+            break;
+        }
+    }
+    normalize_communities_(&membership).0
+}
+
+/// Louvain 社区发现，返回每个节点的社区编号。
+fn louvain_communities_(
+    graph_: &[BTreeMap<usize, f64>],
+    resolution_: f64,
+    seed_: u64,
+    min_size_: usize,
+) -> Vec<usize> {
+    let n = graph_.len();
+    if n == 0usize {
+        return Vec::new();
+    }
+    let mut membership: Vec<usize> = (0..n).collect();
+    let mut current_graph = graph_.to_vec();
+    for level in 0..=n {
+        let (assign, count) = louvain_local_moving_(
+            &current_graph,
+            resolution_,
+            seed_.wrapping_add(level as u64),
+        );
+        for item in &mut membership {
+            *item = assign[*item];
+        }
+        if count == 0usize || count == current_graph.len() {
+            break;
+        }
+        current_graph = aggregate_graph_(&current_graph, &assign, count);
+    }
+    let membership = merge_small_communities_(graph_, membership, min_size_);
+    normalize_communities_(&membership).0
+}
+
+/// Leiden 连通细化：把每个粗社区拆成连通分量。
+fn connected_refine_(
+    graph_: &[BTreeMap<usize, f64>],
+    assign_: &[usize],
+    count_: usize,
+) -> (Vec<usize>, usize) {
+    let n = graph_.len();
+    let mut refined = vec![usize::MAX; n];
+    let mut refined_count = 0usize;
+    for coarse in 0..count_ {
+        for start in 0..n {
+            if assign_[start] != coarse || refined[start] != usize::MAX {
+                continue;
+            }
+            let id = refined_count;
+            refined_count += 1usize;
+            let mut stack = vec![start];
+            while let Some(node) = stack.pop() {
+                if refined[node] != usize::MAX {
+                    continue;
+                }
+                refined[node] = id;
+                for &neighbor in graph_[node].keys() {
+                    if assign_[neighbor] == coarse && refined[neighbor] == usize::MAX {
+                        stack.push(neighbor);
+                    }
+                }
+            }
+        }
+    }
+    (refined, refined_count)
+}
+
+/// 加权 Leiden（局部移动 + 连通细化 + 聚合），返回每个节点的社区编号。
+fn leiden_communities_(
+    graph_: &[BTreeMap<usize, f64>],
+    resolution_: f64,
+    seed_: u64,
+    min_size_: usize,
+) -> Vec<usize> {
+    let n = graph_.len();
+    if n == 0usize {
+        return Vec::new();
+    }
+    let mut membership: Vec<usize> = (0..n).collect();
+    let mut current_graph = graph_.to_vec();
+    for level in 0..=n {
+        let (coarse, coarse_count) = louvain_local_moving_(
+            &current_graph,
+            resolution_,
+            seed_.wrapping_add(level as u64),
+        );
+        let (refined, refined_count) =
+            connected_refine_(&current_graph, &coarse, coarse_count);
+        for item in &mut membership {
+            *item = refined[*item];
+        }
+        if refined_count == 0usize || refined_count == current_graph.len() {
+            break;
+        }
+        current_graph = aggregate_graph_(&current_graph, &refined, refined_count);
+    }
+    let membership = merge_small_communities_(graph_, membership, min_size_);
+    normalize_communities_(&membership).0
+}
+
+/// 计算加权无向图的模块度。
+fn modularity_(
+    graph_: &[BTreeMap<usize, f64>],
+    membership_: &[usize],
+    resolution_: f64,
+) -> f64 {
+    let mut total_weight = 0.0_f64;
+    let mut community_internal: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut community_degree: BTreeMap<usize, f64> = BTreeMap::new();
+    for (node, neighbors) in graph_.iter().enumerate() {
+        let community = membership_.get(node).copied().unwrap_or(0usize);
+        let degree: f64 = neighbors.values().sum();
+        *community_degree.entry(community).or_insert(0.0) += degree;
+        for (&neighbor, &weight) in neighbors {
+            if node < neighbor {
+                total_weight += weight;
+                if community == membership_.get(neighbor).copied().unwrap_or(0usize) {
+                    *community_internal.entry(community).or_insert(0.0) += weight;
+                }
+            }
+        }
+    }
+    if total_weight <= 0.0 {
+        return 0.0;
+    }
+    let mut score = 0.0_f64;
+    for (community, degree) in &community_degree {
+        let internal = community_internal.get(community).copied().unwrap_or(0.0);
+        let term = degree / (2.0 * total_weight);
+        score += internal / total_weight - resolution_ * term * term;
+    }
+    score
+}
+
+/// 有向图边介数（Brandes 算法）。
+fn edge_betweenness_(adjacency_: &[Vec<usize>]) -> BTreeMap<(usize, usize), f64> {
+    let n = adjacency_.len();
+    let mut betweenness: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for source in 0..n {
+        let mut stack = Vec::new();
+        let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut sigma = vec![0.0_f64; n];
+        sigma[source] = 1.0;
+        let mut distance = vec![-1i64; n];
+        distance[source] = 0;
+        let mut queue = VecDeque::new();
+        queue.push_back(source);
+        while let Some(node) = queue.pop_front() {
+            stack.push(node);
+            for &next in &adjacency_[node] {
+                if distance[next] < 0 {
+                    distance[next] = distance[node] + 1;
+                    queue.push_back(next);
+                }
+                if distance[next] == distance[node] + 1 {
+                    sigma[next] += sigma[node];
+                    predecessors[next].push(node);
+                }
+            }
+        }
+        let mut delta = vec![0.0_f64; n];
+        while let Some(node) = stack.pop() {
+            for &pred in &predecessors[node] {
+                if sigma[node] > 0.0 {
+                    let contribution = sigma[pred] / sigma[node] * (1.0 + delta[node]);
+                    *betweenness.entry((pred, node)).or_insert(0.0) += contribution;
+                    delta[pred] += contribution;
+                }
+            }
+        }
+    }
+    betweenness
+}
+
+/// 从入口到出口枚举简单路径。
+// 路径搜索参数较多且均为单次 DFS 上下文，保留显式参数便于审阅。
+#[allow(clippy::too_many_arguments)]
+fn dfs_entry_paths_(
+    current_: usize,
+    adjacency_: &[Vec<usize>],
+    exits_: &[bool],
+    max_length_: usize,
+    max_paths_: usize,
+    visited_: &mut [bool],
+    path_: &mut Vec<usize>,
+    out_: &mut Vec<Vec<usize>>,
+) {
+    if out_.len() >= max_paths_ {
+        return;
+    }
+    if exits_[current_] && path_.len() > 1usize {
+        out_.push(path_.clone());
+        return;
+    }
+    if path_.len() >= max_length_ {
+        return;
+    }
+    for &next in &adjacency_[current_] {
+        if visited_[next] {
+            continue;
+        }
+        visited_[next] = true;
+        path_.push(next);
+        dfs_entry_paths_(
+            next,
+            adjacency_,
+            exits_,
+            max_length_,
+            max_paths_,
+            visited_,
+            path_,
+            out_,
+        );
+        path_.pop();
+        visited_[next] = false;
+        if out_.len() >= max_paths_ {
+            return;
+        }
+    }
+}
+
+/// 从当前仓库 Git 历史收集最近若干提交的改动文件集合。
+fn collect_git_cochange_commits_(
+    root_: &Path,
+    max_commits_: usize,
+) -> (Vec<BTreeSet<String>>, Option<String>) {
+    if max_commits_ == 0usize {
+        return (Vec::new(), None);
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root_)
+        .arg("log")
+        .arg("-n")
+        .arg(max_commits_.to_string())
+        .arg("--name-only")
+        .arg("--pretty=format:\u{1e}CQBCOMMIT")
+        .output();
+    let output = match output {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            return (
+                Vec::new(),
+                Some(format!("git log 退出码 {:?}", output.status.code())),
+            );
+        }
+        Err(error) => return (Vec::new(), Some(format!("无法执行 git log：{error}"))),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut commits = Vec::new();
+    let mut current: BTreeSet<String> = BTreeSet::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == "\u{1e}CQBCOMMIT" {
+            if !current.is_empty() {
+                commits.push(core::mem::take(&mut current));
+            }
+        } else {
+            current.insert(line.to_string());
+        }
+    }
+    if !current.is_empty() {
+        commits.push(current);
+    }
+    (commits, None)
+}
+
 /// 执行架构分析并生成 JSON 报告（不含顶层 schema/summary/contract）。
 fn analyze_graph_(
     nodes_: &[TypeNode_],
     edges_: &[EdgeData_],
-    cluster_by_: ClusterBy_,
+    params_: &AnalysisParams_,
     contract_: &ArchContract_,
+    cochange_commits_: &[BTreeSet<String>],
 ) -> Analysis_ {
     let project_nodes: Vec<usize> = (0..nodes_.len())
         .filter(|&index| !nodes_[index].external_)
@@ -1840,6 +2790,183 @@ fn analyze_graph_(
         list.sort_unstable();
         list.dedup();
     }
+    // 异构边加权、hub 降权、相似度与共变弱修正。
+    let path_to_dense: BTreeMap<String, usize> = (0..dense_count)
+        .map(|dense| (node_path(dense), dense))
+        .collect();
+    let mut weighted_pair: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for edge in edges_ {
+        if !is_analysis_kind_(edge.kind_) {
+            continue;
+        }
+        let Some(src) = dense_of.get(edge.src_).copied() else {
+            continue;
+        };
+        let Some(dst) = dense_of.get(edge.dst_).copied() else {
+            continue;
+        };
+        if src == usize::MAX || dst == usize::MAX || src == dst {
+            continue;
+        }
+        let weight = edge.count_ as f64 * kind_weight_(params_, edge.kind_);
+        if weight <= 0.0 {
+            continue;
+        }
+        let pair = if src < dst {
+            (src, dst)
+        } else {
+            (dst, src)
+        };
+        *weighted_pair.entry(pair).or_insert(0.0) += weight;
+    }
+    let mut raw_degree = vec![0.0_f64; dense_count];
+    for (&(left, right), &weight) in &weighted_pair {
+        raw_degree[left] += weight;
+        raw_degree[right] += weight;
+    }
+    let hub_factor = |dense: usize| -> f64 {
+        let degree = raw_degree[dense];
+        if params_.hub_threshold_ > 0.0 && degree > params_.hub_threshold_ {
+            params_.hub_threshold_ / degree
+        } else {
+            1.0
+        }
+    };
+    let mut weighted_adj: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); dense_count];
+    for (&(left, right), &weight) in &weighted_pair {
+        let factor = (hub_factor(left) * hub_factor(right)).sqrt();
+        let weight = weight * factor;
+        if weight <= 0.0 {
+            continue;
+        }
+        *weighted_adj[left].entry(right).or_insert(0.0) += weight;
+        *weighted_adj[right].entry(left).or_insert(0.0) += weight;
+    }
+    let mut node_commit_counts = vec![0usize; dense_count];
+    let mut pair_commit_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for commit in cochange_commits_ {
+        let changed: Vec<usize> = commit
+            .iter()
+            .filter_map(|path| path_to_dense.get(path).copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for &node in &changed {
+            node_commit_counts[node] += 1usize;
+        }
+        for left_index in 0..changed.len() {
+            for right_index in left_index + 1usize..changed.len() {
+                let pair = (changed[left_index], changed[right_index]);
+                *pair_commit_counts.entry(pair).or_insert(0usize) += 1usize;
+            }
+        }
+    }
+    let mut cochange_entries: Vec<(f64, usize, usize, usize)> = Vec::new();
+    for (&(left, right), &count) in &pair_commit_counts {
+        let union = node_commit_counts[left] + node_commit_counts[right] - count;
+        let jaccard = if union > 0usize {
+            count as f64 / union as f64
+        } else {
+            0.0
+        };
+        cochange_entries.push((jaccard, count, left, right));
+        if params_.cochange_weight_ > 0.0 && jaccard > 0.0 {
+            let weight = params_.cochange_weight_ * jaccard;
+            *weighted_adj[left].entry(right).or_insert(0.0) += weight;
+            *weighted_adj[right].entry(left).or_insert(0.0) += weight;
+        }
+    }
+    cochange_entries.sort_by(|left, right| {
+        right
+            .0
+            .partial_cmp(&left.0)
+            .unwrap_or(core::cmp::Ordering::Equal)
+            .then_with(|| right.1.cmp(&left.1))
+            .then_with(|| node_path(left.2).cmp(&node_path(right.2)))
+            .then_with(|| node_path(left.3).cmp(&node_path(right.3)))
+    });
+    let cochange_pairs: Vec<Value> = cochange_entries
+        .iter()
+        .take(50usize)
+        .map(|(jaccard, count, left, right)| {
+            json!({
+                "left": node_path(*left),
+                "right": node_path(*right),
+                "count": count,
+                "jaccard": jaccard,
+            })
+        })
+        .collect();
+    let mut similarity_entries: Vec<(f64, f64, usize, usize)> = Vec::new();
+    if dense_count <= 2000usize {
+        for left in 0..dense_count {
+            let left_neighbors: BTreeSet<usize> = weighted_adj[left]
+                .keys()
+                .copied()
+                .filter(|&neighbor| neighbor != left)
+                .collect();
+            for right in left + 1usize..dense_count {
+                let right_neighbors: BTreeSet<usize> = weighted_adj[right]
+                    .keys()
+                    .copied()
+                    .filter(|&neighbor| neighbor != right)
+                    .collect();
+                if left_neighbors.is_empty() && right_neighbors.is_empty() {
+                    continue;
+                }
+                let common: Vec<usize> = left_neighbors
+                    .intersection(&right_neighbors)
+                    .copied()
+                    .collect();
+                let union = left_neighbors.union(&right_neighbors).count();
+                let jaccard = if union > 0usize {
+                    common.len() as f64 / union as f64
+                } else {
+                    0.0
+                };
+                let adamic_adar: f64 = common
+                    .iter()
+                    .map(|&neighbor| {
+                        let degree = weighted_adj[neighbor].len();
+                        if degree > 1usize {
+                            1.0 / (degree as f64).ln()
+                        } else {
+                            0.0
+                        }
+                    })
+                    .sum();
+                if jaccard > 0.0 || adamic_adar > 0.0 {
+                    similarity_entries.push((jaccard, adamic_adar, left, right));
+                }
+            }
+        }
+        similarity_entries.sort_by(|left, right| {
+            right
+                .0
+                .partial_cmp(&left.0)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| {
+                    right
+                        .1
+                        .partial_cmp(&left.1)
+                        .unwrap_or(core::cmp::Ordering::Equal)
+                })
+                .then_with(|| node_path(left.2).cmp(&node_path(right.2)))
+                .then_with(|| node_path(left.3).cmp(&node_path(right.3)))
+        });
+        similarity_entries.truncate(params_.similarity_top_n_);
+    }
+    let similarity_values: Vec<Value> = similarity_entries
+        .iter()
+        .map(|(jaccard, adamic_adar, left, right)| {
+            json!({
+                "left": node_path(*left),
+                "right": node_path(*right),
+                "jaccard": jaccard,
+                "adamic_adar": adamic_adar,
+            })
+        })
+        .collect();
     let mut sccs = strongly_connected_(&directed);
     sccs.sort_by(|left, right| {
         right
@@ -1847,9 +2974,21 @@ fn analyze_graph_(
             .cmp(&left.len())
             .then_with(|| node_path(left[0]).cmp(&node_path(right[0])))
     });
-    let mut clusters = match cluster_by_ {
+    let mut clusters = match params_.cluster_ {
         ClusterBy_::Scc => sccs.clone(),
         ClusterBy_::Component => connected_components_(&undirected),
+        ClusterBy_::Louvain => community_groups_(&louvain_communities_(
+            &weighted_adj,
+            params_.resolution_,
+            params_.seed_,
+            params_.min_cluster_size_,
+        )),
+        ClusterBy_::Leiden => community_groups_(&leiden_communities_(
+            &weighted_adj,
+            params_.resolution_,
+            params_.seed_,
+            params_.min_cluster_size_,
+        )),
     };
     clusters.sort_by(|left, right| node_path(left[0]).cmp(&node_path(right[0])));
     let cluster_ids: Vec<String> = (0..clusters.len())
@@ -1861,6 +3000,14 @@ fn analyze_graph_(
             cluster_of[member] = cluster_index;
         }
     }
+    let modularity = if matches!(
+        params_.cluster_,
+        ClusterBy_::Louvain | ClusterBy_::Leiden
+    ) {
+        modularity_(&weighted_adj, &cluster_of, params_.resolution_)
+    } else {
+        0.0
+    };
     let mut scc_of = vec![0usize; dense_count];
     for (scc_index, scc) in sccs.iter().enumerate() {
         for &member in scc {
@@ -2652,10 +3799,429 @@ fn analyze_graph_(
         })
         .collect();
 
+    // 凝聚 DAG、拓扑/最长路径层级与环内回边证据。
+    let mut condensation_edges: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    let mut feedback_edges: Vec<Value> = Vec::new();
+    for edge in edges_ {
+        if !is_analysis_kind_(edge.kind_) {
+            continue;
+        }
+        let src_dense = dense_of.get(edge.src_).copied().unwrap_or(usize::MAX);
+        let dst_dense = dense_of.get(edge.dst_).copied().unwrap_or(usize::MAX);
+        if src_dense == usize::MAX || dst_dense == usize::MAX {
+            continue;
+        }
+        let src_scc = scc_of[src_dense];
+        let dst_scc = scc_of[dst_dense];
+        if src_scc == dst_scc {
+            if (sccs[src_scc].len() > 1usize || src_dense == dst_dense)
+                && feedback_edges.len() < 100usize
+            {
+                feedback_edges.push(edge_evidence_(edge, nodes_));
+            }
+            continue;
+        }
+        *condensation_edges
+            .entry((src_scc, dst_scc))
+            .or_insert(0u64) += edge.count_;
+    }
+    let mut condensation_adjacency: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    let mut condensation_indegree = vec![0usize; sccs.len()];
+    for &(src_scc, dst_scc) in condensation_edges.keys() {
+        if condensation_adjacency
+            .entry(src_scc)
+            .or_default()
+            .insert(dst_scc)
+        {
+            condensation_indegree[dst_scc] += 1usize;
+        }
+    }
+    let mut topo_queue: BTreeSet<usize> = (0..sccs.len())
+        .filter(|&index| condensation_indegree[index] == 0usize)
+        .collect();
+    let mut topo_order = Vec::new();
+    while let Some(node) = topo_queue.iter().next().copied() {
+        topo_queue.remove(&node);
+        topo_order.push(node);
+        if let Some(nexts) = condensation_adjacency.get(&node) {
+            for &next in nexts {
+                condensation_indegree[next] =
+                    condensation_indegree[next].saturating_sub(1usize);
+                if condensation_indegree[next] == 0usize {
+                    topo_queue.insert(next);
+                }
+            }
+        }
+    }
+    let mut condensation_rank = vec![0usize; sccs.len()];
+    for &node in &topo_order {
+        if let Some(nexts) = condensation_adjacency.get(&node) {
+            for &next in nexts {
+                condensation_rank[next] =
+                    condensation_rank[next].max(condensation_rank[node] + 1usize);
+            }
+        }
+    }
+    let condensation_edge_values: Vec<Value> = condensation_edges
+        .iter()
+        .map(|(&(src_scc, dst_scc), &count)| {
+            json!({
+                "from_scc": format!("scc-{}", src_scc + 1usize),
+                "to_scc": format!("scc-{}", dst_scc + 1usize),
+                "count": count,
+            })
+        })
+        .collect();
+    let condensation_ranks: Vec<Value> = (0..sccs.len())
+        .map(|scc| {
+            json!({
+                "scc": format!("scc-{}", scc + 1usize),
+                "rank": condensation_rank[scc],
+                "members": sccs[scc].iter().map(|&member| node_path(member)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let layer_hints: Vec<Value> = (0..dense_count)
+        .map(|dense| {
+            json!({
+                "type": node_path(dense),
+                "rank": condensation_rank[scc_of[dense]],
+            })
+        })
+        .collect();
+
+    // 边介数。
+    let betweenness = edge_betweenness_(&directed);
+    let mut betweenness_entries: Vec<((usize, usize), f64)> =
+        betweenness.into_iter().collect();
+    betweenness_entries.sort_by(|left, right| {
+        right
+            .1
+            .partial_cmp(&left.1)
+            .unwrap_or(core::cmp::Ordering::Equal)
+            .then_with(|| node_path(left.0.0).cmp(&node_path(right.0.0)))
+            .then_with(|| node_path(left.0.1).cmp(&node_path(right.0.1)))
+    });
+    let edge_betweenness_values: Vec<Value> = betweenness_entries
+        .iter()
+        .take(30usize)
+        .map(|((src, dst), score)| {
+            json!({
+                "source": node_path(*src),
+                "target": node_path(*dst),
+                "score": score,
+            })
+        })
+        .collect();
+
+    // 入口到出口的路径与 ability 候选。
+    let mut in_degree = vec![0usize; dense_count];
+    for nexts in &directed {
+        for &dst in nexts {
+            in_degree[dst] += 1usize;
+        }
+    }
+    let entry_nodes: Vec<usize> = if params_.entry_symbols_.is_empty() {
+        let public_sources: Vec<usize> = (0..dense_count)
+            .filter(|&dense| {
+                in_degree[dense] == 0usize && nodes_[project_nodes[dense]].public_
+            })
+            .collect();
+        if public_sources.is_empty() {
+            (0..dense_count)
+                .filter(|&dense| in_degree[dense] == 0usize)
+                .collect()
+        } else {
+            public_sources
+        }
+    } else {
+        (0..dense_count)
+            .filter(|&dense| {
+                let node = &nodes_[project_nodes[dense]];
+                params_.entry_symbols_.iter().any(|symbol| {
+                    symbol == node.full_path_.as_str() || symbol == node.name_.as_str()
+                })
+            })
+            .collect()
+    };
+    let exits: Vec<bool> = (0..dense_count)
+        .map(|dense| directed[dense].is_empty())
+        .collect();
+    let mut entry_paths: Vec<Vec<usize>> = Vec::new();
+    let mut visited = vec![false; dense_count];
+    for &entry in &entry_nodes {
+        if entry_paths.len() >= params_.max_paths_ {
+            break;
+        }
+        visited[entry] = true;
+        let mut path = vec![entry];
+        dfs_entry_paths_(
+            entry,
+            &directed,
+            &exits,
+            params_.max_path_length_,
+            params_.max_paths_,
+            &mut visited,
+            &mut path,
+            &mut entry_paths,
+        );
+        visited[entry] = false;
+    }
+    let mut pair_edge_counts: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    for edge in edges_ {
+        if !is_analysis_kind_(edge.kind_) {
+            continue;
+        }
+        let src_dense = dense_of.get(edge.src_).copied().unwrap_or(usize::MAX);
+        let dst_dense = dense_of.get(edge.dst_).copied().unwrap_or(usize::MAX);
+        if src_dense == usize::MAX || dst_dense == usize::MAX {
+            continue;
+        }
+        *pair_edge_counts
+            .entry((src_dense, dst_dense))
+            .or_insert(0u64) += edge.count_;
+    }
+    let path_weight = |path: &[usize]| -> u64 {
+        path.windows(2usize)
+            .map(|pair| {
+                pair_edge_counts
+                    .get(&(pair[0], pair[1]))
+                    .copied()
+                    .unwrap_or(0u64)
+            })
+            .min()
+            .unwrap_or(0u64)
+    };
+    let entry_flow_values: Vec<Value> = entry_paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let entry = *path.first().unwrap_or(&0usize);
+            let exit = *path.last().unwrap_or(&0usize);
+            let layers: Vec<String> = path
+                .iter()
+                .filter_map(|&dense| nodes_[project_nodes[dense]].layer_.clone())
+                .collect();
+            json!({
+                "id": format!("entry-flow-{}", index + 1usize),
+                "entry": node_path(entry),
+                "exit": node_path(exit),
+                "length": path.len().saturating_sub(1usize),
+                "weight": path_weight(path),
+                "path": path.iter().map(|&dense| node_path(dense)).collect::<Vec<_>>(),
+                "layers": layers,
+            })
+        })
+        .collect();
+    let mut entry_groups: BTreeMap<(String, String), Vec<&Vec<usize>>> = BTreeMap::new();
+    for path in &entry_paths {
+        let entry = *path.first().unwrap_or(&0usize);
+        let exit = *path.last().unwrap_or(&0usize);
+        entry_groups
+            .entry((node_path(entry), node_path(exit)))
+            .or_default()
+            .push(path);
+    }
+    let entry_ability_values: Vec<Value> = entry_groups
+        .iter()
+        .enumerate()
+        .map(|(index, ((entry, exit), paths))| {
+            let mut layers = BTreeSet::new();
+            for path in paths {
+                for &dense in *path {
+                    if let Some(layer) = &nodes_[project_nodes[dense]].layer_ {
+                        layers.insert(layer.clone());
+                    }
+                }
+            }
+            let weight = paths
+                .iter()
+                .map(|path| path_weight(path))
+                .max()
+                .unwrap_or(0u64);
+            let sample_paths: Vec<Vec<String>> = paths
+                .iter()
+                .take(10usize)
+                .map(|path| path.iter().map(|&dense| node_path(dense)).collect())
+                .collect();
+            json!({
+                "id": format!("entry-ability-{}", index + 1usize),
+                "entry": entry,
+                "exit": exit,
+                "path_count": paths.len(),
+                "weight": weight,
+                "layers": layers.into_iter().collect::<Vec<_>>(),
+                "paths": sample_paths,
+            })
+        })
+        .collect();
+
+    // 标签漂移与只读建议。
+    let mut cluster_domain_counts: Vec<BTreeMap<String, usize>> =
+        vec![BTreeMap::new(); clusters.len()];
+    let mut cluster_layer_counts: Vec<BTreeMap<String, usize>> =
+        vec![BTreeMap::new(); clusters.len()];
+    for dense in 0..dense_count {
+        let node = &nodes_[project_nodes[dense]];
+        if let Some(domain) = &node.domain_ {
+            *cluster_domain_counts[cluster_of[dense]]
+                .entry(domain.clone())
+                .or_insert(0usize) += 1usize;
+        }
+        if let Some(layer) = &node.layer_ {
+            *cluster_layer_counts[cluster_of[dense]]
+                .entry(layer.clone())
+                .or_insert(0usize) += 1usize;
+        }
+    }
+    let majority_domain: Vec<Option<String>> = cluster_domain_counts
+        .iter()
+        .map(|counts| {
+            counts
+                .iter()
+                .max_by(|left, right| {
+                    left.1
+                        .cmp(right.1)
+                        .then_with(|| right.0.cmp(left.0))
+                })
+                .map(|(domain, _)| domain.clone())
+        })
+        .collect();
+    let majority_layer: Vec<Option<String>> = cluster_layer_counts
+        .iter()
+        .map(|counts| {
+            counts
+                .iter()
+                .max_by(|left, right| {
+                    left.1
+                        .cmp(right.1)
+                        .then_with(|| right.0.cmp(left.0))
+                })
+                .map(|(layer, _)| layer.clone())
+        })
+        .collect();
+    let mut cluster_drift = Vec::new();
+    let mut suggested_domain = Vec::new();
+    for dense in 0..dense_count {
+        let node = &nodes_[project_nodes[dense]];
+        let own_cluster = cluster_of[dense];
+        let mut neighbor_cluster_weights: BTreeMap<usize, f64> = BTreeMap::new();
+        for (&neighbor, &weight) in &weighted_adj[dense] {
+            *neighbor_cluster_weights
+                .entry(cluster_of[neighbor])
+                .or_insert(0.0) += weight;
+        }
+        let mut top_neighbors: Vec<(f64, usize)> = weighted_adj[dense]
+            .iter()
+            .map(|(&neighbor, &weight)| (weight, neighbor))
+            .collect();
+        top_neighbors.sort_by(|left, right| {
+            right
+                .0
+                .partial_cmp(&left.0)
+                .unwrap_or(core::cmp::Ordering::Equal)
+                .then_with(|| node_path(left.1).cmp(&node_path(right.1)))
+        });
+        top_neighbors.truncate(3usize);
+        let top_neighbor_values: Vec<Value> = top_neighbors
+            .iter()
+            .map(|(weight, neighbor)| {
+                json!({
+                    "type": node_path(*neighbor),
+                    "weight": weight,
+                    "cluster": cluster_ids[cluster_of[*neighbor]],
+                })
+            })
+            .collect();
+        let best_neighbor = neighbor_cluster_weights
+            .iter()
+            .max_by(|left, right| {
+                left.1
+                    .partial_cmp(right.1)
+                    .unwrap_or(core::cmp::Ordering::Equal)
+                    .then_with(|| right.0.cmp(left.0))
+            })
+            .map(|(&cluster, &weight)| (cluster, weight));
+        if let Some(domain) = &node.domain_ {
+            let mut reasons: Vec<&'static str> = Vec::new();
+            if let Some(cluster_domain) = &majority_domain[own_cluster]
+                && cluster_domain != domain
+            {
+                reasons.push("cluster_domain_mismatch");
+            }
+            if let Some(layer) = &node.layer_
+                && let Some(cluster_layer) = &majority_layer[own_cluster]
+                && cluster_layer != layer
+            {
+                reasons.push("cluster_layer_mismatch");
+            }
+            if let Some((best_cluster, best_weight)) = best_neighbor
+                && best_cluster != own_cluster
+                && best_weight
+                    > neighbor_cluster_weights
+                        .get(&own_cluster)
+                        .copied()
+                        .unwrap_or(0.0)
+            {
+                reasons.push("neighbor_cluster_drift");
+            }
+            if !reasons.is_empty() {
+                cluster_drift.push(json!({
+                    "type": node.full_path_,
+                    "declared_domain": domain,
+                    "declared_layer": node.layer_,
+                    "own_cluster": cluster_ids[own_cluster],
+                    "cluster_domain": majority_domain[own_cluster],
+                    "cluster_layer": majority_layer[own_cluster],
+                    "neighbor_cluster": best_neighbor.map(|(cluster, _)| cluster_ids[cluster].clone()),
+                    "reasons": reasons,
+                    "top_neighbors": top_neighbor_values,
+                }));
+            }
+        } else {
+            suggested_domain.push(json!({
+                "type": node.full_path_,
+                "suggested_cluster": cluster_ids[own_cluster],
+                "cluster_domain": majority_domain[own_cluster],
+                "cluster_layer": majority_layer[own_cluster],
+                "top_neighbors": top_neighbor_values,
+            }));
+        }
+    }
     let report = json!({
         "clusters": cluster_values,
         "domain_candidates": domain_candidates,
         "sccs": scc_values,
+        "community": {
+            "algorithm": cluster_name_(params_.cluster_),
+            "modularity": modularity,
+            "seed": params_.seed_,
+            "resolution": params_.resolution_,
+            "min_cluster_size": params_.min_cluster_size_,
+            "hub_threshold": params_.hub_threshold_,
+            "weights": params_.weights_,
+            "weighted_edges": weighted_pair.len(),
+        },
+        "similarity": {
+            "metric": "jaccard+adamic_adar",
+            "top": similarity_values,
+        },
+        "condensation": {
+            "scc_count": sccs.len(),
+            "edges": condensation_edge_values,
+            "ranks": condensation_ranks,
+            "layer_hints": layer_hints,
+            "feedback_edges": feedback_edges,
+        },
+        "edge_betweenness": edge_betweenness_values,
+        "entry_exit_flows": entry_flow_values,
+        "entry_exit_ability_candidates": entry_ability_values,
+        "cochange": {
+            "commits": cochange_commits_.len(),
+            "pairs": cochange_pairs,
+        },
+        "cluster_drift": cluster_drift,
+        "suggested_domain": suggested_domain,
         "dsm": {
             "unit": "type",
             "nodes": sorted_paths,
@@ -2931,6 +4497,8 @@ mod tests_ {
             name_: path.rsplit("::").next().unwrap_or(path).to_string(),
             kind_: DeclKind::Struct,
             external_: false,
+            file_: "src/lib.rs".to_string(),
+            public_: true,
             layer_: Some(layer.to_string()),
             domain_: Some(domain.to_string()),
             ability_: Some(ability.to_string()),
@@ -2991,7 +4559,28 @@ mod tests_ {
                 allowed.into_iter().map(str::to_string).collect(),
             );
         }
-        let analysis = analyze_graph_(&nodes, &edges, ClusterBy_::Scc, &contract);
+        let params = AnalysisParams_ {
+            entry_symbols_: vec![
+                "demo::ClientAuth".to_string(),
+                "demo::ServiceReport".to_string(),
+            ],
+            ..AnalysisParams_::default()
+        };
+        let cochange = vec![
+            BTreeSet::from([
+                "demo::ClientAuth".to_string(),
+                "demo::QueryAuth".to_string(),
+            ]),
+            BTreeSet::from([
+                "demo::ClientAuth".to_string(),
+                "demo::ModelUser".to_string(),
+            ]),
+            BTreeSet::from([
+                "demo::ServiceReport".to_string(),
+                "demo::PersistenceReport".to_string(),
+            ]),
+        ];
+        let analysis = analyze_graph_(&nodes, &edges, &params, &contract, &cochange);
         let report = &analysis.report_;
         assert!(
             !report["clusters"]
@@ -3015,6 +4604,64 @@ mod tests_ {
             !report["layer_directions"]["edges"]
                 .as_array()
                 .expect("layer_directions.edges 应为数组")
+                .is_empty()
+        );
+        assert_eq!(report["community"]["algorithm"], "scc");
+        assert!(
+            report["community"]["weighted_edges"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0u64
+        );
+        assert!(
+            !report["similarity"]["top"]
+                .as_array()
+                .expect("similarity.top 应为数组")
+                .is_empty()
+        );
+        assert!(
+            !report["condensation"]["ranks"]
+                .as_array()
+                .expect("condensation.ranks 应为数组")
+                .is_empty()
+        );
+        assert!(
+            !report["condensation"]["feedback_edges"]
+                .as_array()
+                .expect("condensation.feedback_edges 应为数组")
+                .is_empty()
+        );
+        assert!(
+            !report["edge_betweenness"]
+                .as_array()
+                .expect("edge_betweenness 应为数组")
+                .is_empty()
+        );
+        assert!(
+            report["entry_exit_flows"]
+                .as_array()
+                .expect("entry_exit_flows 应为数组")
+                .len()
+                >= 2usize
+        );
+        assert!(
+            report["entry_exit_ability_candidates"]
+                .as_array()
+                .expect("entry_exit_ability_candidates 应为数组")
+                .len()
+                >= 2usize
+        );
+        assert_eq!(report["cochange"]["commits"], 3);
+        assert!(
+            !report["cochange"]["pairs"]
+                .as_array()
+                .expect("cochange.pairs 应为数组")
+                .is_empty()
+        );
+        assert!(
+            !report["cluster_drift"]
+                .as_array()
+                .expect("cluster_drift 应为数组")
                 .is_empty()
         );
         let flows = report["vertical_flows"]
@@ -3077,18 +4724,151 @@ mod tests_ {
                 .unwrap_or(0usize),
             3usize
         );
-        let repeat = analyze_graph_(&nodes, &edges, ClusterBy_::Scc, &contract);
+        let repeat = analyze_graph_(&nodes, &edges, &params, &contract, &cochange);
         assert_eq!(
             analysis.report_.to_string(),
             repeat.report_.to_string(),
             "分析报告应可复现"
         );
-        let component = analyze_graph_(&nodes, &edges, ClusterBy_::Component, &contract);
+        let component_params = AnalysisParams_ {
+            cluster_: ClusterBy_::Component,
+            ..AnalysisParams_::default()
+        };
+        let component =
+            analyze_graph_(&nodes, &edges, &component_params, &contract, &[]);
         assert!(
             !component.report_["clusters"]
                 .as_array()
                 .expect("component clusters 应为数组")
                 .is_empty()
+        );
+    }
+
+    /// 测试目标：Leiden/Louvain 加权社区发现、参数解析、hub 降权与只读建议字段可运行且确定。
+    /// Test goal: weighted Leiden/Louvain community detection, parameter parsing, hub
+    /// down-weighting and read-only suggestion fields run and are deterministic.
+    ///
+    /// - 手段：构造加权链式类型图与一个无 domain 标签的类型，分别用 Leiden/Louvain 参数分析
+    ///   两次，并解析合法/非法 JSON 参数。
+    /// - 判定：两次报告 JSON 相等；community.algorithm 与 modularity 字段正确；cluster_drift/
+    ///   suggested_domain 只读输出且不修改节点标签；非法参数被拒绝；自定义权重与 hub 阈值生效。
+    /// - Method: build a weighted chain of types with one unlabeled domain type, analyze twice
+    ///   with Leiden and Louvain parameters, and parse valid/invalid JSON parameters.
+    /// - Verdict: the two report JSON values are equal; community.algorithm and modularity are
+    ///   correct; cluster_drift/suggested_domain are read-only and do not mutate labels; invalid
+    ///   parameters are rejected; custom weights and hub threshold take effect.
+    #[test]
+    fn community_analysis_extensions_() {
+        let node = |path: &str,
+                    domain: Option<&str>,
+                    ability: Option<&str>|
+         -> TypeNode_ {
+            TypeNode_ {
+                full_path_: path.to_string(),
+                name_: path.rsplit("::").next().unwrap_or(path).to_string(),
+                kind_: DeclKind::Struct,
+                external_: false,
+                file_: "src/lib.rs".to_string(),
+                public_: true,
+                layer_: Some("model_layer".to_string()),
+                domain_: domain.map(str::to_string),
+                ability_: ability.map(str::to_string),
+                x_: 0.0,
+                y_: 0.0,
+            }
+        };
+        let nodes = vec![
+            node("demo::A", None, Some("flow")),
+            node("demo::B", Some("core"), Some("flow")),
+            node("demo::C", Some("core"), Some("flow")),
+            node("demo::D", Some("core"), Some("flow")),
+        ];
+        let edge = |src: usize, dst: usize, count: u64| EdgeData_ {
+            src_: src,
+            dst_: dst,
+            kind_: RelationKind::TypeContains,
+            count_: count,
+            sample_file_: "src/lib.rs".to_string(),
+            sample_line_: (src * 10 + dst + 1) as u32,
+            sample_column_: 1u32,
+        };
+        let edges = vec![
+            edge(0, 1, 10),
+            edge(1, 2, 10),
+            edge(2, 3, 10),
+        ];
+        let contract = default_contract_();
+        let leiden_params = AnalysisParams_ {
+            cluster_: ClusterBy_::Leiden,
+            seed_: 7u64,
+            entry_symbols_: vec!["demo::A".to_string()],
+            ..AnalysisParams_::default()
+        };
+        let leiden =
+            analyze_graph_(&nodes, &edges, &leiden_params, &contract, &[]);
+        assert_eq!(leiden.report_["community"]["algorithm"], "leiden");
+        assert!(
+            leiden.report_["community"]["modularity"]
+                .as_f64()
+                .is_some()
+        );
+        assert!(
+            leiden.report_["community"]["modularity"]
+                .as_f64()
+                .is_some_and(f64::is_finite)
+        );
+        assert!(
+            !leiden.report_["clusters"]
+                .as_array()
+                .expect("clusters 应为数组")
+                .is_empty()
+        );
+        assert!(
+            leiden.report_["suggested_domain"]
+                .as_array()
+                .expect("suggested_domain 应为数组")
+                .iter()
+                .any(|item| item["type"].as_str() == Some("demo::A"))
+        );
+        assert_eq!(nodes[0].domain_, None, "分析不应改写人工标签");
+        let repeat =
+            analyze_graph_(&nodes, &edges, &leiden_params, &contract, &[]);
+        assert_eq!(
+            leiden.report_.to_string(),
+            repeat.report_.to_string(),
+            "Leiden 分析应可复现"
+        );
+        let mut louvain_params = AnalysisParams_ {
+            cluster_: ClusterBy_::Louvain,
+            hub_threshold_: 1.0,
+            ..leiden_params.clone()
+        };
+        louvain_params.weights_.insert("type_contains".to_string(), 7.0);
+        let louvain =
+            analyze_graph_(&nodes, &edges, &louvain_params, &contract, &[]);
+        assert_eq!(louvain.report_["community"]["algorithm"], "louvain");
+        assert_eq!(
+            louvain.report_["community"]["hub_threshold"],
+            1.0
+        );
+        assert_eq!(
+            louvain.report_["community"]["weights"]["type_contains"],
+            7.0
+        );
+        let parsed = parse_params_(&json!({
+            "cluster": "leiden",
+            "seed": 9,
+            "resolution": 1.5,
+            "entry_symbols": ["demo::A"],
+            "weights": {"type_contains": 5.0}
+        }))
+        .expect("合法参数应解析成功");
+        assert_eq!(parsed.cluster_, ClusterBy_::Leiden);
+        assert_eq!(parsed.seed_, 9u64);
+        assert!(parse_params_(&json!({"cluster": "nope"})).is_err());
+        assert!(parse_params_(&json!({"resolution": 0})).is_err());
+        assert!(
+            parse_params_(&json!({"weights": {"not_a_kind": 1.0}})).is_err()
         );
     }
 }

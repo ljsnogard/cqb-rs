@@ -801,6 +801,7 @@ dependencies = [
  "cqb_query",
  "cyper-axum",
  "json_denco",
+ "serde_json",
 ]
 
 [[package]]

@@ -600,6 +600,14 @@ impl WorkerState_ {
         version_from_row_(row)
     }
 
+    /// 解析版本文本并返回版本信息。
+    pub(crate) fn version_info_(
+        &self,
+        revision: Option<&str>,
+    ) -> Result<VersionInfo, DbError> {
+        Ok(self.version_by_revision_(revision)?.info_())
+    }
+
     /// 全部版本，按编号升序。
     pub(crate) fn all_versions_(&self) -> Result<Vec<VersionRow_>, DbError> {
         let rows = self.rows_(

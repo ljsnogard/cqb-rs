@@ -8,7 +8,7 @@ use std::{
 
 use cqb_core::indexing::{
     Delta, DepsRequest, DepsResponse, HealthResponse, HistoryRequest, HistoryResponse,
-    IndexResponse, QueryResponse, QuerySpec, RelationQuery, Snapshot,
+    IndexResponse, QueryResponse, QuerySpec, RelationQuery, Snapshot, VersionInfo,
 };
 
 use crate::{
@@ -194,5 +194,11 @@ impl IndexDb {
     /// 返回索引健康与当前版本信息。
     pub fn health(&self) -> Result<HealthResponse, DbError> {
         self.call_(|state| state.health_())
+    }
+
+    /// 按提交号或 `v<编号>` 解析版本；缺省返回当前版本信息。
+    pub fn version(&self, revision: Option<&str>) -> Result<VersionInfo, DbError> {
+        let revision = revision.map(str::to_string);
+        self.call_(move |state| state.version_info_(revision.as_deref()))
     }
 }

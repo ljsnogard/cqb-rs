@@ -49,6 +49,19 @@ enum ColorBy_ {
     Domain,
 }
 
+/// SVG 布局模式。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LayoutMode_ {
+    /// 默认：按 layer 分环、ability 分扇区、domain 着色的声明架构单图。
+    Architecture,
+    /// 兼容旧版：按关系图 BFS 径向布局。
+    Radial,
+}
+
 /// 报告输出格式。
 ///
 /// @ability analyze
@@ -82,6 +95,7 @@ enum ClusterBy_ {
 struct Options_ {
     socket_: PathBuf,
     output_: PathBuf,
+    layout_: LayoutMode_,
     color_by_: ColorBy_,
     report_: Option<PathBuf>,
     format_: ReportFormat_,
@@ -331,6 +345,8 @@ struct TypeNode_ {
     layer_: Option<String>,
     domain_: Option<String>,
     ability_: Option<String>,
+    abilities_: Vec<String>,
+    sector_ability_: Option<String>,
     x_: f64,
     y_: f64,
 }
@@ -390,6 +406,54 @@ struct Layout_ {
     positions_: Vec<(f64, f64)>,
     virtual_root_: bool,
     component_roots_: Vec<usize>,
+    max_radius_: f64,
+}
+
+/// 声明架构布局中的一个层环。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
+struct ArchRing_ {
+    /// 环半径。
+    radius_: f64,
+    /// 该深度包含的 layer 标签列表的可读说明。
+    label_: String,
+}
+
+/// 声明架构布局中的一个 ability 扇区。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
+struct ArchSector_ {
+    /// ability 名称。
+    label_: String,
+    /// 起始角度（弧度，标准 SVG 坐标系）。
+    start_: f64,
+    /// 结束角度（弧度）。
+    end_: f64,
+    /// 扇区内节点数。
+    count_: usize,
+}
+
+/// 声明架构布局结果。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
+struct ArchitectureLayout_ {
+    /// 每个节点相对图心的坐标。
+    positions_: Vec<(f64, f64)>,
+    /// 由内到外的 layer 环。
+    rings_: Vec<ArchRing_>,
+    /// ability 扇区。
+    sectors_: Vec<ArchSector_>,
+    /// 无标签/测试/关联类型环半径。
+    unclassified_radius_: Option<f64>,
+    /// 外部 crate 最外环半径。
+    external_radius_: Option<f64>,
+    /// 最大半径（用于计算画布尺寸）。
     max_radius_: f64,
 }
 
@@ -696,6 +760,74 @@ fn arch_tag_(symbol_: &SymbolSnapshot<Global>, label_: ArchLabel) -> Option<Stri
     })
 }
 
+/// 提取一个标签类别的全部取值（支持 `@ability report, indexing` 这种多值标签）。
+fn arch_tags_(symbol_: &SymbolSnapshot<Global>, label_: ArchLabel) -> Vec<String> {
+    symbol_
+        .tags
+        .iter()
+        .filter_map(|tag| {
+            if tag.kind == TagKind::User
+                && matches!(tag.meta, MetaLabel::Arch(value) if value == label_)
+            {
+                tag.label.as_ref().map(|value| value.as_str().to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// 统计每个 domain 中类型与函数的能力标签出现次数。
+fn domain_ability_counts_(
+    symbols_: &[SymbolSnapshot<Global>],
+) -> BTreeMap<String, BTreeMap<String, usize>> {
+    let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for symbol in symbols_ {
+        if !(is_type_kind_(symbol.id.kind) || symbol.id.kind == DeclKind::Function) {
+            continue;
+        }
+        let domains = arch_tags_(symbol, ArchLabel::Domain);
+        let abilities = arch_tags_(symbol, ArchLabel::Ability);
+        if domains.is_empty() || abilities.is_empty() {
+            continue;
+        }
+        for domain in domains {
+            let entry = counts.entry(domain).or_default();
+            for ability in &abilities {
+                *entry.entry(ability.clone()).or_insert(0usize) += 1usize;
+            }
+        }
+    }
+    counts
+}
+
+/// 按“所在 domain 的类型/函数中出现次数最多的 ability”选择主 ability；
+/// 并列时优先类型自身的标签顺序，否则按 ability 名称稳定排序。
+fn choose_primary_ability_(
+    counts_: &BTreeMap<String, BTreeMap<String, usize>>,
+    domain_: Option<&str>,
+    own_: &[String],
+) -> Option<String> {
+    if let Some(domain) = domain_
+        && let Some(abilities) = counts_.get(domain)
+        && !abilities.is_empty()
+    {
+        let max = abilities.values().copied().max().unwrap_or(0usize);
+        let mut best: Vec<&String> = abilities
+            .iter()
+            .filter(|(_, count)| **count == max)
+            .map(|(ability, _)| ability)
+            .collect();
+        best.sort();
+        if let Some(own) = own_.iter().find(|ability| best.contains(ability))
+        {
+            return Some(own.clone());
+        }
+        return best.first().map(|ability| (*ability).clone());
+    }
+    own_.first().cloned()
+}
+
 /// 通过最长类型全路径前缀把函数/impl/类型映射为所属类型节点。
 fn owner_of_(
     symbol_: &SymbolSnapshot<Global>,
@@ -733,10 +865,15 @@ fn build_graph_(
     relations_: &[RelationHit<Global>],
 ) -> (Vec<TypeNode_>, Vec<EdgeData_>, GraphStats_) {
     let mut nodes = Vec::new();
+    let domain_abilities = domain_ability_counts_(symbols_);
     for symbol in symbols_
         .iter()
         .filter(|symbol| is_type_kind_(symbol.id.kind))
     {
+        let own_abilities = arch_tags_(symbol, ArchLabel::Ability);
+        let domain = arch_tag_(symbol, ArchLabel::Domain);
+        let sector_ability =
+            choose_primary_ability_(&domain_abilities, domain.as_deref(), &own_abilities);
         nodes.push(TypeNode_ {
             full_path_: symbol.full_path.as_str().to_string(),
             name_: symbol.name.as_str().to_string(),
@@ -745,8 +882,10 @@ fn build_graph_(
             file_: symbol.span.file.as_str().to_string(),
             public_: matches!(symbol.visibility, Visibility::Public),
             layer_: arch_tag_(symbol, ArchLabel::Layer),
-            domain_: arch_tag_(symbol, ArchLabel::Domain),
-            ability_: arch_tag_(symbol, ArchLabel::Ability),
+            domain_: domain,
+            ability_: own_abilities.first().cloned(),
+            abilities_: own_abilities,
+            sector_ability_: sector_ability,
             x_: 0.0,
             y_: 0.0,
         });
@@ -822,6 +961,8 @@ fn build_graph_(
                         layer_: None,
                         domain_: None,
                         ability_: None,
+                        abilities_: Vec::new(),
+                        sector_ability_: None,
                         x_: 0.0,
                         y_: 0.0,
                     });
@@ -1114,6 +1255,217 @@ fn layout_radial_(nodes_: &[TypeNode_], edges_: &[EdgeData_], stats_: &mut Graph
     }
 }
 
+/// 由契约层依赖 DAG 计算每层的最长路径深度（内层 = 0）。
+fn layer_depths_(contract_: &ArchContract_) -> BTreeMap<String, usize> {
+    let mut depths: BTreeMap<String, usize> = contract_
+        .layer_dependencies_
+        .keys()
+        .cloned()
+        .map(|layer| (layer, 0usize))
+        .collect();
+    let rounds = depths.len().max(1usize);
+    for _ in 0..rounds {
+        for (layer, dependencies) in &contract_.layer_dependencies_ {
+            let mut depth = 0usize;
+            for dependency in dependencies {
+                if let Some(dependency_depth) = depths.get(dependency).copied() {
+                    depth = depth.max(dependency_depth + 1usize);
+                }
+            }
+            depths.insert(layer.clone(), depth);
+        }
+    }
+    depths
+}
+
+/// 声明架构布局：半径按 layer 深度分环、角度按 ability 分扇区、节点颜色由 domain 决定。
+///
+/// 主 ability 来自 `sector_ability_`（由 domain 内类型/函数多数 ability 计算）；
+/// 无标签测试/关联类型放在独立外环，外部 crate 放在最外环。
+fn layout_architecture_(
+    nodes_: &[TypeNode_],
+    contract_: &ArchContract_,
+) -> ArchitectureLayout_ {
+    const BASE_RADIUS: f64 = 120.0_f64;
+    const RING_STEP: f64 = 160.0_f64;
+    const MIN_ARC: f64 = 24.0_f64;
+    const FIXED_ABILITIES: [&str; 7] = [
+        "model",
+        "scan",
+        "analyze",
+        "report",
+        "indexing",
+        "search",
+        "serve",
+    ];
+    let layer_depths = layer_depths_(contract_);
+    let max_depth = layer_depths.values().copied().max().unwrap_or(0usize);
+    let mut sector_of_node: Vec<Option<String>> = vec![None; nodes_.len()];
+    let mut node_depth: Vec<Option<usize>> = vec![None; nodes_.len()];
+    let mut ability_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, node) in nodes_.iter().enumerate() {
+        if node.external_ {
+            continue;
+        }
+        let Some(layer) = node.layer_.as_ref() else {
+            continue;
+        };
+        let Some(&depth) = layer_depths.get(layer) else {
+            continue;
+        };
+        let ability = node
+            .sector_ability_
+            .clone()
+            .or_else(|| node.ability_.clone());
+        let Some(ability) = ability else {
+            continue;
+        };
+        node_depth[index] = Some(depth);
+        sector_of_node[index] = Some(ability.clone());
+        *ability_counts.entry(ability).or_insert(0usize) += 1usize;
+    }
+    let mut ability_order: Vec<String> = FIXED_ABILITIES
+        .iter()
+        .filter(|ability| ability_counts.contains_key(**ability))
+        .map(|ability| (*ability).to_string())
+        .collect();
+    for ability in ability_counts.keys() {
+        if !ability_order.contains(ability) {
+            ability_order.push(ability.clone());
+        }
+    }
+    let total_weight: f64 = ability_order
+        .iter()
+        .map(|ability| ability_counts.get(ability).copied().unwrap_or(0usize) as f64 + 2.0)
+        .sum();
+    let mut sectors = Vec::new();
+    let mut cursor = -std::f64::consts::PI / 2.0;
+    if total_weight > 0.0 {
+        for ability in &ability_order {
+            let count = ability_counts.get(ability).copied().unwrap_or(0usize);
+            let span = (count as f64 + 2.0) / total_weight * 2.0 * PI;
+            sectors.push(ArchSector_ {
+                label_: ability.clone(),
+                start_: cursor,
+                end_: cursor + span,
+                count_: count,
+            });
+            cursor += span;
+        }
+    }
+    let mut ring_radii = vec![0.0_f64; max_depth + 1usize];
+    let mut previous = 0.0_f64;
+    for (depth, ring_radius) in ring_radii.iter_mut().enumerate() {
+        let mut required = BASE_RADIUS + depth as f64 * RING_STEP;
+        for sector in &sectors {
+            let count = (0..nodes_.len())
+                .filter(|&index| {
+                    node_depth[index] == Some(depth)
+                        && sector_of_node[index].as_deref() == Some(sector.label_.as_str())
+                })
+                .count();
+            if count > 0usize {
+                let span = (sector.end_ - sector.start_).max(1e-6);
+                required = required.max(count as f64 * MIN_ARC / span);
+            }
+        }
+        let radius = if depth == 0usize {
+            required
+        } else {
+            required.max(previous + RING_STEP)
+        };
+        *ring_radius = radius;
+        previous = radius;
+    }
+    let mut rings = Vec::new();
+    for (depth, ring_radius) in ring_radii.iter().enumerate() {
+        let layers: Vec<String> = layer_depths
+            .iter()
+            .filter(|(_, value)| **value == depth)
+            .map(|(layer, _)| layer.clone())
+            .collect();
+        rings.push(ArchRing_ {
+            radius_: *ring_radius,
+            label_: format!("L{depth}: {}", layers.join(", ")),
+        });
+    }
+    let mut positions: Vec<(f64, f64)> = vec![(0.0, 0.0); nodes_.len()];
+    for sector in &sectors {
+        let span = sector.end_ - sector.start_;
+        for (depth, ring_radius) in ring_radii.iter().enumerate() {
+            let mut group: Vec<usize> = (0..nodes_.len())
+                .filter(|&index| {
+                    node_depth[index] == Some(depth)
+                        && sector_of_node[index].as_deref() == Some(sector.label_.as_str())
+                })
+                .collect();
+            group.sort_by(|&left, &right| {
+                nodes_[left]
+                    .domain_
+                    .cmp(&nodes_[right].domain_)
+                    .then_with(|| nodes_[left].full_path_.cmp(&nodes_[right].full_path_))
+            });
+            let count = group.len();
+            if count == 0usize {
+                continue;
+            }
+            for (position, &node_index) in group.iter().enumerate() {
+                let angle = sector.start_
+                    + span * (position as f64 + 0.5) / count as f64;
+                positions[node_index] = (
+                    *ring_radius * angle.cos(),
+                    *ring_radius * angle.sin(),
+                );
+            }
+        }
+    }
+    let mut unclassified: Vec<usize> = (0..nodes_.len())
+        .filter(|&index| !nodes_[index].external_ && sector_of_node[index].is_none())
+        .collect();
+    unclassified.sort_by(|&left, &right| {
+        nodes_[left].full_path_.cmp(&nodes_[right].full_path_)
+    });
+    let unclassified_radius = if unclassified.is_empty() {
+        None
+    } else {
+        let radius = (previous + RING_STEP).max(BASE_RADIUS);
+        for (position, &node_index) in unclassified.iter().enumerate() {
+            let angle = -std::f64::consts::PI / 2.0
+                + 2.0 * PI * (position as f64 + 0.5) / unclassified.len() as f64;
+            positions[node_index] = (radius * angle.cos(), radius * angle.sin());
+        }
+        previous = radius;
+        Some(radius)
+    };
+    let mut external: Vec<usize> = (0..nodes_.len())
+        .filter(|&index| nodes_[index].external_)
+        .collect();
+    external.sort_by(|&left, &right| {
+        nodes_[left].full_path_.cmp(&nodes_[right].full_path_)
+    });
+    let external_radius = if external.is_empty() {
+        None
+    } else {
+        let radius = previous + RING_STEP;
+        for (position, &node_index) in external.iter().enumerate() {
+            let angle = -std::f64::consts::PI / 2.0
+                + 2.0 * PI * (position as f64 + 0.5) / external.len() as f64;
+            positions[node_index] = (radius * angle.cos(), radius * angle.sin());
+        }
+        previous = radius;
+        Some(radius)
+    };
+    let max_radius = previous.max(BASE_RADIUS);
+    ArchitectureLayout_ {
+        positions_: positions,
+        rings_: rings,
+        sectors_: sectors,
+        unclassified_radius_: unclassified_radius,
+        external_radius_: external_radius,
+        max_radius_: max_radius,
+    }
+}
+
 /// XML 文本转义。
 fn xml_escape_(text_: &str) -> String {
     text_
@@ -1157,10 +1509,10 @@ fn kind_style_(kind_: DeclKind) -> (&'static str, &'static str) {
 }
 
 /// 节点颜色调色板（layer/domain 着色时使用）。
-const PALETTE_: [&str; 20] = [
+const PALETTE_: [&str; 24] = [
     "#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#db2777", "#65a30d",
     "#7c3aed", "#0d9488", "#ca8a04", "#4f46e5", "#be123c", "#15803d", "#c026d3", "#0369a1",
-    "#b45309", "#4338ca", "#0f766e", "#9f1239",
+    "#b45309", "#4338ca", "#0f766e", "#9f1239", "#a21caf", "#0e7490", "#854d0e", "#1d4ed8",
 ];
 
 /// 找出仓库根目录，以便默认定位 `.cqb/cqb_svr.http.uds`。
@@ -1181,6 +1533,7 @@ fn find_repo_root_() -> PathBuf {
 fn parse_options_() -> std::result::Result<Options_, String> {
     let mut socket = find_repo_root_().join(".cqb/cqb_svr.http.uds");
     let mut output = PathBuf::from("type-graph.svg");
+    let mut layout = LayoutMode_::Architecture;
     let mut color_by = ColorBy_::Kind;
     let mut report = None;
     let mut format = ReportFormat_::Json;
@@ -1198,6 +1551,17 @@ fn parse_options_() -> std::result::Result<Options_, String> {
             }
             "--output" => {
                 output = PathBuf::from(args.next().ok_or_else(|| "--output 缺少数值".to_string())?);
+            }
+            "--layout" => {
+                layout = match args.next().as_deref() {
+                    Some("architecture") => LayoutMode_::Architecture,
+                    Some("radial") => LayoutMode_::Radial,
+                    other => {
+                        return Err(format!(
+                            "--layout 只支持 architecture|radial，收到 {other:?}"
+                        ));
+                    }
+                };
             }
             "--color-by" => {
                 color_by = match args.next().as_deref() {
@@ -1252,7 +1616,7 @@ fn parse_options_() -> std::result::Result<Options_, String> {
             "--async" => async_run = true,
             "--help" | "-h" => {
                 return Err(
-                    "用法: cqb_graph [--socket <uds>] [--output <svg>] [--color-by kind|layer|domain] [--report <path>] [--format json|sarif|both] [--cluster scc|component|louvain|leiden] [--contract <json>] [--params <json>] [--rev <rev>] [--no-svg] [--async]"
+                    "用法: cqb_graph [--socket <uds>] [--output <svg>] [--layout architecture|radial] [--color-by kind|layer|domain] [--report <path>] [--format json|sarif|both] [--cluster scc|component|louvain|leiden] [--contract <json>] [--params <json>] [--rev <rev>] [--no-svg] [--async]"
                         .into(),
                 );
             }
@@ -1262,6 +1626,7 @@ fn parse_options_() -> std::result::Result<Options_, String> {
     Ok(Options_ {
         socket_: socket,
         output_: output,
+        layout_: layout,
         color_by_: color_by,
         report_: report,
         format_: format,
@@ -1659,6 +2024,324 @@ fn render_svg_(
 }
 
 /// 主流程。
+/// 渲染声明架构单图：层环 × ability 扇区 × domain 着色，外部 crate 位于最外环。
+fn render_architecture_svg_(
+    nodes_: &[TypeNode_],
+    edges_: &[EdgeData_],
+    stats_: &GraphStats_,
+    layout_: &ArchitectureLayout_,
+) -> String {
+    let domains: BTreeSet<String> = nodes_
+        .iter()
+        .filter(|node| !node.external_)
+        .filter_map(|node| node.domain_.clone())
+        .collect();
+    let domain_colors: BTreeMap<String, String> = domains
+        .iter()
+        .enumerate()
+        .map(|(index, domain)| {
+            (
+                domain.clone(),
+                PALETTE_[index % PALETTE_.len()].to_string(),
+            )
+        })
+        .collect();
+    let node_r = 8.5_f64;
+    let ring_lines: Vec<String> = layout_
+        .rings_
+        .iter()
+        .map(|ring| ring.label_.clone())
+        .collect();
+    let mut notes: Vec<String> = vec![
+        "扇区：ability（按所在 domain 的类型/函数多数 ability 取主扇区）".to_string(),
+        "颜色：domain；灰色=未标注测试/关联类型；深灰方块=外部 crate（最外环）".to_string(),
+        "边：灰色细线，悬停显示关系种类与次数；外部 crate 边为虚线".to_string(),
+    ];
+    if layout_.unclassified_radius_.is_some() {
+        notes.push("外环：unclassified（未标注测试/关联类型）".to_string());
+    }
+    if layout_.external_radius_.is_some() {
+        notes.push("最外环：external crates".to_string());
+    }
+    let domain_rows = domains.len().div_ceil(4usize);
+    let legend_lines = 1usize + ring_lines.len() + domain_rows + notes.len();
+    let legend_height = 18.0_f64 + 22.0_f64 * legend_lines as f64 + 8.0_f64;
+    let chart_radius = (layout_.max_radius_ + 260.0_f64).max(360.0_f64);
+    let width = (chart_radius * 2.0_f64).max(1400.0_f64);
+    let center_x = width / 2.0_f64;
+    let center_y = 40.0_f64 + legend_height + 30.0_f64 + chart_radius;
+    let height = center_y + chart_radius + 30.0_f64;
+    let mut svg = String::new();
+    let _ = writeln!(
+        svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0}" height="{height:.0}" viewBox="0 0 {width:.0} {height:.0}">
+<style>
+  text {{ font-family: ui-sans-serif, system-ui, "Noto Sans CJK SC", sans-serif; }}
+  .edge {{ stroke-linecap: round; }}
+  .edge:hover {{ stroke-opacity: 1 !important; stroke-width: 2.5 !important; }}
+  .node:hover circle {{ stroke: #0f172a; stroke-width: 2.5; }}
+  .node:hover rect {{ stroke: #0f172a; stroke-width: 2.5; }}
+  .label {{ font-size: 9.5px; fill: #0f172a; paint-order: stroke; stroke: #ffffff; stroke-width: 3px; stroke-linejoin: round; }}
+  .sector-label {{ font-size: 12px; font-weight: 700; fill: #334155; paint-order: stroke; stroke: #ffffff; stroke-width: 3px; stroke-linejoin: round; }}
+  .legend {{ font-size: 12px; fill: #0f172a; }}
+  .title {{ font-size: 18px; font-weight: 700; fill: #0f172a; }}
+</style>
+<defs>
+  <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+  </marker>
+</defs>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<rect x="0" y="0" width="{width:.0}" height="{height:.0}" fill="#ffffff"/>"##
+    );
+    let _ = writeln!(
+        svg,
+        r##"<text x="{center_x:.1}" y="28" text-anchor="middle" class="title">CQB-rs type graph — layer 环 × ability 扇区 × domain 着色</text>"##
+    );
+    let legend_w = (width - 40.0_f64).min(1200.0_f64);
+    let _ = writeln!(
+        svg,
+        r##"<rect x="20" y="40" width="{legend_w:.1}" height="{legend_height:.1}" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>"##
+    );
+    let mut ly = 58.0_f64;
+    let _ = writeln!(
+        svg,
+        r##"<text x="32" y="{ly:.1}" class="legend"><tspan font-weight="700">类型节点</tspan>：{n} 个类型 + {x} 个外部 crate（{s} 个符号），{e} 条聚合关系边；{drawn} 条关系已映射</text>"##,
+        n = stats_.type_nodes_,
+        x = stats_.external_nodes_,
+        s = stats_.total_symbols_,
+        e = stats_.edges_aggregated_,
+        drawn = stats_.relations_fetched_
+            - stats_.skipped_source_owner_
+            - stats_.skipped_target_owner_
+            - stats_.skipped_unresolved_target_,
+    );
+    ly += 22.0_f64;
+    for line in &ring_lines {
+        let _ = writeln!(
+            svg,
+            r##"<text x="32" y="{ly:.1}" class="legend">环：{}</text>"##,
+            xml_escape_(line)
+        );
+        ly += 22.0_f64;
+    }
+    let domain_labels: Vec<&String> = domains.iter().collect();
+    for row in domain_labels.chunks(4usize) {
+        let mut lx = 32.0_f64;
+        for domain in row {
+            let color = domain_colors
+                .get(*domain)
+                .map(String::as_str)
+                .unwrap_or("#94a3b8");
+            let _ = writeln!(
+                svg,
+                r##"<circle cx="{lx:.1}" cy="{:.1}" r="5" fill="{color}"/><text x="{:.1}" y="{ly:.1}" class="legend">{}</text>"##,
+                ly - 4.0_f64,
+                lx + 10.0_f64,
+                xml_escape_(domain)
+            );
+            lx += 210.0_f64;
+        }
+        ly += 22.0_f64;
+    }
+    for note in &notes {
+        let _ = writeln!(
+            svg,
+            r##"<text x="32" y="{ly:.1}" class="legend">{}</text>"##,
+            xml_escape_(note)
+        );
+        ly += 22.0_f64;
+    }
+    let _ = writeln!(
+        svg,
+        r##"<g transform="translate({center_x:.1},{center_y:.1})">"##
+    );
+    let project_outer = layout_
+        .rings_
+        .last()
+        .map(|ring| ring.radius_)
+        .unwrap_or(0.0_f64);
+    if project_outer > 0.0_f64 {
+        for (index, sector) in layout_.sectors_.iter().enumerate() {
+            let radius = project_outer;
+            let start = sector.start_;
+            let end = sector.end_;
+            let x1 = radius * start.cos();
+            let y1 = radius * start.sin();
+            let x2 = radius * end.cos();
+            let y2 = radius * end.sin();
+            let large_arc = if end - start > PI { 1u8 } else { 0u8 };
+            let fill = if index % 2usize == 0usize {
+                "#f8fafc"
+            } else {
+                "#f1f5f9"
+            };
+            let _ = writeln!(
+                svg,
+                r##"<path d="M 0 0 L {x1:.1} {y1:.1} A {radius:.1} {radius:.1} 0 {large_arc} 1 {x2:.1} {y2:.1} Z" fill="{fill}" stroke="#e2e8f0" stroke-width="1"><title>{}</title></path>"##,
+                xml_escape_(&format!("ability 扇区：{}（{} 个类型）", sector.label_, sector.count_))
+            );
+        }
+    }
+    for ring in &layout_.rings_ {
+        let _ = writeln!(
+            svg,
+            r##"<circle cx="0" cy="0" r="{:.1}" fill="none" stroke="#cbd5e1" stroke-width="1.1"><title>{}</title></circle>"##,
+            ring.radius_,
+            xml_escape_(&ring.label_)
+        );
+    }
+    if let Some(radius) = layout_.unclassified_radius_ {
+        let _ = writeln!(
+            svg,
+            r##"<circle cx="0" cy="0" r="{radius:.1}" fill="none" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 4"><title>unclassified（未标注测试/关联类型）</title></circle>"##
+        );
+    }
+    if let Some(radius) = layout_.external_radius_ {
+        let _ = writeln!(
+            svg,
+            r##"<circle cx="0" cy="0" r="{radius:.1}" fill="none" stroke="#94a3b8" stroke-width="1" stroke-dasharray="6 4"><title>external crates（最外环）</title></circle>"##
+        );
+    }
+    let _ = writeln!(svg, r##"<g class="edges">"##);
+    for edge in edges_ {
+        if edge.src_ == edge.dst_ {
+            continue;
+        }
+        let Some(&(x1, y1)) = layout_.positions_.get(edge.src_) else {
+            continue;
+        };
+        let Some(&(x2, y2)) = layout_.positions_.get(edge.dst_) else {
+            continue;
+        };
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        let length = (dx * dx + dy * dy).sqrt();
+        if length < 1e-6_f64 {
+            continue;
+        }
+        let ux = dx / length;
+        let uy = dy / length;
+        let start_x = x1 + ux * (node_r + 2.0_f64);
+        let start_y = y1 + uy * (node_r + 2.0_f64);
+        let end_x = x2 - ux * (node_r + 3.0_f64);
+        let end_y = y2 - uy * (node_r + 3.0_f64);
+        let external =
+            nodes_[edge.src_].external_ || nodes_[edge.dst_].external_;
+        let stroke = if external { "#64748b" } else { "#94a3b8" };
+        let dash = if external {
+            r##" stroke-dasharray="4 3""##
+        } else {
+            ""
+        };
+        let stroke_width =
+            0.5_f64 + (edge.count_ as f64).log2().min(3.0_f64) * 0.35_f64;
+        let title = format!(
+            "{} --{} x{}--> {}",
+            nodes_[edge.src_].full_path_,
+            edge.kind_.name(),
+            edge.count_,
+            nodes_[edge.dst_].full_path_
+        );
+        let _ = writeln!(
+            svg,
+            r##"<line x1="{start_x:.1}" y1="{start_y:.1}" x2="{end_x:.1}" y2="{end_y:.1}" stroke="{stroke}" stroke-opacity="0.25" stroke-width="{stroke_width:.2}"{dash} marker-end="url(#arch-arrow)" class="edge"><title>{}</title></line>"##,
+            xml_escape_(&title)
+        );
+    }
+    let _ = writeln!(svg, r##"</g>"##);
+    for (index, node) in nodes_.iter().enumerate() {
+        let Some(&(x, y)) = layout_.positions_.get(index) else {
+            continue;
+        };
+        let mut label = node.name_.clone();
+        if label.chars().count() > 20usize {
+            label = label.chars().take(19usize).collect::<String>() + "…";
+        }
+        let norm = (x * x + y * y).sqrt();
+        let (lx, ly, anchor) = if node.external_ || norm < 1e-6_f64 {
+            (x + node_r + 4.0_f64, y + 3.5_f64, "start")
+        } else {
+            (
+                x + x / norm * (node_r + 4.0_f64),
+                y + y / norm * (node_r + 4.0_f64) + 3.5_f64,
+                if x >= 0.0_f64 { "start" } else { "end" },
+            )
+        };
+        let fill = if node.external_ {
+            "#334155".to_string()
+        } else {
+            node.domain_
+                .as_ref()
+                .and_then(|domain| domain_colors.get(domain))
+                .cloned()
+                .unwrap_or_else(|| "#94a3b8".to_string())
+        };
+        let abilities = if node.abilities_.is_empty() {
+            node.ability_.clone().unwrap_or_default()
+        } else {
+            node.abilities_.join(", ")
+        };
+        let title = if node.external_ {
+            format!("{}\n外部 crate（最外环，遍历终点）", node.full_path_)
+        } else {
+            format!(
+                "{}\nkind={:?}\nlayer={}\ndomain={}\nabilities={}\n主扇区 ability={}\n{}",
+                node.full_path_,
+                node.kind_,
+                node.layer_.as_deref().unwrap_or("（无）"),
+                node.domain_.as_deref().unwrap_or("（无）"),
+                if abilities.is_empty() {
+                    "（无）"
+                } else {
+                    &abilities
+                },
+                node.sector_ability_.as_deref().unwrap_or("（无）"),
+                if node.layer_.is_none() {
+                    "（未分类：测试/关联类型）"
+                } else {
+                    ""
+                }
+            )
+        };
+        if node.external_ {
+            let _ = writeln!(
+                svg,
+                r##"<g class="node external-node"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="2" fill="{fill}" stroke="#ffffff" stroke-width="1.2"><title>{}</title></rect><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
+                x - node_r,
+                y - node_r,
+                node_r * 2.0_f64,
+                node_r * 2.0_f64,
+                xml_escape_(&title),
+                xml_escape_(&label)
+            );
+        } else {
+            let _ = writeln!(
+                svg,
+                r##"<g class="node"><circle cx="{x:.1}" cy="{y:.1}" r="{node_r:.1}" fill="{fill}" stroke="#ffffff" stroke-width="1.2"><title>{}</title></circle><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
+                xml_escape_(&title),
+                xml_escape_(&label)
+            );
+        }
+    }
+    let label_radius = layout_.max_radius_ + 28.0_f64;
+    for sector in &layout_.sectors_ {
+        let middle = (sector.start_ + sector.end_) / 2.0_f64;
+        let x = label_radius * middle.cos();
+        let y = label_radius * middle.sin();
+        let _ = writeln!(
+            svg,
+            r##"<text x="{x:.1}" y="{y:.1}" text-anchor="middle" class="sector-label">{}</text>"##,
+            xml_escape_(&format!("{}（{}）", sector.label_, sector.count_))
+        );
+    }
+    let _ = writeln!(svg, r##"</g>"##);
+    svg.push_str("</svg>\n");
+    svg
+}
+
 fn run_() -> Result_<()> {
     let options = match parse_options_() {
         Ok(options) => options,
@@ -1682,6 +2365,7 @@ fn run_() -> Result_<()> {
     eprintln!("cqb_graph: symbols={}", symbols.len());
     let relations = fetch_relations_(&client, &symbols)?;
     let (mut nodes, edges, mut stats) = build_graph_(&symbols, &relations);
+    let contract = load_contract_(options.contract_.as_ref())?;
     let (git_commits, cochange_error) = if params.cochange_commits_ > 0usize {
         collect_git_cochange_commits_(&find_repo_root_(), params.cochange_commits_)
     } else {
@@ -1703,6 +2387,8 @@ fn run_() -> Result_<()> {
         })
         .collect();
     let layout = layout_radial_(&nodes, &edges, &mut stats);
+    let architecture_layout = (options.layout_ == LayoutMode_::Architecture)
+        .then(|| layout_architecture_(&nodes, &contract));
     eprintln!(
         "cqb_graph: types={} relations={} edges={} mapped_relations={} skipped=(unresolved={}, source={}, target={}) self={} components={} isolated={} root={} depth={}",
         stats.type_nodes_,
@@ -1735,16 +2421,23 @@ fn run_() -> Result_<()> {
         "cqb_graph: target-owner skip kinds={:?}",
         stats.target_skip_kinds_
     );
-    // Store positions on nodes for potential future diagnostics (not required by renderer,
-    // which also consumes layout.positions_).
+    let positions: &[(f64, f64)] = architecture_layout
+        .as_ref()
+        .map(|architecture| architecture.positions_.as_slice())
+        .unwrap_or(layout.positions_.as_slice());
     for (index, node) in nodes.iter_mut().enumerate() {
-        if let Some((x, y)) = layout.positions_.get(index) {
+        if let Some((x, y)) = positions.get(index) {
             node.x_ = *x;
             node.y_ = *y;
         }
     }
     if !options.no_svg_ {
-        let svg = render_svg_(&nodes, &edges, &stats, &layout, options.color_by_);
+        let svg = match &architecture_layout {
+            Some(architecture) => {
+                render_architecture_svg_(&nodes, &edges, &stats, architecture)
+            }
+            None => render_svg_(&nodes, &edges, &stats, &layout, options.color_by_),
+        };
         if let Some(parent) = options.output_.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1754,7 +2447,6 @@ fn run_() -> Result_<()> {
         eprintln!("cqb_graph: wrote {}", options.output_.display());
     }
     if let Some(report_path) = &options.report_ {
-        let contract = load_contract_(options.contract_.as_ref())?;
         let analysis =
             analyze_graph_(&nodes, &edges, &params, &contract, &cochange_sets);
         let sarif = sarif_report_(&analysis.violations_);
@@ -4572,6 +5264,8 @@ mod tests_ {
             layer_: Some(layer.to_string()),
             domain_: Some(domain.to_string()),
             ability_: Some(ability.to_string()),
+            abilities_: vec![ability.to_string()],
+            sector_ability_: Some(ability.to_string()),
             x_: 0.0,
             y_: 0.0,
         };
@@ -4843,6 +5537,8 @@ mod tests_ {
                 layer_: Some("model_layer".to_string()),
                 domain_: domain.map(str::to_string),
                 ability_: ability.map(str::to_string),
+                abilities_: ability.map(|value| vec![value.to_string()]).unwrap_or_default(),
+                sector_ability_: ability.map(str::to_string),
                 x_: 0.0,
                 y_: 0.0,
             }
@@ -4940,5 +5636,156 @@ mod tests_ {
         assert!(
             parse_params_(&json!({"weights": {"not_a_kind": 1.0}})).is_err()
         );
+    }
+
+    /// 测试目标：主 ability 取 domain 内类型/函数支持度最高者，并列时保持标签顺序，
+    /// 层深度由契约依赖 DAG 的最长路径计算。
+    /// Test goal: the primary ability picks the domain-majority ability among types and
+    /// functions, ties preserve the tag order, and layer depth comes from the longest path
+    /// in the contract dependency DAG.
+    ///
+    /// - 手段：构造 domain→ability 计数表并调用 `choose_primary_ability_`，同时调用
+    ///   `layer_depths_(&default_contract_())`。
+    /// - Method: build a domain-to-ability count table and call `choose_primary_ability_`,
+    ///   then call `layer_depths_(&default_contract_())`.
+    /// - 判定：多数 ability 胜出，并列按自身标签顺序，缺失 domain 回退首标签；
+    ///   model 深度为 0、semantic 为 2、reporting 为 3。
+    /// - Verdict: the majority ability wins, ties keep own tag order, missing domains fall
+    ///   back to the first tag; model has depth 0, semantic depth 2 and reporting depth 3.
+    #[test]
+    fn primary_ability_uses_domain_support_() {
+        let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+        counts.insert(
+            "query".to_string(),
+            BTreeMap::from([
+                ("analyze".to_string(), 1usize),
+                ("search".to_string(), 3usize),
+            ]),
+        );
+        assert_eq!(
+            choose_primary_ability_(
+                &counts,
+                Some("query"),
+                &["analyze".to_string(), "search".to_string()]
+            ),
+            Some("search".to_string())
+        );
+        counts.insert(
+            "index".to_string(),
+            BTreeMap::from([
+                ("indexing".to_string(), 2usize),
+                ("report".to_string(), 2usize),
+            ]),
+        );
+        assert_eq!(
+            choose_primary_ability_(
+                &counts,
+                Some("index"),
+                &["report".to_string(), "indexing".to_string()]
+            ),
+            Some("report".to_string())
+        );
+        assert_eq!(
+            choose_primary_ability_(
+                &counts,
+                Some("missing"),
+                &["analyze".to_string()]
+            ),
+            Some("analyze".to_string())
+        );
+        let depths = layer_depths_(&default_contract_());
+        assert_eq!(depths.get("model_layer").copied(), Some(0usize));
+        assert_eq!(depths.get("semantic_layer").copied(), Some(2usize));
+        assert_eq!(depths.get("reporting_layer").copied(), Some(3usize));
+    }
+
+    /// 测试目标：声明架构布局把 layer 映射为递增半径的环、ability 映射为扇区，
+    /// 未分类类型放在独立外环、外部 crate 放在最外环，并渲染出单一架构 SVG。
+    /// Test goal: the architecture layout maps layers to rings with increasing radius,
+    /// abilities to sectors, unclassified types to a separate outer ring and external
+    /// crates to the outermost ring, and renders one architecture SVG.
+    ///
+    /// - 手段：构造带标签的模型/语义类型、一个未分类类型与一个外部 crate 节点，
+    ///   调用 `layout_architecture_` 与 `render_architecture_svg_`。
+    /// - Method: construct labeled model/semantic types, an unclassified type and an
+    ///   external crate node, then call `layout_architecture_` and `render_architecture_svg_`.
+    /// - 判定：半径关系为 model < semantic < unclassified < external；扇区包含
+    ///   model/analyze；SVG 含主标题、外部节点、扇区标签与 domain 颜色图例。
+    /// - Verdict: radii satisfy model < semantic < unclassified < external; sectors include
+    ///   model/analyze; the SVG contains the title, external node, sector labels and domain legend.
+    #[test]
+    fn architecture_layout_orders_rings_sectors_and_external_() {
+        let contract = default_contract_();
+        let node = |path: &str,
+                    layer: Option<&str>,
+                    domain: Option<&str>,
+                    ability: Option<&str>,
+                    external: bool| TypeNode_ {
+            full_path_: path.to_string(),
+            name_: path.rsplit("::").next().unwrap_or(path).to_string(),
+            kind_: DeclKind::Struct,
+            external_: external,
+            file_: "demo.rs".to_string(),
+            public_: true,
+            layer_: layer.map(str::to_string),
+            domain_: domain.map(str::to_string),
+            ability_: ability.map(str::to_string),
+            abilities_: ability
+                .map(|value| vec![value.to_string()])
+                .unwrap_or_default(),
+            sector_ability_: ability.map(str::to_string),
+            x_: 0.0,
+            y_: 0.0,
+        };
+        let nodes = vec![
+            node(
+                "demo::ModelNode",
+                Some("model_layer"),
+                Some("alpha"),
+                Some("model"),
+                false,
+            ),
+            node(
+                "demo::SemanticNode",
+                Some("semantic_layer"),
+                Some("beta"),
+                Some("analyze"),
+                false,
+            ),
+            node("demo::Unclassified", None, None, None, false),
+            node("std", None, None, None, true),
+        ];
+        let layout = layout_architecture_(&nodes, &contract);
+        assert_eq!(layout.rings_.len(), 4usize);
+        assert_eq!(
+            layout
+                .sectors_
+                .iter()
+                .map(|sector| sector.label_.as_str())
+                .collect::<Vec<_>>(),
+            vec!["model", "analyze"]
+        );
+        let unclassified_radius = layout
+            .unclassified_radius_
+            .expect("未分类类型应占独立外环");
+        let external_radius = layout.external_radius_.expect("外部 crate 应占最外环");
+        assert!(layout.rings_[0].radius_ < layout.rings_[2].radius_);
+        assert!(layout.rings_[2].radius_ < unclassified_radius);
+        assert!(unclassified_radius < external_radius);
+        let norm = |index: usize| {
+            let (x, y) = layout.positions_[index];
+            (x * x + y * y).sqrt()
+        };
+        assert!((norm(0) - layout.rings_[0].radius_).abs() < 1e-6);
+        assert!((norm(1) - layout.rings_[2].radius_).abs() < 1e-6);
+        assert!((norm(2) - unclassified_radius).abs() < 1e-6);
+        assert!((norm(3) - external_radius).abs() < 1e-6);
+        let svg =
+            render_architecture_svg_(&nodes, &[], &GraphStats_::default(), &layout);
+        assert!(svg.contains("CQB-rs type graph"));
+        assert!(svg.contains("external-node"));
+        assert!(svg.contains("sector-label"));
+        assert!(svg.contains("alpha"));
+        assert!(svg.contains("unclassified"));
     }
 }

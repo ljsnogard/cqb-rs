@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    ArchContract_,
+    contract::ArchContract_,
     graph::{EdgeData_, GraphStats_, TypeNode_},
 };
 

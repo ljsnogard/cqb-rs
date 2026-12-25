@@ -3,6 +3,7 @@
 //! 数据访问全部经过 `cidb` 的类型化 API；本服务只处理 HTTP、查询语法解析、协议编解码
 //! 与 rs_scan 子进程生命周期，不直接接触 Turso、表或 SQL。
 
+mod analysis_create;
 mod analysis_handlers;
 mod analysis_task;
 mod handlers;

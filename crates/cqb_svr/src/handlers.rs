@@ -15,9 +15,10 @@ use cqb_core::indexing::{DepsRequest, HistoryRequest, IndexRequest, QueryRequest
 
 use crate::{
     AppState_,
+    analysis_create::handle_analysis_job_create_,
     analysis_handlers::{
-        handle_analysis_job_cancel_, handle_analysis_job_create_, handle_analysis_job_result_,
-        handle_analysis_job_status_, handle_analysis_latest_,
+        handle_analysis_job_cancel_, handle_analysis_job_result_, handle_analysis_job_status_,
+        handle_analysis_latest_,
     },
     http::{
         K_MAX_BODY_BYTES, blocking_db_, db_error_response_, error_response_, json_response_,

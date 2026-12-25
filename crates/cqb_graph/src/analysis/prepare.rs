@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::{
-    algorithms::{
-        community_groups_, connected_components_, kind_weight_, leiden_communities_,
-        louvain_communities_, modularity_, strongly_connected_,
+    algorithms::{connected_components_, strongly_connected_},
+    community::{
+        community_groups_, kind_weight_, leiden_communities_, louvain_communities_, modularity_,
     },
     contract::is_analysis_kind_,
     params::{AnalysisParams_, ClusterBy_},

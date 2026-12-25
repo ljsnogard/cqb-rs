@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 mod algorithms;
 mod analysis;
 mod client;
+mod community;
 mod contract;
 mod graph;
 mod graph_build;

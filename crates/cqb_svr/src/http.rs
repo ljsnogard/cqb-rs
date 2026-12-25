@@ -97,3 +97,25 @@ pub(super) fn query_params_(query_: Option<&str>) -> HashMap<String, String> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：查询字符串解析支持百分号编码、加号与无值参数。
+    /// Test goal: query-string parsing supports percent-encoding, plus signs and valueless
+    /// parameters.
+    ///
+    /// - 手段：解析 `format=json&revision=v1%2B2&flag`。
+    /// - 判定：`format` 为 `json`，`revision` 解码为 `v1+2`，`flag` 的值是空字符串。
+    /// - Method: parse `format=json&revision=v1%2B2&flag`.
+    /// - Verdict: `format` is `json`, `revision` decodes to `v1+2`, and `flag` has an empty
+    ///   value.
+    #[test]
+    fn query_params_decodes_encoded_values_() {
+        let params = query_params_(Some("format=json&revision=v1%2B2&flag"));
+        assert_eq!(params.get("format").map(String::as_str), Some("json"));
+        assert_eq!(params.get("revision").map(String::as_str), Some("v1+2"));
+        assert_eq!(params.get("flag").map(String::as_str), Some(""));
+    }
+}

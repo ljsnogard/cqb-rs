@@ -302,3 +302,38 @@ pub(super) fn fetch_relations_(
     Ok(relations)
 }
 
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：HTTP 响应解析能读取状态码并按 Content-Length 截断响应体。
+    /// Test goal: HTTP response parsing reads the status code and truncates the body
+    /// by Content-Length.
+    ///
+    /// - 手段：构造带 `Content-Length: 2` 的原始响应并调用 `parse_response_`。
+    /// - 判定：状态码为 200，响应体恰好为两个字节 `{}`，忽略尾部多余数据。
+    /// - Method: build a raw response with `Content-Length: 2` and call `parse_response_`.
+    /// - Verdict: the status is 200 and the body is exactly the two declared bytes, ignoring
+    ///   trailing extra data.
+    #[test]
+    fn parse_response_reads_status_and_body_() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}EXTRA";
+        assert_eq!(
+            parse_response_(raw).expect("响应应解析成功"),
+            (200u16, b"{}".to_vec())
+        );
+    }
+
+    /// 测试目标：缺少头部结束标记的 HTTP 响应返回错误。
+    /// Test goal: an HTTP response without the header terminator returns an error.
+    ///
+    /// - 手段：调用 `parse_response_` 解析不含 `\r\n\r\n` 的字节串。
+    /// - 判定：结果为 `Err`。
+    /// - Method: call `parse_response_` with bytes that contain no `\r\n\r\n`.
+    /// - Verdict: the result is `Err`.
+    #[test]
+    fn parse_response_rejects_missing_header_end_() {
+        assert!(parse_response_(b"HTTP/1.1 200 OK").is_err());
+    }
+}

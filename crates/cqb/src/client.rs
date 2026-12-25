@@ -157,3 +157,25 @@ pub(super) fn read_json_query_(path: &str) -> Result<QuerySpec<Global>, String> 
     };
     decode_json_::<QuerySpec<Global>>(&bytes, Global)
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：HTTP 响应解析能读取状态码与按 Content-Length 截断的响应体。
+    /// Test goal: HTTP response parsing reads the status code and truncates the body by
+    /// Content-Length.
+    ///
+    /// - 手段：构造带 `Content-Length: 2` 的原始响应并调用 `parse_response_`。
+    /// - 判定：状态码为 200，响应体恰好为两个字节 `{}`。
+    /// - Method: build a raw response with `Content-Length: 2` and call `parse_response_`.
+    /// - Verdict: the status is 200 and the body is exactly the two declared bytes.
+    #[test]
+    fn parse_response_reads_status_and_body_() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(
+            parse_response_(raw).expect("响应应解析成功"),
+            (200u16, b"{}".to_vec())
+        );
+    }
+}

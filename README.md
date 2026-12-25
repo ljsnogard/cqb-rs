@@ -7,8 +7,8 @@ CQB（Code Query Base）的 Rust 实现：扫描 Rust 项目源码，建立带�
 
 CQB-rs 的核心定位不是静态符号检索，而是面向人机协同的代码结构索引与分析引擎。
 它将 domain、layer 与 ability 视为从真实代码关系图中涌现出的结构抽象，
-而非预设的目录规范：领域（Domain）：
-- 由强内聚类型构成的社区簇（高模块度子图），承载相对封闭的数据模型与业务不变量；
+而非预设的目录规范：
+- 领域（Domain）：由强内聚类型构成的社区簇（高模块度子图），承载相对封闭的数据模型与业务不变量；
 - 分层（Layer）：由领域间签名级依赖（参数、返回值、接口/Trait 契约）诱导出的有向偏序或分层结构；
 - 能力（Ability）：跨越多个分层的垂直调用流或端到端执行切片，体现某项完整业务/系统职责。
 
@@ -67,6 +67,62 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 ./target/debug/rs_scan --root <repo> --socket <repo>/.cqb/cqb_svr.http.uds \
   --cargo Cargo.toml --incremental --base HEAD --once
 ```
+
+## 架构分析扩展：算法目的、调用时机与结果使用
+
+这一轮扩展的目标不是自动改写标签，而是把 Issue #1 的类型关系事实转成**可审阅的
+domain/layer/ability 候选证据**，并让架构约束可以进入工程流程。`cqb_graph` 是推荐入口：
+`--report` 输出 JSON/SARIF，重型分析用 `--async` 提交异步任务（HTTP `/analysis/*` 接口
+公开但不推荐 Agent 直接调用）。
+
+### 算法扩展与对应输出
+
+| 能力 | 主要输出字段 | 服务于什么目的 |
+| --- | --- | --- |
+| 异构边加权 + hub 降权 | `community`、`dsm` | 避免把 Contains/调用/外部依赖等同加权；降低全局 hub 对聚类的粘连 |
+| Jaccard / Adamic-Adar 相似度 | `similarity` | 找出共享邻居的强关联类型对，作为聚类与领域解释证据 |
+| Louvain / Leiden 社区发现 | `clusters`、`domain_candidates` | 从加权无向图得到 **domain 候选簇**；保留 scc/component 兼容模式 |
+| SCC 凝聚 DAG + 拓扑/最长路径分层 | `sccs`、`condensation`、`layer_directions` | 推导 **layer 方向/层级**，暴露环内 feedback edges 与跨层回边 |
+| 入口到出口路径 + 边介数 | `entry_exit_flows`、`entry_exit_ability_candidates`、`edge_betweenness` | 抽取 **ability 垂直流候选**，识别关键路径与瓶颈边 |
+| Git 共变 | `cochange` | 用历史共变作为弱权重修正/线索，弥补静态图的盲区（可关闭） |
+| 标签漂移与建议 | `cluster_drift`、`suggested_domain` | 对比人工标签与聚类/邻居事实，给出只读改标/重构候选 |
+| DSM / fan-in-out / SCC / 契约 | `dsm`、`dsm_clusters`、`fan_in_out`、`violations`（可导出 SARIF） | 架构质量检查、循环依赖检查、PR/CI 规则闸门 |
+
+### 在代码工程的什么阶段调用
+
+1. **项目接入/初次建模**：建立索引后跑一次 `--cluster leiden` 报告，观察 `clusters` 与
+   `domain_candidates` 中每组成员，用人工命名补全/修正 `@domain`；同时看
+   `layer_directions`、`vertical_flows` 和 `entry_exit_ability_candidates` 形成
+   layer/ability 词典。此时标签是意图锚点，报告只是候选。
+2. **新增 crate/模块、跨层重构或大功能合并后**：重建索引并重新提交异步报告，重点看
+   `cluster_drift`、`suggested_domain`、`condensation.feedback_edges` 与新出现的
+   `violations`；决定是修改代码边界还是修正标签。不要直接覆盖人工标签。
+3. **PR/CI 架构门禁**：以 `--contract <json>` 显式声明分层/领域允许边，用
+   `--format sarif` 输出违规；同版本同参数任务会命中 `.cqb/analysis/` 缓存。CI 可离线运行
+   `cqb_graph`，Agent 在线使用 `--async`。
+4. **定期架构巡检/版本对比**：比较不同版本的 `clusters`、`dsm`、`fan_in_out` 与
+   `cochange`，识别 hub 类型、循环依赖、跨层回边和共变热点。
+5. **临时局部查询**：用 `cqb deps`/`/deps` 按符号查任意度数最短路径；全图聚类/报告不要
+   塞进同步 `/query` 请求，统一走 `cqb_graph --async` 或离线 CLI。
+
+### 得到结果后怎么用
+
+- 先看 `clusters`/`domain_candidates` 的成员集合，再对照 `fan_in_out` 中的
+  `@domain/@layer/@ability`：簇内成员与人工标签不一致时，记录为
+  `cluster_mixes_domains`/`cluster_drift` 证据，由人决定改代码边界、改标签或保留理由。
+- `layer_directions.inferred` 给出层间主导方向；`condensation.feedback_edges` 是待拆环/
+  架构违例候选；`violations` 是契约规则结果（当前解析器的方法调用启发式可能产生误报，
+  应结合 file/line 与 `references`/`depends` 证据复核）。
+- `entry_exit_flows` 与 `entry_exit_ability_candidates` 给出从入口到出口的路径和共享层；
+  用 `entry_symbols` 指定公共 API/CLI 入口后，这些路径就是 ability 候选的证据，不应仅凭
+  自动聚类改名。
+- `similarity` 与 `cochange` 是“为什么应考虑归为一组”的辅助证据（共变按当前文件路径
+  近似，适合弱修正）；`suggested_domain` 为未标注类型提供 Top-3 邻居/簇建议，写回代码前
+  必须经人工确认和代码评审。
+- 报告不自动修改任何 `@` 文档标签；标签词表调整和 `@` 注释修改按仓库纪律先在 issue
+  讨论定稿。当前对 CQB-rs 自身的聚类/分层/能力复核与标签建议示例见
+  [自分析复核](dev-notes/2026-12-26-0255-self-architecture-review.md)；详细参数、报告
+  字段与缓存规则见 [cqb_graph README](crates/cqb_graph/README.md)。
 
 ## 设计文档
 

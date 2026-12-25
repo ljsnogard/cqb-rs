@@ -6,6 +6,7 @@ mod condensation;
 mod conflicts;
 mod context;
 mod contract_check;
+mod flows;
 mod dsm;
 mod layers;
 mod prepare;

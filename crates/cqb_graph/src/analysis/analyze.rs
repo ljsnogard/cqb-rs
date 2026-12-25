@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::{
-    algorithms::dfs_entry_paths_,
-    contract::{Analysis_, ArchContract_, is_analysis_kind_},
+    contract::{Analysis_, ArchContract_},
     graph::{EdgeData_, TypeNode_},
     params::{AnalysisParams_, cluster_name_},
 };
@@ -18,6 +17,7 @@ use super::{
     context::GraphView_,
     contract_check::check_contract_,
     dsm::{DsmSection_, build_dsm_},
+    flows::build_entry_flows_,
     layers::{LayerSection_, build_layer_section_},
     prepare::prepare_graph_,
 };
@@ -33,10 +33,8 @@ pub(crate) fn analyze_graph_(
     let view = GraphView_::new_(nodes_, edges_);
     let dense_count = view.dense_count_();
     let project_nodes = view.project_nodes_.as_slice();
-    let dense_of = view.dense_of_.as_slice();
     let node_path = |dense: usize| view.node_path_(dense);
     let prepared = prepare_graph_(&view, params_, cochange_commits_);
-    let directed = prepared.directed_.as_slice();
     let weighted_pair_count = prepared.weighted_pair_count_;
     let weighted_adj = prepared.weighted_adj_.as_slice();
     let cochange_pairs = &prepared.cochange_pairs_;
@@ -80,147 +78,7 @@ pub(crate) fn analyze_graph_(
 
     let edge_betweenness_values = build_betweenness_(&view, &prepared);
 
-    // 入口到出口的路径与 ability 候选。
-    let mut in_degree = vec![0usize; dense_count];
-    for nexts in directed {
-        for &dst in nexts {
-            in_degree[dst] += 1usize;
-        }
-    }
-    let entry_nodes: Vec<usize> = if params_.entry_symbols_.is_empty() {
-        let public_sources: Vec<usize> = (0..dense_count)
-            .filter(|&dense| {
-                in_degree[dense] == 0usize && nodes_[project_nodes[dense]].public_
-            })
-            .collect();
-        if public_sources.is_empty() {
-            (0..dense_count)
-                .filter(|&dense| in_degree[dense] == 0usize)
-                .collect()
-        } else {
-            public_sources
-        }
-    } else {
-        (0..dense_count)
-            .filter(|&dense| {
-                let node = &nodes_[project_nodes[dense]];
-                params_.entry_symbols_.iter().any(|symbol| {
-                    symbol == node.full_path_.as_str() || symbol == node.name_.as_str()
-                })
-            })
-            .collect()
-    };
-    let exits: Vec<bool> = (0..dense_count)
-        .map(|dense| directed[dense].is_empty())
-        .collect();
-    let mut entry_paths: Vec<Vec<usize>> = Vec::new();
-    let mut visited = vec![false; dense_count];
-    for &entry in &entry_nodes {
-        if entry_paths.len() >= params_.max_paths_ {
-            break;
-        }
-        visited[entry] = true;
-        let mut path = vec![entry];
-        dfs_entry_paths_(
-            entry,
-            &directed,
-            &exits,
-            params_.max_path_length_,
-            params_.max_paths_,
-            &mut visited,
-            &mut path,
-            &mut entry_paths,
-        );
-        visited[entry] = false;
-    }
-    let mut pair_edge_counts: BTreeMap<(usize, usize), u64> = BTreeMap::new();
-    for edge in edges_ {
-        if !is_analysis_kind_(edge.kind_) {
-            continue;
-        }
-        let src_dense = dense_of.get(edge.src_).copied().unwrap_or(usize::MAX);
-        let dst_dense = dense_of.get(edge.dst_).copied().unwrap_or(usize::MAX);
-        if src_dense == usize::MAX || dst_dense == usize::MAX {
-            continue;
-        }
-        *pair_edge_counts
-            .entry((src_dense, dst_dense))
-            .or_insert(0u64) += edge.count_;
-    }
-    let path_weight = |path: &[usize]| -> u64 {
-        path.windows(2usize)
-            .map(|pair| {
-                pair_edge_counts
-                    .get(&(pair[0], pair[1]))
-                    .copied()
-                    .unwrap_or(0u64)
-            })
-            .min()
-            .unwrap_or(0u64)
-    };
-    let entry_flow_values: Vec<Value> = entry_paths
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            let entry = *path.first().unwrap_or(&0usize);
-            let exit = *path.last().unwrap_or(&0usize);
-            let layers: Vec<String> = path
-                .iter()
-                .filter_map(|&dense| nodes_[project_nodes[dense]].layer_.clone())
-                .collect();
-            json!({
-                "id": format!("entry-flow-{}", index + 1usize),
-                "entry": node_path(entry),
-                "exit": node_path(exit),
-                "length": path.len().saturating_sub(1usize),
-                "weight": path_weight(path),
-                "path": path.iter().map(|&dense| node_path(dense)).collect::<Vec<_>>(),
-                "layers": layers,
-            })
-        })
-        .collect();
-    let mut entry_groups: BTreeMap<(String, String), Vec<&Vec<usize>>> = BTreeMap::new();
-    for path in &entry_paths {
-        let entry = *path.first().unwrap_or(&0usize);
-        let exit = *path.last().unwrap_or(&0usize);
-        entry_groups
-            .entry((node_path(entry), node_path(exit)))
-            .or_default()
-            .push(path);
-    }
-    let entry_ability_values: Vec<Value> = entry_groups
-        .iter()
-        .enumerate()
-        .map(|(index, ((entry, exit), paths))| {
-            let mut layers = BTreeSet::new();
-            for path in paths {
-                for &dense in *path {
-                    if let Some(layer) = &nodes_[project_nodes[dense]].layer_ {
-                        layers.insert(layer.clone());
-                    }
-                }
-            }
-            let weight = paths
-                .iter()
-                .map(|path| path_weight(path))
-                .max()
-                .unwrap_or(0u64);
-            let sample_paths: Vec<Vec<String>> = paths
-                .iter()
-                .take(10usize)
-                .map(|path| path.iter().map(|&dense| node_path(dense)).collect())
-                .collect();
-            json!({
-                "id": format!("entry-ability-{}", index + 1usize),
-                "entry": entry,
-                "exit": exit,
-                "path_count": paths.len(),
-                "weight": weight,
-                "layers": layers.into_iter().collect::<Vec<_>>(),
-                "paths": sample_paths,
-            })
-        })
-        .collect();
+    let (entry_flow_values, entry_ability_values) = build_entry_flows_(&view, &prepared, params_);
 
     // 标签漂移与只读建议。
     let mut cluster_domain_counts: Vec<BTreeMap<String, usize>> =

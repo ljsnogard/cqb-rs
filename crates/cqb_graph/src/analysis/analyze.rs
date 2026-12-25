@@ -1,8 +1,8 @@
 //! cqb_graph 的架构分析主流程。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     contract::{Analysis_, ArchContract_},
@@ -16,6 +16,7 @@ use super::{
     conflicts::build_label_conflicts_,
     context::GraphView_,
     contract_check::check_contract_,
+    drift::build_cluster_drift_,
     dsm::{DsmSection_, build_dsm_},
     flows::build_entry_flows_,
     layers::{LayerSection_, build_layer_section_},
@@ -31,17 +32,11 @@ pub(crate) fn analyze_graph_(
     cochange_commits_: &[BTreeSet<String>],
 ) -> Analysis_ {
     let view = GraphView_::new_(nodes_, edges_);
-    let dense_count = view.dense_count_();
-    let project_nodes = view.project_nodes_.as_slice();
-    let node_path = |dense: usize| view.node_path_(dense);
     let prepared = prepare_graph_(&view, params_, cochange_commits_);
     let weighted_pair_count = prepared.weighted_pair_count_;
-    let weighted_adj = prepared.weighted_adj_.as_slice();
     let cochange_pairs = &prepared.cochange_pairs_;
     let similarity_values = &prepared.similarity_values_;
     let sccs = &prepared.sccs_;
-    let clusters = &prepared.clusters_;
-    let cluster_of = prepared.cluster_of_.as_slice();
     let cluster_ids = &prepared.cluster_ids_;
     let modularity = prepared.modularity_;
     let scc_values = &prepared.scc_values_;
@@ -80,138 +75,8 @@ pub(crate) fn analyze_graph_(
 
     let (entry_flow_values, entry_ability_values) = build_entry_flows_(&view, &prepared, params_);
 
-    // 标签漂移与只读建议。
-    let mut cluster_domain_counts: Vec<BTreeMap<String, usize>> =
-        vec![BTreeMap::new(); clusters.len()];
-    let mut cluster_layer_counts: Vec<BTreeMap<String, usize>> =
-        vec![BTreeMap::new(); clusters.len()];
-    for dense in 0..dense_count {
-        let node = &nodes_[project_nodes[dense]];
-        if let Some(domain) = &node.domain_ {
-            *cluster_domain_counts[cluster_of[dense]]
-                .entry(domain.clone())
-                .or_insert(0usize) += 1usize;
-        }
-        if let Some(layer) = &node.layer_ {
-            *cluster_layer_counts[cluster_of[dense]]
-                .entry(layer.clone())
-                .or_insert(0usize) += 1usize;
-        }
-    }
-    let majority_domain: Vec<Option<String>> = cluster_domain_counts
-        .iter()
-        .map(|counts| {
-            counts
-                .iter()
-                .max_by(|left, right| {
-                    left.1
-                        .cmp(right.1)
-                        .then_with(|| right.0.cmp(left.0))
-                })
-                .map(|(domain, _)| domain.clone())
-        })
-        .collect();
-    let majority_layer: Vec<Option<String>> = cluster_layer_counts
-        .iter()
-        .map(|counts| {
-            counts
-                .iter()
-                .max_by(|left, right| {
-                    left.1
-                        .cmp(right.1)
-                        .then_with(|| right.0.cmp(left.0))
-                })
-                .map(|(layer, _)| layer.clone())
-        })
-        .collect();
-    let mut cluster_drift = Vec::new();
-    let mut suggested_domain = Vec::new();
-    for dense in 0..dense_count {
-        let node = &nodes_[project_nodes[dense]];
-        let own_cluster = cluster_of[dense];
-        let mut neighbor_cluster_weights: BTreeMap<usize, f64> = BTreeMap::new();
-        for (&neighbor, &weight) in &weighted_adj[dense] {
-            *neighbor_cluster_weights
-                .entry(cluster_of[neighbor])
-                .or_insert(0.0) += weight;
-        }
-        let mut top_neighbors: Vec<(f64, usize)> = weighted_adj[dense]
-            .iter()
-            .map(|(&neighbor, &weight)| (weight, neighbor))
-            .collect();
-        top_neighbors.sort_by(|left, right| {
-            right
-                .0
-                .partial_cmp(&left.0)
-                .unwrap_or(core::cmp::Ordering::Equal)
-                .then_with(|| node_path(left.1).cmp(&node_path(right.1)))
-        });
-        top_neighbors.truncate(3usize);
-        let top_neighbor_values: Vec<Value> = top_neighbors
-            .iter()
-            .map(|(weight, neighbor)| {
-                json!({
-                    "type": node_path(*neighbor),
-                    "weight": weight,
-                    "cluster": cluster_ids[cluster_of[*neighbor]],
-                })
-            })
-            .collect();
-        let best_neighbor = neighbor_cluster_weights
-            .iter()
-            .max_by(|left, right| {
-                left.1
-                    .partial_cmp(right.1)
-                    .unwrap_or(core::cmp::Ordering::Equal)
-                    .then_with(|| right.0.cmp(left.0))
-            })
-            .map(|(&cluster, &weight)| (cluster, weight));
-        if let Some(domain) = &node.domain_ {
-            let mut reasons: Vec<&'static str> = Vec::new();
-            if let Some(cluster_domain) = &majority_domain[own_cluster]
-                && cluster_domain != domain
-            {
-                reasons.push("cluster_domain_mismatch");
-            }
-            if let Some(layer) = &node.layer_
-                && let Some(cluster_layer) = &majority_layer[own_cluster]
-                && cluster_layer != layer
-            {
-                reasons.push("cluster_layer_mismatch");
-            }
-            if let Some((best_cluster, best_weight)) = best_neighbor
-                && best_cluster != own_cluster
-                && best_weight
-                    > neighbor_cluster_weights
-                        .get(&own_cluster)
-                        .copied()
-                        .unwrap_or(0.0)
-            {
-                reasons.push("neighbor_cluster_drift");
-            }
-            if !reasons.is_empty() {
-                cluster_drift.push(json!({
-                    "type": node.full_path_,
-                    "declared_domain": domain,
-                    "declared_layer": node.layer_,
-                    "own_cluster": cluster_ids[own_cluster],
-                    "cluster_domain": majority_domain[own_cluster],
-                    "cluster_layer": majority_layer[own_cluster],
-                    "neighbor_cluster": best_neighbor.map(|(cluster, _)| cluster_ids[cluster].clone()),
-                    "reasons": reasons,
-                    "top_neighbors": top_neighbor_values,
-                }));
-            }
-        } else {
-            suggested_domain.push(json!({
-                "type": node.full_path_,
-                "suggested_cluster": cluster_ids[own_cluster],
-                "cluster_domain": majority_domain[own_cluster],
-                "cluster_layer": majority_layer[own_cluster],
-                "top_neighbors": top_neighbor_values,
-            }));
-        }
-    }
+    let (cluster_drift, suggested_domain) = build_cluster_drift_(&view, &prepared);
+
     let report = json!({
         "clusters": cluster_values,
         "domain_candidates": domain_candidates,

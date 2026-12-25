@@ -7,6 +7,7 @@ mod conflicts;
 mod context;
 mod contract_check;
 mod flows;
+mod drift;
 mod dsm;
 mod layers;
 mod prepare;

@@ -5,11 +5,11 @@ use cqb_core::indexing::{
     QueryExpr, QueryField, QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit,
     RelationKind, RelationQuery, RelationTarget, SymbolHit,
 };
-use turso::Value as SqlValue;
+use turso::{Row, Value as SqlValue};
 
 use crate::{
     error::DbError,
-    store::{WorkerState_, encode_symbol_key_},
+    store::{SqlParams_, WorkerState_, encode_symbol_key_},
 };
 
 use super::sql::{Params_, push_int_};
@@ -20,7 +20,120 @@ const K_DEFAULT_LIMIT: u64 = 100u64;
 /// 最大返回结果数。
 const K_MAX_LIMIT: u64 = 1000u64;
 
+/// 返回查询的 from/select 片段与版本过滤条件。
+fn search_source_(relation_mode_: bool, version_ph_: &str) -> (&'static str, &'static str, String) {
+    if relation_mode_ {
+        (
+            "relations r JOIN symbols s ON s.version_id = r.version_id AND s.key = r.source_key",
+            "SELECT r.relation_key",
+            format!("r.version_id = {version_ph_}"),
+        )
+    } else {
+        (
+            "symbols s",
+            "SELECT s.key",
+            format!("s.version_id = {version_ph_}"),
+        )
+    }
+}
+
+/// 返回实际使用的 limit。
+fn search_limit_(spec_: &QuerySpec) -> u64 {
+    spec_.limit.unwrap_or(K_DEFAULT_LIMIT).min(K_MAX_LIMIT)
+}
+
+/// 返回结果排序片段。
+fn search_order_(relation_mode_: bool) -> &'static str {
+    if relation_mode_ {
+        "ORDER BY r.span_file ASC, r.start_line ASC, r.start_col ASC, r.kind ASC, r.source_key ASC, r.relation_key ASC"
+    } else {
+        "ORDER BY s.file ASC, s.start_line ASC, s.start_col ASC, s.kind ASC, s.path ASC, s.key ASC"
+    }
+}
+
 impl WorkerState_ {
+    /// 执行 COUNT 查询并读取总数。
+    fn search_total_(&self, sql_: &str, params_: SqlParams_) -> Result<u64, DbError> {
+        let rows = self.rows_(sql_, params_)?;
+        let Some(row) = rows.first() else {
+            return Ok(0u64);
+        };
+        match row.get_value(0usize).map_err(crate::store::db_err_)? {
+            SqlValue::Integer(value) => Ok(u64::try_from(value.max(0)).unwrap_or(0)),
+            _ => Ok(0u64),
+        }
+    }
+
+    /// 把一行主键转换成一个关系查询结果。
+    fn query_relation_result_(
+        &self,
+        version_id_: i64,
+        relation_key_: &str,
+        revision_: &Option<AbsString>,
+    ) -> Result<Option<QueryResult>, DbError> {
+        let Some(relation) = self.load_relation_(version_id_, relation_key_)? else {
+            return Ok(None);
+        };
+        let source_key = encode_symbol_key_(&relation.source);
+        let Some(source) = self.load_symbol_(version_id_, &source_key)? else {
+            return Ok(None);
+        };
+        let target = match &relation.target {
+            RelationTarget::Symbol(id) => {
+                self.load_symbol_(version_id_, &encode_symbol_key_(id))?
+            }
+            RelationTarget::External(_) => None,
+        };
+        Ok(Some(QueryResult::Relation(RelationHit {
+            relation,
+            source,
+            target,
+            revision: revision_.clone(),
+        })))
+    }
+
+    /// 把一行主键转换成一个符号查询结果。
+    fn query_symbol_result_(
+        &self,
+        version_id_: i64,
+        key_: &str,
+        revision_: &Option<AbsString>,
+    ) -> Result<Option<QueryResult>, DbError> {
+        let Some(symbol) = self.load_symbol_(version_id_, key_)? else {
+            return Ok(None);
+        };
+        Ok(Some(QueryResult::Symbol(SymbolHit {
+            symbol,
+            revision: revision_.clone(),
+        })))
+    }
+
+    /// 把主键行集转换为查询结果。
+    fn query_results_(
+        &self,
+        version_id_: i64,
+        relation_mode_: bool,
+        rows_: &[Row],
+        revision_: &Option<AbsString>,
+    ) -> Result<Vec<QueryResult>, DbError> {
+        let mut results = Vec::new();
+        for row in rows_ {
+            let key = match row.get_value(0usize).map_err(crate::store::db_err_)? {
+                SqlValue::Text(value) => value,
+                _ => continue,
+            };
+            let result = if relation_mode_ {
+                self.query_relation_result_(version_id_, &key, revision_)?
+            } else {
+                self.query_symbol_result_(version_id_, &key, revision_)?
+            };
+            if let Some(result) = result {
+                results.push(result);
+            }
+        }
+        Ok(results)
+    }
+
     /// 执行类型化查询。
     pub(crate) fn search_(&self, spec: &QuerySpec) -> Result<QueryResponse, DbError> {
         spec.validate()
@@ -43,40 +156,13 @@ impl WorkerState_ {
             relation_mode,
             &mut params,
         )?;
-        let (from_sql, select_sql, where_version) = if relation_mode {
-            (
-                "relations r JOIN symbols s ON s.version_id = r.version_id AND s.key = r.source_key",
-                "SELECT r.relation_key",
-                format!("r.version_id = {version_ph}"),
-            )
-        } else {
-            (
-                "symbols s",
-                "SELECT s.key",
-                format!("s.version_id = {version_ph}"),
-            )
-        };
+        let (from_sql, select_sql, where_version) = search_source_(relation_mode, version_ph);
         let where_sql = format!("{where_version} AND ({expr_sql})");
         let count_sql = format!("SELECT COUNT(*) FROM {from_sql} WHERE {where_sql}");
-        let count_rows = self.rows_(&count_sql, params.values_.clone())?;
-        let total = match count_rows.first() {
-            Some(row) => match row.get_value(0usize).map_err(crate::store::db_err_)? {
-                SqlValue::Integer(value) => u64::try_from(value.max(0)).unwrap_or(0),
-                _ => 0u64,
-            },
-            None => 0u64,
-        };
-        let limit = spec
-            .limit
-            .unwrap_or(K_DEFAULT_LIMIT)
-            .min(K_MAX_LIMIT);
+        let total = self.search_total_(&count_sql, params.values_.clone())?;
+        let limit = search_limit_(spec);
         let offset = spec.offset.unwrap_or(0u64);
         let mut main_params = params.values_.clone();
-        let order_sql = if relation_mode {
-            "ORDER BY r.span_file ASC, r.start_line ASC, r.start_col ASC, r.kind ASC, r.source_key ASC, r.relation_key ASC".to_string()
-        } else {
-            "ORDER BY s.file ASC, s.start_line ASC, s.start_col ASC, s.kind ASC, s.path ASC, s.key ASC".to_string()
-        };
         main_params.push(SqlValue::Integer(
             i64::try_from(limit).unwrap_or(i64::MAX),
         ));
@@ -84,51 +170,11 @@ impl WorkerState_ {
             i64::try_from(offset).unwrap_or(i64::MAX),
         ));
         let rows_sql = format!(
-            "{select_sql} FROM {from_sql} WHERE {where_sql} {order_sql} LIMIT ? OFFSET ?"
+            "{select_sql} FROM {from_sql} WHERE {where_sql} {} LIMIT ? OFFSET ?",
+            search_order_(relation_mode)
         );
         let rows = self.rows_(&rows_sql, main_params)?;
-        let mut results = Vec::new();
-        if relation_mode {
-            for row in &rows {
-                let relation_key = match row.get_value(0usize).map_err(crate::store::db_err_)? {
-                    SqlValue::Text(value) => value,
-                    _ => continue,
-                };
-                let Some(relation) = self.load_relation_(version_id, &relation_key)? else {
-                    continue;
-                };
-                let source_key = encode_symbol_key_(&relation.source);
-                let Some(source) = self.load_symbol_(version_id, &source_key)? else {
-                    continue;
-                };
-                let target = match &relation.target {
-                    RelationTarget::Symbol(id) => {
-                        self.load_symbol_(version_id, &encode_symbol_key_(id))?
-                    }
-                    RelationTarget::External(_) => None,
-                };
-                results.push(QueryResult::Relation(RelationHit {
-                    relation,
-                    source,
-                    target,
-                    revision: revision.clone(),
-                }));
-            }
-        } else {
-            for row in &rows {
-                let key = match row.get_value(0usize).map_err(crate::store::db_err_)? {
-                    SqlValue::Text(value) => value,
-                    _ => continue,
-                };
-                let Some(symbol) = self.load_symbol_(version_id, &key)? else {
-                    continue;
-                };
-                results.push(QueryResult::Symbol(SymbolHit {
-                    symbol,
-                    revision: revision.clone(),
-                }));
-            }
-        }
+        let results = self.query_results_(version_id, relation_mode, &rows, &revision)?;
         Ok(QueryResponse {
             query: None,
             revision,

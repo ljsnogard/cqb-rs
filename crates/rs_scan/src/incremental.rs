@@ -20,7 +20,7 @@ use serde::Deserialize;
 /// 当前 git 版本信息。
 ///
 /// @ability report
-/// @domain rs_scan_git
+/// @domain rs_scan_report_git
 /// @layer rs_scan_report_layer
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitInfo {
@@ -37,7 +37,7 @@ pub struct GitInfo {
 /// 一次 `cargo check` 的结果。
 ///
 /// @ability report
-/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @domain rs_scan_report_cargo, rs_scan_report_diagnostic
 /// @layer rs_scan_report_layer
 pub struct CheckRun<A: Allocator = Global> {
     /// 检查状态。
@@ -228,7 +228,7 @@ pub fn git_show_file(
 /// `cargo check` JSON 输出的顶层行。
 ///
 /// @ability report
-/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @domain rs_scan_report_cargo, rs_scan_report_diagnostic
 /// @layer rs_scan_report_layer
 #[derive(Deserialize)]
 struct CargoLine_ {
@@ -243,7 +243,7 @@ struct CargoLine_ {
 /// 编译器消息。
 ///
 /// @ability report
-/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @domain rs_scan_report_cargo, rs_scan_report_diagnostic
 /// @layer rs_scan_report_layer
 #[derive(Deserialize)]
 struct CompilerMessage_ {
@@ -261,7 +261,7 @@ struct CompilerMessage_ {
 /// 编译器消息的位置。
 ///
 /// @ability report
-/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @domain rs_scan_report_cargo, rs_scan_report_diagnostic
 /// @layer rs_scan_report_layer
 #[derive(Deserialize)]
 struct MessageSpan_ {

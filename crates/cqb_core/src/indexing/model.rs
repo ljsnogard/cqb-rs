@@ -16,7 +16,7 @@ use crate::{
 /// Rust 声明的种类。
 ///
 /// @ability model
-/// @domain core_symbol
+/// @domain core_model_symbol
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum DeclKind {
@@ -47,7 +47,7 @@ pub enum DeclKind {
 /// 标签的语法类别。
 ///
 /// @ability model
-/// @domain core_tag
+/// @domain core_model_tag
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TagKind {
@@ -219,7 +219,7 @@ impl TrDecode for TagKind {
 /// 文件内的字节范围，左闭右开。
 ///
 /// @ability model
-/// @domain core_position
+/// @domain core_model_position
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TextRange {
@@ -232,7 +232,7 @@ pub struct TextRange {
 /// 1-based 行列位置。
 ///
 /// @ability model
-/// @domain core_position
+/// @domain core_model_position
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SourcePos {
@@ -245,7 +245,7 @@ pub struct SourcePos {
 /// 源码中的一段位置。
 ///
 /// @ability model
-/// @domain core_position
+/// @domain core_model_position
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SourceSpan<A: Allocator = Global> {
@@ -265,7 +265,7 @@ pub struct SourceSpan<A: Allocator = Global> {
 /// `@domain document, comment` 展开成两条 `TagKind::User`。
 ///
 /// @ability model
-/// @domain core_tag
+/// @domain core_model_tag
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct TagOccurrence<A: Allocator = Global> {
@@ -282,7 +282,7 @@ pub struct TagOccurrence<A: Allocator = Global> {
 /// 一条声明的稳定身份。
 ///
 /// @ability model
-/// @domain core_symbol
+/// @domain core_model_symbol
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct DeclId<A: Allocator = Global> {
@@ -297,7 +297,7 @@ pub struct DeclId<A: Allocator = Global> {
 /// 一个被索引的代码声明。
 ///
 /// @ability model
-/// @domain core_symbol
+/// @domain core_model_symbol
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct DeclSnapshot<A: Allocator = Global> {
@@ -316,7 +316,7 @@ pub struct DeclSnapshot<A: Allocator = Global> {
 /// 单条声明的变化。
 ///
 /// @ability model
-/// @domain core_symbol
+/// @domain core_model_symbol
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum DeclChange<A: Allocator = Global> {
@@ -350,7 +350,7 @@ pub enum DeclChange<A: Allocator = Global> {
 /// 提交给 cqb_svr 的幂等索引操作。
 ///
 /// @ability report, index
-/// @domain core_index
+/// @domain core_report_index, core_index_index
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum IndexOp<A: Allocator = Global> {
@@ -365,7 +365,7 @@ pub enum IndexOp<A: Allocator = Global> {
 /// 一批索引更新。
 ///
 /// @ability report, index
-/// @domain core_index
+/// @domain core_report_index, core_index_index
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct IndexUpdate<A: Allocator = Global> {
@@ -376,7 +376,7 @@ pub struct IndexUpdate<A: Allocator = Global> {
 /// 索引更新请求的响应。
 ///
 /// @ability report, index
-/// @domain core_index
+/// @domain core_report_index, core_index_index
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct IndexUpdateResponse {
@@ -387,7 +387,7 @@ pub struct IndexUpdateResponse {
 /// 错误响应。
 ///
 /// @ability model
-/// @domain core_diagnostic
+/// @domain core_model_diagnostic
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct ErrorResponse<A: Allocator = Global> {
@@ -398,7 +398,7 @@ pub struct ErrorResponse<A: Allocator = Global> {
 /// 文件内的扫描范围。
 ///
 /// @ability scan
-/// @domain core_scope
+/// @domain core_scan_scope
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub enum ScanRange {
@@ -423,7 +423,7 @@ pub enum ScanRange {
 /// rs_scan 接受的一次扫描范围。
 ///
 /// @ability scan
-/// @domain core_scope
+/// @domain core_scan_scope
 /// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum ScanScope<A: Allocator = Global> {

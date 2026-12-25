@@ -19,14 +19,14 @@ use crate::{
 /// 发往 worker 的命令。
 ///
 /// @ability index
-/// @domain cidb_index
+/// @domain cidb_index_store
 /// @layer cidb_index_layer
 type Command_ = Box<dyn FnOnce(&mut WorkerState_) + Send + 'static>;
 
 /// 共享句柄内部状态。
 ///
 /// @ability index
-/// @domain cidb_index
+/// @domain cidb_index_store
 /// @layer cidb_index_layer
 struct Inner_ {
     /// 命令发送端。
@@ -40,7 +40,7 @@ struct Inner_ {
 /// 用 `spawn_blocking` 调用而不必在异步任务中持有数据库锁。
 ///
 /// @ability index
-/// @domain cidb_index, cidb_query
+/// @domain cidb_index_store, cidb_index_query
 /// @layer cidb_index_layer
 #[derive(Clone)]
 pub struct IndexDb {

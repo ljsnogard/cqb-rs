@@ -17,7 +17,7 @@ use super::token::{CommentKind, CommentToken};
 /// 一个带源码位置与注释 token 的声明轮廓条目。
 ///
 /// @ability scan
-/// @domain rs_scan_syntax
+/// @domain rs_scan_scan_syntax
 /// @layer rs_scan_scan_layer
 pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
     /// 声明种类。
@@ -41,7 +41,7 @@ pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
 /// 一个文件的快速解析结果。
 ///
 /// @ability scan
-/// @domain rs_scan_syntax, rs_scan_source, rs_scan_comment
+/// @domain rs_scan_scan_syntax, rs_scan_scan_source, rs_scan_scan_comment
 /// @layer rs_scan_scan_layer
 pub(crate) struct SyntaxFile<A: Allocator = alloc::alloc::Global> {
     /// 文件级内置注释 token。
@@ -126,7 +126,7 @@ fn impl_type_name_<A: Allocator + Clone>(node: Node<'_>, source: &str, alloc: &A
 /// 本次文件解析的收集状态。
 ///
 /// @ability scan
-/// @domain rs_scan_syntax
+/// @domain rs_scan_scan_syntax
 /// @layer rs_scan_scan_layer
 struct Parsed<A: Allocator> {
     items_: Vec<SyntaxItem<A>, A>,
@@ -137,7 +137,7 @@ struct Parsed<A: Allocator> {
 /// 解析上下文，供各层作用域共享。
 ///
 /// @ability scan
-/// @domain rs_scan_syntax
+/// @domain rs_scan_scan_syntax
 /// @layer rs_scan_scan_layer
 struct Ctx<'a, A: Allocator> {
     file_: &'a SourcePath<A>,
@@ -150,7 +150,7 @@ struct Ctx<'a, A: Allocator> {
 /// 一个作用域（文件顶层或声明列表）的解析结果。
 ///
 /// @ability scan
-/// @domain rs_scan_syntax
+/// @domain rs_scan_scan_syntax
 /// @layer rs_scan_scan_layer
 struct ScopeResult<A: Allocator> {
     inner_comments_: Vec<CommentToken>,

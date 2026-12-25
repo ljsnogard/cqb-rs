@@ -35,7 +35,7 @@ const K_DB_FILE: &str = "cidb.db";
 /// HTTP 服务状态。
 ///
 /// @ability serve
-/// @domain cqb_svr_state
+/// @domain cqb_svr_serve_state
 /// @layer cqb_svr_serve_layer
 #[derive(Clone)]
 struct AppState_ {

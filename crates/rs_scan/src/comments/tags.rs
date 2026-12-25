@@ -10,7 +10,7 @@ use cqb_core::{indexing::TagKind, labels::MetaLabel};
 ///
 /// @role::operate
 /// @ability analyze
-/// @domain rs_scan_tag
+/// @domain rs_scan_analyze_tag
 /// @layer rs_scan_analyze_layer
 #[derive(Debug)]
 pub(crate) struct TagError {
@@ -65,14 +65,14 @@ fn parse_ident_(line: &str, pos: usize) -> Result<usize, TagError> {
 /// 解析出的一个标签展开项：类别、元标签、用户标签名。
 ///
 /// @ability analyze
-/// @domain rs_scan_tag
+/// @domain rs_scan_analyze_tag
 /// @layer rs_scan_analyze_layer
 type ParsedTag<A> = (TagKind, MetaLabel, Option<AbsString<A>>);
 
 /// 解析出的标签展开项列表。
 ///
 /// @ability analyze
-/// @domain rs_scan_tag
+/// @domain rs_scan_analyze_tag
 /// @layer rs_scan_analyze_layer
 type ParsedTags<A> = Vec<ParsedTag<A>, A>;
 

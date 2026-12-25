@@ -20,7 +20,7 @@ use super::tags::parse_tag_text_;
 ///
 /// @role::define
 /// @ability analyze
-/// @domain rs_scan_document, rs_scan_comment
+/// @domain rs_scan_analyze_document, rs_scan_analyze_comment
 /// @layer rs_scan_analyze_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DocKind {
@@ -38,7 +38,7 @@ pub(crate) enum DocKind {
 ///
 /// @role::define
 /// @ability analyze
-/// @domain rs_scan_document, rs_scan_text
+/// @domain rs_scan_analyze_document, rs_scan_analyze_text
 /// @layer rs_scan_analyze_layer
 pub(crate) struct RawDoc {
     /// 文档种类。
@@ -115,7 +115,7 @@ pub(crate) fn raw_doc_from_comment_(token: &CommentToken, source: &str) -> Optio
 ///
 /// @role::operate
 /// @ability analyze
-/// @domain rs_scan_document, rs_scan_tag
+/// @domain rs_scan_analyze_document, rs_scan_analyze_tag
 /// @layer rs_scan_analyze_layer
 struct DocSink<'a, A: Allocator> {
     lines_: &'a mut Vec<AbsString<A>, A>,

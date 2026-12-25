@@ -1,8 +1,9 @@
 /// 所有可以表达出一个提交版本的内容
 ///
 /// @role::define
-/// @layer data
+/// @ability model, index
 /// @domain commit
+/// @layer data
 pub trait IntoCommit {
     type Date: Clone + Eq + Ord;
     type Id: Clone + PartialEq;
@@ -13,8 +14,9 @@ pub trait IntoCommit {
 /// 带有版本跟踪记录的内容
 ///
 /// @role::define
-/// @layer data
+/// @ability model, index
 /// @domain commit
+/// @layer data
 pub trait TrVersioned {
     type Commit: IntoCommit;
 
@@ -25,8 +27,9 @@ pub trait TrVersioned {
 /// 指向版本管理系统的一次提交
 ///
 /// @role::define
-/// @layer data
+/// @ability model, index
 /// @domain commit
+/// @layer data
 pub struct CommitKey<TyDt, TyId>
 where
     TyDt: Clone + Eq + Ord,

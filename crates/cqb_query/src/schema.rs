@@ -1,6 +1,10 @@
 //! 查询字段 schema：供 `cqb schema --json` 与 `--help` 输出。
 
 /// 一个查询字段的说明。
+///
+/// @ability search
+/// @domain query, schema
+/// @layer tooling
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldSpec {
     /// 字段名。

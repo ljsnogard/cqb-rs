@@ -33,6 +33,10 @@ const K_MAX_BODY_BYTES: usize = 64usize * 1024usize * 1024usize;
 const K_DB_FILE: &str = "cidb.db";
 
 /// HTTP 服务状态。
+///
+/// @ability serve, search
+/// @domain index, query
+/// @layer service
 #[derive(Clone)]
 struct AppState_ {
     /// cidb 数据库句柄。

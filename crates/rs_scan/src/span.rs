@@ -13,6 +13,10 @@ use core::{
 use abs_str::String as AbsString;
 
 /// UTF-8 文件内的字节范围，左闭右开。
+///
+/// @ability scan, analyze
+/// @domain position
+/// @layer data
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TextRange {
     /// 起始字节偏移（包含）。
@@ -24,6 +28,9 @@ pub struct TextRange {
 /// 1-based 行列位置。
 ///
 /// @role::define
+/// @ability scan, analyze
+/// @domain position, line
+/// @layer data
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourcePos {
     /// 行号，从 1 开始。
@@ -38,6 +45,9 @@ pub struct SourcePos {
 /// 分配，因此结果可以落在 `bumplist_alloc::BumpListAlloc` 等 arena 中。
 ///
 /// @role::define
+/// @ability scan, analyze
+/// @domain path, file
+/// @layer data
 pub struct SourcePath<A: Allocator = Global> {
     inner_: AbsString<A>,
 }
@@ -109,6 +119,10 @@ impl<A: Allocator> Hash for SourcePath<A> {
 }
 
 /// 源码中的一段位置：文件、字节范围与起止行列。
+///
+/// @ability scan, analyze
+/// @domain position, source
+/// @layer data
 pub struct SourceSpan<A: Allocator = Global> {
     /// 所属源文件。
     pub file: SourcePath<A>,
@@ -171,6 +185,10 @@ impl<A: Allocator + Clone> SourceSpan<A> {
 }
 
 /// 行首字节偏移表，用于把字节偏移换算为 1-based 行列号。
+///
+/// @ability scan, analyze
+/// @domain source, line, position
+/// @layer data
 pub(crate) struct LineIndex<A: Allocator> {
     starts_: Vec<usize, A>,
 }

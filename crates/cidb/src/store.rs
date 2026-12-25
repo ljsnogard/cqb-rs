@@ -17,6 +17,10 @@ use turso::{Connection, Database, Row, Value as SqlValue};
 use crate::{error::DbError, tables::SCHEMA_SQL};
 
 /// 一个 worker 线程独占的连接状态。
+///
+/// @ability index, search
+/// @domain index, query
+/// @layer storage
 pub(crate) struct WorkerState_ {
     /// 保持数据库句柄存活。
     pub(crate) _db_: Database,
@@ -25,9 +29,17 @@ pub(crate) struct WorkerState_ {
 }
 
 /// SQL 参数列表。
+///
+/// @ability index, search
+/// @domain query
+/// @layer storage
 pub(crate) type SqlParams_ = Vec<SqlValue>;
 
 /// 版本行。
+///
+/// @ability index, search
+/// @domain index, history
+/// @layer storage
 pub(crate) struct VersionRow_ {
     /// 版本号。
     pub(crate) id_: i64,

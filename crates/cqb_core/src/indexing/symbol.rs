@@ -21,6 +21,10 @@ use super::model::{
 ///
 /// 身份由源文件、声明种类与文件内语法路径组成；改名、移动文件或路径变化会在
 /// 差异计算中被识别为 [`SymbolChange::Renamed`] / [`SymbolChange::Moved`]。
+///
+/// @ability model
+/// @domain symbol
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SymbolId<A: Allocator = Global> {
     /// 源文件路径。
@@ -84,6 +88,10 @@ impl<A: Allocator> From<SymbolId<A>> for DeclId<A> {
 }
 
 /// 声明的可见性。
+///
+/// @ability model
+/// @domain symbol
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode, Eq, PartialEq)]
 #[denco(tagged)]
 pub enum Visibility<A: Allocator = Global> {
@@ -102,6 +110,10 @@ pub enum Visibility<A: Allocator = Global> {
 }
 
 /// 一个被索引的代码符号。
+///
+/// @ability model
+/// @domain symbol
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SymbolSnapshot<A: Allocator = Global> {
     /// 符号身份。
@@ -129,6 +141,10 @@ pub struct SymbolSnapshot<A: Allocator = Global> {
 }
 
 /// 关系边类型。
+///
+/// @ability model
+/// @domain relation
+/// @layer data
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RelationKind {
     /// AST 包含关系。
@@ -155,6 +171,10 @@ impl_wire_string_enum_!(RelationKind, {
 });
 
 /// 关系目标的解析状态。
+///
+/// @ability model
+/// @domain relation
+/// @layer data
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RelationResolution {
     /// 已解析到当前快照中的符号。
@@ -169,6 +189,10 @@ impl_wire_string_enum_!(RelationResolution, {
 });
 
 /// 关系边的目标：内部符号或外部路径。
+///
+/// @ability model
+/// @domain relation
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum RelationTarget<A: Allocator = Global> {
     /// 已解析到符号身份的目标。
@@ -197,6 +221,10 @@ impl<A: Allocator> PartialEq for RelationTarget<A> {
 impl<A: Allocator> Eq for RelationTarget<A> {}
 
 /// 一条符号间或到外部路径的关系边。
+///
+/// @ability model
+/// @domain relation
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct RelationSnapshot<A: Allocator = Global> {
     /// 关系源符号。
@@ -212,6 +240,10 @@ pub struct RelationSnapshot<A: Allocator = Global> {
 }
 
 /// 构建检查状态。
+///
+/// @ability analyze, report
+/// @domain diagnostic
+/// @layer data
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CheckStatus {
     /// 检查通过。
@@ -229,6 +261,10 @@ impl_wire_string_enum_!(CheckStatus, {
 });
 
 /// cargo 诊断级别。
+///
+/// @ability analyze, report
+/// @domain diagnostic
+/// @layer data
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum DiagnosticLevel {
     /// 错误。
@@ -246,6 +282,10 @@ impl_wire_string_enum_!(DiagnosticLevel, {
 });
 
 /// 一条来自 `cargo check` 的诊断摘要。
+///
+/// @ability analyze, report
+/// @domain diagnostic
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct CheckDiagnostic<A: Allocator = Global> {
     /// 级别。
@@ -257,6 +297,10 @@ pub struct CheckDiagnostic<A: Allocator = Global> {
 }
 
 /// 一次索引版本的元数据。
+///
+/// @ability report, index
+/// @domain index
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct VersionMeta<A: Allocator = Global> {
     /// 仓库标识（当前为仓库根路径或仓库名的文本表示）。
@@ -276,6 +320,10 @@ pub struct VersionMeta<A: Allocator = Global> {
 }
 
 /// 一个具体版本的编号与元数据。
+///
+/// @ability report, index
+/// @domain index
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct VersionInfo<A: Allocator = Global> {
     /// cidb 分配的自增版本号。
@@ -287,6 +335,10 @@ pub struct VersionInfo<A: Allocator = Global> {
 }
 
 /// 一个版本的完整符号、关系与标签快照。
+///
+/// @ability report, index
+/// @domain index
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct Snapshot<A: Allocator = Global> {
     /// 版本元数据。
@@ -300,6 +352,10 @@ pub struct Snapshot<A: Allocator = Global> {
 }
 
 /// 单条符号的变化。
+///
+/// @ability report, index
+/// @domain index, symbol
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum SymbolChange<A: Allocator = Global> {
     /// 新增符号。
@@ -330,6 +386,10 @@ pub enum SymbolChange<A: Allocator = Global> {
 }
 
 /// 单条关系的变化。
+///
+/// @ability report, index
+/// @domain index, relation
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum RelationChange<A: Allocator = Global> {
     /// 新增关系。
@@ -360,6 +420,10 @@ pub enum RelationChange<A: Allocator = Global> {
 }
 
 /// 相对父版本的增量。
+///
+/// @ability report, index
+/// @domain index
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct Delta<A: Allocator = Global> {
     /// 父版本提交号；为 `None` 时 cidb 使用当前版本作为父版本。
@@ -375,6 +439,10 @@ pub struct Delta<A: Allocator = Global> {
 }
 
 /// 提交给 cqb_svr 的索引请求。
+///
+/// @ability report, index
+/// @domain index
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum IndexRequest<A: Allocator = Global> {
     /// 完整快照（初始化或全量重算）。
@@ -384,6 +452,10 @@ pub enum IndexRequest<A: Allocator = Global> {
 }
 
 /// 索引请求的响应。
+///
+/// @ability report, index
+/// @domain index
+/// @layer data
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct IndexResponse<A: Allocator = Global> {
     /// 本次应用的新增/更新/删除项数量。

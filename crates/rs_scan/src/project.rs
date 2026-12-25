@@ -94,6 +94,10 @@ fn unwrap_io_<A: TrBumpListAlloc + AllocatorClone, T, E>(
 ///
 /// 扫描入口约束 `A: TrBumpListAlloc + AllocatorClone`，可直接传入
 /// `bumplist_alloc::BumpListAlloc`。所有结果都通过该 allocator 分配。
+///
+/// @ability scan, analyze
+/// @domain project, source, file
+/// @layer scanning
 pub struct Scanner<A: TrBumpListAlloc + AllocatorClone> {
     root_: AbsString<A>,
     files_: BTreeMap<SourcePath<A>, FileOutline<A>, A>,

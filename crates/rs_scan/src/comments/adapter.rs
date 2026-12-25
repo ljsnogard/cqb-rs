@@ -19,7 +19,9 @@ use super::tags::parse_tag_text_;
 /// doc comment 的种类。
 ///
 /// @role::define
+/// @ability analyze
 /// @domain document, comment
+/// @layer syntax
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DocKind {
     /// `///` 外置行文档。
@@ -35,7 +37,9 @@ pub(crate) enum DocKind {
 /// 一段尚未解析的 doc comment 原始范围。
 ///
 /// @role::define
+/// @ability analyze
 /// @domain document, text
+/// @layer syntax
 pub(crate) struct RawDoc {
     /// 文档种类。
     pub(crate) kind_: DocKind,
@@ -110,8 +114,9 @@ pub(crate) fn raw_doc_from_comment_(token: &CommentToken, source: &str) -> Optio
 /// 解析过程中的文档输出目标。
 ///
 /// @role::operate
-/// @ability scan
-/// @domain document, line, tag
+/// @ability analyze
+/// @domain document, tag
+/// @layer syntax
 struct DocSink<'a, A: Allocator> {
     lines_: &'a mut Vec<AbsString<A>, A>,
     tags_: &'a mut Vec<Tag<A>, A>,
@@ -121,7 +126,6 @@ struct DocSink<'a, A: Allocator> {
 /// 把一段 doc comment 内容拆成行，并把行内标签加入 `tags` 或 `diagnostics`。
 ///
 /// @role::operate
-/// @domain document, line, path
 fn collect_piece_lines_<A: Allocator + Clone>(
     piece: &RawDoc,
     source: &str,
@@ -206,7 +210,6 @@ fn collect_piece_lines_<A: Allocator + Clone>(
 /// `pieces` 为空时返回 `None`。
 ///
 /// @role::operate
-/// @domain document, path, line
 pub(crate) fn build_doc_block_<A: Allocator + Clone>(
     pieces: &[RawDoc],
     source: &str,

@@ -25,6 +25,10 @@ use cqb_core::indexing::{
 use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 
 /// 子命令。
+///
+/// @ability search
+/// @domain command
+/// @layer tooling
 enum Command_ {
     /// 通用查询。
     Query {
@@ -51,6 +55,10 @@ enum Command_ {
 }
 
 /// 解析后的命令行参数。
+///
+/// @ability search
+/// @domain command
+/// @layer tooling
 struct Args {
     /// 子命令。
     command_: Command_,
@@ -69,6 +77,10 @@ struct Args {
 }
 
 /// 解析结果。
+///
+/// @ability search
+/// @domain command
+/// @layer tooling
 enum Cli_ {
     /// 打印总帮助。
     Help,

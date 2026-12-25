@@ -25,6 +25,10 @@ use crate::{
 use super::quick::{SyntaxFile, SyntaxItem};
 
 /// 文件所属 crate 与模块路径上下文。
+///
+/// @ability analyze
+/// @domain project, path
+/// @layer syntax
 pub(crate) struct FileContext {
     /// crate 名；无法判断时为 `None`。
     pub(crate) crate_name_: Option<String>,
@@ -33,6 +37,10 @@ pub(crate) struct FileContext {
 }
 
 /// 一个文件的完整符号/关系解析结果。
+///
+/// @ability analyze
+/// @domain syntax, symbol, relation
+/// @layer syntax
 pub(crate) struct FullParse<A: Allocator = Global> {
     /// 符号。
     pub(crate) symbols_: Vec<SymbolSnapshot<A>, A>,
@@ -263,6 +271,10 @@ fn find_syntax_<'a, A: Allocator>(
 }
 
 /// 收集类型路径的 visitor。
+///
+/// @ability analyze
+/// @domain syntax, symbol, relation
+/// @layer syntax
 struct TypeCollector_<'a, A: Allocator> {
     /// 收集到的类型路径与位置。
     paths_: Vec<(AbsString<A>, TextRange), A>,
@@ -284,6 +296,10 @@ impl<'ast, A: Allocator + Clone> Visit<'ast> for TypeCollector_<'_, A> {
 }
 
 /// 收集函数/方法调用路径的 visitor。
+///
+/// @ability analyze
+/// @domain syntax, symbol, relation
+/// @layer syntax
 struct CallCollector_<'a, A: Allocator> {
     /// 调用目标与位置。
     calls_: Vec<(AbsString<A>, TextRange), A>,
@@ -315,6 +331,10 @@ impl<'ast, A: Allocator + Clone> Visit<'ast> for CallCollector_<'_, A> {
 }
 
 /// 符号与关系构建器。
+///
+/// @ability analyze
+/// @domain syntax, symbol, relation
+/// @layer syntax
 struct Builder_<'a, A: Allocator + Clone> {
     /// 源文件路径。
     file_: &'a SourcePath<A>,

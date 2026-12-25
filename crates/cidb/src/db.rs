@@ -17,9 +17,17 @@ use crate::{
 };
 
 /// 发往 worker 的命令。
+///
+/// @ability index, search
+/// @domain index, query
+/// @layer storage
 type Command_ = Box<dyn FnOnce(&mut WorkerState_) + Send + 'static>;
 
 /// 共享句柄内部状态。
+///
+/// @ability index, search
+/// @domain index, query
+/// @layer storage
 struct Inner_ {
     /// 命令发送端。
     sender_: mpsc::Sender<Command_>,
@@ -30,6 +38,10 @@ struct Inner_ {
 /// 所有方法都是同步阻塞的：句柄把请求交给独占 Turso 连接的 worker 线程，等待结果
 /// 后返回。这样 SQL、表与 Turso 类型都留在 cidb 内部，异步调用方（如 cqb_svr）可以
 /// 用 `spawn_blocking` 调用而不必在异步任务中持有数据库锁。
+///
+/// @ability index, search
+/// @domain index, query
+/// @layer storage
 #[derive(Clone)]
 pub struct IndexDb {
     /// 共享 worker 句柄。

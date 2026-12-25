@@ -18,6 +18,10 @@ use cqb_core::indexing::{
 use serde::Deserialize;
 
 /// 当前 git 版本信息。
+///
+/// @ability scan
+/// @domain git, commit
+/// @layer scanning
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitInfo {
     /// HEAD 提交号。
@@ -31,6 +35,10 @@ pub struct GitInfo {
 }
 
 /// 一次 `cargo check` 的结果。
+///
+/// @ability scan
+/// @domain cargo, diagnostic
+/// @layer scanning
 pub struct CheckRun<A: Allocator = Global> {
     /// 检查状态。
     pub status: CheckStatus,
@@ -218,6 +226,10 @@ pub fn git_show_file(
 }
 
 /// `cargo check` JSON 输出的顶层行。
+///
+/// @ability scan
+/// @domain cargo, diagnostic
+/// @layer scanning
 #[derive(Deserialize)]
 struct CargoLine_ {
     /// 行类型。
@@ -229,6 +241,10 @@ struct CargoLine_ {
 }
 
 /// 编译器消息。
+///
+/// @ability scan
+/// @domain cargo, diagnostic
+/// @layer scanning
 #[derive(Deserialize)]
 struct CompilerMessage_ {
     /// 级别。
@@ -243,6 +259,10 @@ struct CompilerMessage_ {
 }
 
 /// 编译器消息的位置。
+///
+/// @ability scan
+/// @domain cargo, diagnostic
+/// @layer scanning
 #[derive(Deserialize)]
 struct MessageSpan_ {
     /// 文件路径（相对 workspace 根）。

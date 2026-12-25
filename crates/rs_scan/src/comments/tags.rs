@@ -9,8 +9,9 @@ use cqb_core::{indexing::TagKind, labels::MetaLabel};
 /// 标签语法解析失败的说明。
 ///
 /// @role::operate
-/// @ability error
+/// @ability analyze
 /// @domain tag
+/// @layer syntax
 #[derive(Debug)]
 pub(crate) struct TagError {
     /// 相对于标签行的字节偏移。
@@ -22,7 +23,6 @@ pub(crate) struct TagError {
 /// 跳过一个标签行中的空白。
 ///
 /// @role::operate
-/// @domain line
 fn skip_ws_(line: &str, mut pos: usize) -> usize {
     while let Some(c) = line[pos..].chars().next() {
         if c.is_whitespace() {
@@ -37,7 +37,6 @@ fn skip_ws_(line: &str, mut pos: usize) -> usize {
 /// 解析一个用户标签标识符，返回其结束偏移。
 ///
 /// @role::operate
-/// @domain line
 fn parse_ident_(line: &str, pos: usize) -> Result<usize, TagError> {
     let mut pos = pos;
     let Some(first) = line[pos..].chars().next() else {
@@ -64,9 +63,17 @@ fn parse_ident_(line: &str, pos: usize) -> Result<usize, TagError> {
 }
 
 /// 解析出的一个标签展开项：类别、元标签、用户标签名。
+///
+/// @ability analyze
+/// @domain tag
+/// @layer syntax
 type ParsedTag<A> = (TagKind, MetaLabel, Option<AbsString<A>>);
 
 /// 解析出的标签展开项列表。
+///
+/// @ability analyze
+/// @domain tag
+/// @layer syntax
 type ParsedTags<A> = Vec<ParsedTag<A>, A>;
 
 /// 解析一行标签文本（已去掉行首空白与行尾空白）。

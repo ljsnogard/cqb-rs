@@ -86,6 +86,8 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             &["IntoCommit"],
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("index")),
                 (User, MetaLabel::Arch(ArchLabel::Layer), Some("data")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("commit")),
             ],
@@ -96,6 +98,8 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             &["TrVersioned"],
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("index")),
                 (User, MetaLabel::Arch(ArchLabel::Layer), Some("data")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("commit")),
             ],
@@ -106,6 +110,8 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             &["CommitKey"],
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("index")),
                 (User, MetaLabel::Arch(ArchLabel::Layer), Some("data")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("commit")),
             ],
@@ -114,7 +120,22 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             "src/labels.rs",
             DeclKind::Trait,
             &["TrLabel"],
-            vec![(Meta, MetaLabel::Role(RoleLabel::Define), None)],
+            vec![
+                (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
+            ],
+        ),
+        (
+            "src/labels.rs",
+            DeclKind::Trait,
+            &["TrUserLabel"],
+            vec![
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
+                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
+            ],
         ),
         (
             "src/labels.rs",
@@ -123,6 +144,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
                 (Meta, MetaLabel::Role(RoleLabel::Integrate), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
             ],
@@ -133,6 +155,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             &["RoleLabel"],
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
             ],
@@ -143,6 +166,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             &["ArchLabel"],
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
+                (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
             ],
@@ -151,21 +175,13 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             "src/labels.rs",
             DeclKind::Function,
             &["RoleLabel", "TrLabel", "meta"],
-            vec![
-                (Meta, MetaLabel::Role(RoleLabel::Operate), None),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("modeling")),
-                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
-            ],
+            vec![(Meta, MetaLabel::Role(RoleLabel::Operate), None)],
         ),
         (
             "src/labels.rs",
             DeclKind::Function,
             &["RoleLabel", "TrLabel", "cont"],
-            vec![
-                (Meta, MetaLabel::Role(RoleLabel::Operate), None),
-                (User, MetaLabel::Arch(ArchLabel::Ability), Some("display")),
-                (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
-            ],
+            vec![(Meta, MetaLabel::Role(RoleLabel::Operate), None)],
         ),
     ]
 }
@@ -176,12 +192,12 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
 ///
 /// - 手段：以 `crates/cqb_core` 为扫描根、显式传入 4 个源文件路径全量扫描，按预期表
 ///   逐条核对文件、行号、标签类别、MetaLabel、用户标签、声明种类与语法路径。
-/// - 判定：命中数与预期表完全一致（26 条）；字符串字面量中的 `@role::...` 不产生命中；
+/// - 判定：命中数与预期表完全一致（37 条）；字符串字面量中的 `@role::...` 不产生命中；
 ///   无诊断与游离文档。
 /// - Method: full-scan `crates/cqb_core` with an explicit list of 4 source files, then
 ///   verify every hit against the expected table by file, line, tag kind, MetaLabel,
 ///   user label, declaration kind and syntactic path.
-/// - Verdict: the hit count equals the table (26); `@role::...` inside string literals
+/// - Verdict: the hit count equals the table (37); `@role::...` inside string literals
 ///   produces no hit; there are no diagnostics or orphan docs.
 #[compio::test]
 async fn scan_cqb_core_tags_() {

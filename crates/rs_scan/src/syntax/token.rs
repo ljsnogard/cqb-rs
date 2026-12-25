@@ -6,6 +6,10 @@
 use crate::span::TextRange;
 
 /// 注释种类。
+///
+/// @ability scan
+/// @domain syntax, comment
+/// @layer syntax
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommentKind {
     /// 行注释 `//...`。
@@ -15,6 +19,10 @@ pub(crate) enum CommentKind {
 }
 
 /// 一个源码注释 token。
+///
+/// @ability scan
+/// @domain syntax, comment
+/// @layer syntax
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CommentToken {
     /// 注释种类。

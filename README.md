@@ -125,6 +125,23 @@ domain/layer/ability 候选证据**，并让架构约束可以进入工程流程
   [自分析复核](dev-notes/2026-12-26-0255-self-architecture-review.md)；详细参数、报告
   字段与缓存规则见 [cqb_graph README](crates/cqb_graph/README.md)。
 
+## 索引目录与版本管理
+
+`.cqb/`（`cidb.db`、WAL、UDS socket 与 `analysis/` 缓存）是**本地派生的二进制索引与
+缓存**，已由 `.gitignore` 排除，**不应提交到 Git**：它无法有效 diff/merge，会随版本快照
+快速膨胀，且 socket/本地 version_id 不具备可移植性。Git 中的源码与提交历史才是事实来源。
+
+删除 `.cqb/` 后：
+
+- 当前版本可通过启动 `cqb_svr`（自动拉起 `rs_scan` 初始化）或运行 `rs_scan` 重建；
+- `cqb history`/跨版本 diff/历史版本查询需要按 Git 提交区间回填快照（当前尚无一条命令
+  完成全历史回填，见 Issue #4 的后续建议）；
+- `.cqb/analysis/` 是可丢弃的分析缓存，按新的 `version_id` 重算即可；需要长期留档的架构
+  结论应提交小型 JSON/SARIF 报告或外部 artifact，而不是提交数据库。
+
+`docs/type-graph*.svg` 等可审阅的生成物可以提交，但应与 `.cqb/` 数据库区分：前者是
+报告产物，后者是机器本地索引状态。
+
 ## 设计文档
 
 `dev-notes/` 保存当前草案、实现记录与 GitHub issue 索引约定；设计定稿与公开 API 变更

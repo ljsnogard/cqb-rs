@@ -16,6 +16,10 @@
   - 状态：实现完成（2026-12-26；标签/层边界/契约调整与自分析验证见注释）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/3
   - 关联文档：`2026-12-26-0255-self-architecture-review.md`
+- **#4**：索引目录 `.cqb` 的版本管理策略与历史重建
+  - 状态：open（设计建议：`.cqb` 保持不纳入 Git；历史回填/报告留档策略见正文）
+  - 链接：https://github.com/ljsnogard/cqb-rs/issues/4
+  - 关联文档：根 README「索引目录与版本管理」小节
 
 ## 计划摘要
 

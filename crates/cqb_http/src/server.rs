@@ -3,6 +3,7 @@
 //! 与 cidb 业务相关的错误映射（`db_error_response`）和阻塞数据库调用留在
 //! `cqb_svr`；这里只放与业务无关的响应构造与查询字符串解析。
 
+use core::alloc::AllocatorClone;
 use std::{alloc::Global, collections::HashMap};
 
 use abs_str::String as AbsString;
@@ -37,22 +38,32 @@ pub fn error_response(status: StatusCode, message: &str) -> Response {
 
 /// 解析简单的查询字符串（用于 `?format=`、`?revision=`）。
 ///
-/// 支持 `%XX` 百分号编码、`+` 空格与无值参数；同名参数后者覆盖前者。
-pub fn query_params(query: Option<&str>) -> HashMap<String, String> {
-    let mut out = HashMap::new();
+/// 支持 `%XX` 百分号编码、`+` 空格与无值参数；同名参数后者覆盖前者。键、值、哈希表
+/// 与解码缓冲都使用调用方注入的 allocator。
+pub fn query_params<A>(
+    query: Option<&str>,
+    alloc: A,
+) -> HashMap<AbsString<A>, AbsString<A>, std::collections::hash_map::RandomState, A>
+where
+    A: AllocatorClone,
+{
+    let mut out = HashMap::new_in(A::clone(&alloc));
     let Some(query) = query else {
         return out;
     };
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        out.insert(decode_query_(key), decode_query_(value));
+        out.insert(decode_query_(key, &alloc), decode_query_(value, &alloc));
     }
     out
 }
 
 /// 解码一个查询键或值（`%XX` 与 `+`）。
-fn decode_query_(text: &str) -> String {
-    let mut bytes = Vec::new();
+fn decode_query_<A>(text: &str, alloc_: &A) -> AbsString<A>
+where
+    A: AllocatorClone,
+{
+    let mut bytes = Vec::new_in(A::clone(alloc_));
     let mut chars = text.bytes();
     while let Some(byte) = chars.next() {
         match byte {
@@ -74,7 +85,8 @@ fn decode_query_(text: &str) -> String {
             other => bytes.push(other),
         }
     }
-    String::from_utf8_lossy(&bytes).to_string()
+    let text = String::from_utf8_lossy(&bytes);
+    AbsString::from_str_in(&text, A::clone(alloc_))
 }
 
 #[cfg(test)]
@@ -92,10 +104,10 @@ mod tests_ {
     ///   value.
     #[test]
     fn query_params_decodes_encoded_values_() {
-        let params = query_params(Some("format=json&revision=v1%2B2&flag"));
-        assert_eq!(params.get("format").map(String::as_str), Some("json"));
-        assert_eq!(params.get("revision").map(String::as_str), Some("v1+2"));
-        assert_eq!(params.get("flag").map(String::as_str), Some(""));
+        let params = query_params(Some("format=json&revision=v1%2B2&flag"), Global);
+        assert_eq!(params.get("format").map(|value| value.as_str()), Some("json"));
+        assert_eq!(params.get("revision").map(|value| value.as_str()), Some("v1+2"));
+        assert_eq!(params.get("flag").map(|value| value.as_str()), Some(""));
     }
 
     /// 测试目标：错误响应返回 JSON 内容与 `application/json` 头。

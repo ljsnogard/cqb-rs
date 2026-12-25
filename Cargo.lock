@@ -752,6 +752,7 @@ dependencies = [
  "abs_str",
  "cqb_core",
  "json_denco",
+ "serde_json",
 ]
 
 [[package]]

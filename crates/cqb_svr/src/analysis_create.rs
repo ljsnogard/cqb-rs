@@ -16,9 +16,11 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use cqb_http::server::error_response;
+
 use crate::{
     AppState_, K_ALGORITHM_VERSION,
-    http::{blocking_db_, db_error_response_, error_response_},
+    http::{blocking_db_, db_error_response_},
     jobs::{JobState_, JobTask_, job_response_, update_job_},
     util::{fnv1a_, now_secs_},
 };
@@ -28,20 +30,20 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
     let value: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => {
-            return error_response_(
+            return error_response(
                 StatusCode::BAD_REQUEST,
                 &format!("分析请求不是有效 JSON：{error}"),
             );
         }
     };
     let Some(object) = value.as_object() else {
-        return error_response_(StatusCode::BAD_REQUEST, "分析请求必须是 JSON 对象");
+        return error_response(StatusCode::BAD_REQUEST, "分析请求必须是 JSON 对象");
     };
     let revision = match object.get("revision") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.clone()),
         Some(_) => {
-            return error_response_(
+            return error_response(
                 StatusCode::BAD_REQUEST,
                 "revision 必须是字符串或 null",
             );
@@ -52,13 +54,13 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
         .cloned()
         .unwrap_or_else(|| json!({}));
     if !params.is_object() {
-        return error_response_(StatusCode::BAD_REQUEST, "params 必须是 JSON 对象");
+        return error_response(StatusCode::BAD_REQUEST, "params 必须是 JSON 对象");
     }
     let contract = match object.get("contract") {
         None | Some(Value::Null) => None,
         Some(value @ Value::Object(_)) => Some(value.clone()),
         Some(_) => {
-            return error_response_(
+            return error_response(
                 StatusCode::BAD_REQUEST,
                 "contract 必须是 JSON 对象或 null",
             );
@@ -84,7 +86,7 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
     let version_id = version.id;
     let analysis_dir = state.jobs_.inner_.analysis_dir_.clone();
     if let Err(error) = fs::create_dir_all(&analysis_dir) {
-        return error_response_(
+        return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("创建分析缓存目录失败：{error}"),
         );
@@ -145,7 +147,7 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
         .as_ref()
         .map(|_| analysis_dir.join(format!("{base}.contract.json")));
     if let Err(error) = fs::write(&params_path, params_text.as_bytes()) {
-        return error_response_(
+        return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("写入分析参数失败：{error}"),
         );
@@ -154,7 +156,7 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
         && let Err(error) = fs::write(path, contract_text.as_bytes())
     {
         let _ = fs::remove_file(&params_path);
-        return error_response_(
+        return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("写入分析契约失败：{error}"),
         );
@@ -186,7 +188,7 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
             state.error_ = Some("无法提交分析任务到 worker".to_string());
             state.finished_at_ = Some(now_secs_());
         });
-        return error_response_(
+        return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "无法提交分析任务到 worker",
         );

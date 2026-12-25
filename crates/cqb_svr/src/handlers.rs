@@ -12,6 +12,7 @@ use axum::{
 };
 use cidb::IndexDb;
 use cqb_core::indexing::{DepsRequest, HistoryRequest, IndexRequest, QueryRequest};
+use cqb_http::server::{error_response, json_response};
 
 use crate::{
     AppState_,
@@ -20,9 +21,7 @@ use crate::{
         handle_analysis_job_cancel_, handle_analysis_job_result_, handle_analysis_job_status_,
         handle_analysis_latest_,
     },
-    http::{
-        K_MAX_BODY_BYTES, blocking_db_, db_error_response_, error_response_, json_response_,
-    },
+    http::{K_MAX_BODY_BYTES, blocking_db_, db_error_response_},
     jobs::AnalysisJobs_,
 };
 
@@ -30,7 +29,7 @@ use crate::{
 async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response {
     let request: IndexRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     let result = match request {
         IndexRequest::Snapshot(snapshot) => {
@@ -42,8 +41,8 @@ async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response 
     };
     match result {
         Ok(response) => match cqb_http::wire::encode_json(&response) {
-            Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+            Ok(body) => json_response(StatusCode::OK, body),
+            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }
@@ -53,27 +52,27 @@ async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response 
 async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response {
     let request: QueryRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     let (mut spec, original_query) = match (request.query, request.spec) {
         (Some(text), None) => {
             let spec = match cqb_query::parse_query(text.as_str()) {
                 Ok(spec) => spec,
                 Err(error) => {
-                    return error_response_(StatusCode::BAD_REQUEST, &error.to_string());
+                    return error_response(StatusCode::BAD_REQUEST, &error.to_string());
                 }
             };
             (spec, Some(text))
         }
         (None, Some(spec)) => (spec, None),
         (Some(_), Some(_)) => {
-            return error_response_(
+            return error_response(
                 StatusCode::BAD_REQUEST,
                 "query 与 spec 只能提供一个",
             );
         }
         (None, None) => {
-            return error_response_(
+            return error_response(
                 StatusCode::BAD_REQUEST,
                 "缺少 query 或 spec",
             );
@@ -92,8 +91,8 @@ async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response 
         Ok(mut response) => {
             response.query = original_query;
             match cqb_http::wire::encode_json(&response) {
-                Ok(body) => json_response_(StatusCode::OK, body),
-                Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+                Ok(body) => json_response(StatusCode::OK, body),
+                Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
             }
         }
         Err(error) => db_error_response_(error),
@@ -104,12 +103,12 @@ async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response 
 async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Response {
     let request: HistoryRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     match blocking_db_(state.db_.clone(), move |db| db.history(request)).await {
         Ok(response) => match cqb_http::wire::encode_json(&response) {
-            Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+            Ok(body) => json_response(StatusCode::OK, body),
+            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }
@@ -119,12 +118,12 @@ async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Respons
 async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
     let request: DepsRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     match blocking_db_(state.db_.clone(), move |db| db.deps(request)).await {
         Ok(response) => match cqb_http::wire::encode_json(&response) {
-            Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+            Ok(body) => json_response(StatusCode::OK, body),
+            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }
@@ -134,8 +133,8 @@ async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
 async fn handle_health_(State(state): State<AppState_>) -> Response {
     match blocking_db_(state.db_.clone(), move |db| db.health()).await {
         Ok(response) => match cqb_http::wire::encode_json(&response) {
-            Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+            Ok(body) => json_response(StatusCode::OK, body),
+            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }

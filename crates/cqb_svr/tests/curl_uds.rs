@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use abs_denco::{driver::sync::XtWriteEncode as _, message::TrEncode};
+use abs_denco::message::TrEncode;
 use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
@@ -19,7 +19,6 @@ use cqb_core::{
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
-use json_denco::message::{JsonEncoder, JsonFormatConfig};
 
 /// 测试临时仓库目录。
 struct TestRepo {
@@ -119,15 +118,9 @@ fn curl_(
     )
 }
 
-/// 用 json_denco 编码任意协议值为 JSON 文本。
+/// 用共享 wire 辅助把协议值编码为 JSON 文本。
 fn encode_json_<T: TrEncode>(value: &T) -> String {
-    let config = JsonFormatConfig::compact_default();
-    let generator = value.encoder_with_ctx(config.message);
-    let mut encoder = JsonEncoder::new(generator, config);
-    let mut out = Vec::new();
-    let mut window = [0u8; 8192usize];
-    out.encode::<T, _>(&mut encoder, &mut window)
-        .expect("JSON 编码应成功");
+    let out = cqb_http::wire::encode_json(value).expect("JSON 编码应成功");
     String::from_utf8(out).expect("JSON 应为 UTF-8")
 }
 

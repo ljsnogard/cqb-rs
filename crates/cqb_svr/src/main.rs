@@ -41,20 +41,6 @@ struct AppState_ {
     jobs_: AnalysisJobs_,
 }
 
-/// 向上查找包含 `.git` 的项目根目录。
-async fn find_repo_root_() -> Result<PathBuf, String> {
-    let mut dir = std::env::current_dir().map_err(|error| format!("获取当前目录失败：{error}"))?;
-    loop {
-        let git = dir.join(".git");
-        if compio::fs::metadata(&git).await.is_ok() {
-            return Ok(dir);
-        }
-        if !dir.pop() {
-            return Err("未找到包含 .git 的项目根目录".to_string());
-        }
-    }
-}
-
 /// 查找 rs_scan 可执行文件：优先使用显式路径，其次当前可执行文件同目录，最后交给 PATH。
 fn locate_rs_scan_(explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
@@ -150,12 +136,14 @@ fn parse_args_() -> Result<ServerArgs_, String> {
 
 /// 服务主流程。
 async fn run_async_(args: ServerArgs_) -> Result<(), String> {
-    let root = find_repo_root_().await?;
+    let root = cqb_http::path::find_repo_root()
+        .await
+        .map_err(|error| error.to_string())?;
     let cqb_dir = root.join(".cqb");
     compio::fs::create_dir_all(&cqb_dir)
         .await
         .map_err(|error| format!("创建 {} 失败：{error}", cqb_dir.display()))?;
-    let socket = cqb_dir.join("cqb_svr.http.uds");
+    let socket = cqb_http::path::uds_path(&root);
     match compio::fs::remove_file(&socket).await {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

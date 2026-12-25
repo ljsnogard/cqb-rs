@@ -10,7 +10,7 @@
 //! `HttpError::Cancelled`。当前 hyper 在途请求不会被 compio 取消令牌中断，取消是上层
 //! 竞速实现，详见 [`client`] 模块文档。
 
-#![feature(impl_trait_in_assoc_type)]
+#![cfg_attr(feature = "client", feature(impl_trait_in_assoc_type))]
 
 mod error;
 pub mod path;

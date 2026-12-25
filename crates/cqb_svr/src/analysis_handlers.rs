@@ -13,9 +13,11 @@ use axum::{
     response::Response,
 };
 
+use cqb_http::server::{error_response, json_response, query_params};
+
 use crate::{
     AppState_,
-    http::{blocking_db_, db_error_response_, error_response_, json_response_, query_params_},
+    http::{blocking_db_, db_error_response_},
     jobs::job_response_,
     util::now_secs_,
 };
@@ -28,7 +30,7 @@ pub(super) async fn handle_analysis_job_status_(
     let map = match state.jobs_.inner_.jobs_.lock() {
         Ok(map) => map,
         Err(_) => {
-            return error_response_(
+            return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "任务表锁不可用",
             );
@@ -36,7 +38,7 @@ pub(super) async fn handle_analysis_job_status_(
     };
     match map.get(&job_id) {
         Some(job) => job_response_(StatusCode::OK, job),
-        None => error_response_(StatusCode::NOT_FOUND, "找不到分析任务"),
+        None => error_response(StatusCode::NOT_FOUND, "找不到分析任务"),
     }
 }
 
@@ -46,13 +48,13 @@ pub(super) async fn handle_analysis_job_result_(
     AxumPath(job_id): AxumPath<String>,
     uri: axum::http::Uri,
 ) -> Response {
-    let query = query_params_(uri.query());
+    let query = query_params(uri.query());
     let format = query
         .get("format")
         .map(|value| value.as_str())
         .unwrap_or("json");
     if !matches!(format, "json" | "sarif") {
-        return error_response_(
+        return error_response(
             StatusCode::BAD_REQUEST,
             "format 只支持 json 或 sarif",
         );
@@ -61,17 +63,17 @@ pub(super) async fn handle_analysis_job_result_(
         let map = match state.jobs_.inner_.jobs_.lock() {
             Ok(map) => map,
             Err(_) => {
-                return error_response_(
+                return error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "任务表锁不可用",
                 );
             }
         };
         let Some(job) = map.get(&job_id) else {
-            return error_response_(StatusCode::NOT_FOUND, "找不到分析任务");
+            return error_response(StatusCode::NOT_FOUND, "找不到分析任务");
         };
         if job.status_ != "succeeded" {
-            return error_response_(StatusCode::CONFLICT, "分析任务尚未完成");
+            return error_response(StatusCode::CONFLICT, "分析任务尚未完成");
         }
         if format == "sarif" {
             job.sarif_path_.clone()
@@ -80,8 +82,8 @@ pub(super) async fn handle_analysis_job_result_(
         }
     };
     match fs::read(&path) {
-        Ok(bytes) => json_response_(StatusCode::OK, bytes),
-        Err(error) => error_response_(
+        Ok(bytes) => json_response(StatusCode::OK, bytes),
+        Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("读取分析结果失败：{error}"),
         ),
@@ -97,14 +99,14 @@ pub(super) async fn handle_analysis_job_cancel_(
         let mut map = match state.jobs_.inner_.jobs_.lock() {
             Ok(map) => map,
             Err(_) => {
-                return error_response_(
+                return error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "任务表锁不可用",
                 );
             }
         };
         let Some(job) = map.get_mut(&job_id) else {
-            return error_response_(StatusCode::NOT_FOUND, "找不到分析任务");
+            return error_response(StatusCode::NOT_FOUND, "找不到分析任务");
         };
         job.cancel_.store(true, Ordering::Relaxed);
         if matches!(job.status_.as_str(), "queued" | "running") {
@@ -121,7 +123,7 @@ pub(super) async fn handle_analysis_latest_(
     State(state): State<AppState_>,
     uri: axum::http::Uri,
 ) -> Response {
-    let query = query_params_(uri.query());
+    let query = query_params(uri.query());
     let revision = query.get("revision").cloned();
     let version = match blocking_db_(state.db_.clone(), move |db| {
         db.version(revision.as_deref())
@@ -158,12 +160,12 @@ pub(super) async fn handle_analysis_latest_(
     }
     match best {
         Some((_, path)) => match fs::read(&path) {
-            Ok(bytes) => json_response_(StatusCode::OK, bytes),
-            Err(error) => error_response_(
+            Ok(bytes) => json_response(StatusCode::OK, bytes),
+            Err(error) => error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("读取分析缓存失败：{error}"),
             ),
         },
-        None => error_response_(StatusCode::NOT_FOUND, "该版本尚无缓存分析报告"),
+        None => error_response(StatusCode::NOT_FOUND, "该版本尚无缓存分析报告"),
     }
 }

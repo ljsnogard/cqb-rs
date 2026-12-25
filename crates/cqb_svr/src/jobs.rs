@@ -14,10 +14,9 @@ use std::{
 use axum::{http::StatusCode, response::Response};
 use serde_json::{Value, json};
 
-use crate::{
-    analysis_task::run_analysis_task_,
-    http::{error_response_, json_response_},
-};
+use cqb_http::server::{error_response, json_response};
+
+use crate::analysis_task::run_analysis_task_;
 
 /// 异步分析任务状态。
 ///
@@ -145,7 +144,7 @@ pub(super) fn job_value_(state_: &JobState_) -> Value {
 /// 向客户端返回任务 JSON。
 pub(super) fn job_response_(status: StatusCode, state_: &JobState_) -> Response {
     match serde_json::to_vec(&job_value_(state_)) {
-        Ok(body) => json_response_(status, body),
-        Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        Ok(body) => json_response(status, body),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }

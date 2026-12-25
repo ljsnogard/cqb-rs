@@ -1,70 +1,90 @@
 # cqb_svr
 
 面向 coding agent 的代码搜索后台服务，通过 Unix domain socket 提供 HTTP/JSON 接口。
+所有数据访问经 `cidb` 的类型化 API；本服务只做 HTTP、查询语法解析、协议编解码与
+`rs_scan` 子进程生命周期管理，不直接接触 Turso、表或 SQL。
 
 ## 启动与 socket 位置
 
-先在项目根目录构建整个 workspace（生成与 `cqb_svr` 同目录的 `rs_scan` 可执行文件），
-再启动：
+先构建整个 workspace（生成 `cqb_svr`、`rs_scan` 等可执行文件），再在目标仓库内启动：
 
 ```bash
 cargo build --workspace
 ./target/debug/cqb_svr
 ```
 
-服务会向上查找包含 `.git` 的目录，创建 `.cqb/` 并把 socket 绑定到：
+服务会向上查找包含 `.git` 的目录，创建 `.cqb/`，把 SQLite/Turso 数据库放在：
+
+```text
+<项目根>/.cqb/cidb.db
+```
+
+socket 绑定到：
 
 ```text
 <项目根>/.cqb/cqb_svr.http.uds
 ```
 
-启动后会自动拉起同目录（或 PATH 中）的 `rs_scan` 子进程，使用项目根目录的
-`Cargo.toml` 作为初始扫描范围；`rs_scan` 会把扫描结果通过同一个 socket 以
-`POST /index` 提交回来。可用 `--rs-scan <path>` 指定 `rs_scan` 可执行文件。
+启动时打开/迁移数据库、绑定 socket，然后拉起同目录（或 PATH 中）的 `rs_scan` 子进程，
+使用项目根的 `Cargo.toml` 作为初始扫描范围执行初始化快照；`rs_scan` 通过
+`POST /index` 提交 `IndexRequest::Snapshot`。可用 `--rs-scan <path>` 指定可执行文件。
+服务退出时回收子进程并清理 socket。
 
-索引全部保存在内存中，进程退出即消失；不主动监听文件变化，等待 `rs_scan` 主动推送
-更新。`cqb_svr` 重启后需要重新收到 `rs_scan` 的全量索引（当前版本不做断线重连）。
+索引保存在 `.cqb/cidb.db` 中，按版本保留当前与历史快照；不主动监听文件变化，等待
+`rs_scan --incremental` 主动推送增量（常驻进程的增量触发通知尚未实现）。
 
 ## HTTP 接口
 
-所有请求/响应体都是 JSON（编码由 `json_denco` 完成，类型定义在
-`cqb_core::indexing`）。
+所有请求/响应体都是 JSON（由 `json_denco` 编解码，类型定义在 `cqb_core::indexing`）。
 
-- `POST /query`
+- `POST /index`：接收 `IndexRequest`（`{"Snapshot": ...}` 或 `{"Delta": ...}`），
+  交给 cidb 事务应用并原子切换当前版本；返回 `IndexResponse`（版本、符号/关系数、
+  应用变化数）。
+- `POST /query`：接收 `QueryRequest`：
+
   ```bash
   curl --unix-socket .cqb/cqb_svr.http.uds -sS \
     -X POST http://localhost/query \
     -H 'Content-Type: application/json' \
-    -d '{"query":"domain label"}'
+    -d '{"query":"kind:function domain label","spec":null,"revision":null,"limit":10,"offset":null}'
   ```
-  返回命中的代码声明位置（文件、种类、名称、语法路径、行列/字节范围与标签），不返回
-  源码原文。
-- `POST /index`：接收 `IndexUpdate`（`Upsert` / `Remove` / `RemoveFile` 操作），由
-  `rs_scan` 或测试脚本提交。
-- `GET /health`：返回当前索引的声明数量。
+
+  `query` 与 `spec` 必须且只能提供一个：前者为字段化查询文本，后者为 `cqb_core` 类型化
+  `QuerySpec`。`revision`（提交号或 `v<编号>`）、`limit`、`offset` 可覆盖规格内的值。
+  返回 `{"query":...,"revision":...,"results":[...],"total":...}`；符号结果包含
+  文件、字节/行列、种类、名称、全路径、签名、标签与版本，不返回源码原文；关系结果
+  返回关系边、源符号与（若已解析的）目标符号。
+- `POST /history`：接收 `HistoryRequest { symbol, revision }`，返回该符号跨版本历史
+  `HistoryResponse`。
+- `GET /health`：返回当前版本、索引状态、符号数、关系数、版本数与检查状态。
 
 ### 查询语法
 
-按 Google 风格裁剪到关键字与布尔组合：
+使用 `cqb_query` 适配的 GitHub/Lucene 风格语法：
 
-- 空白连接多个关键字 → 隐式 AND；
-- `OR`（大写）→ 或；
-- `-term` 或 `NOT term` → 非；
-- 括号 `(...)` 分组；同时接受大写 `AND`；
-- 关键字匹配标签的元标签名或用户标签名：例如 `@role::[define, operate]` 贡献
-  `role`、`define`、`operate`；`@domain document, comment` 贡献 `domain`、`document`、
-  `comment`。布尔优先级：`NOT` > `AND` > `OR`。
+- 空白或 `AND` 为与，`OR` 为或，`-`/`NOT` 为非，`(...)` 分组；
+- 裸词走全文搜索（`symbols` 的 name/full_path/signature/doc/tags_text FTS 索引）；
+- 字段：`kind:`、`name:`、`path:`、`crate:`、`module:`、`file:`、`tag:`
+  （`@role::define`、`@domain label`）、`references:`、`referenced-by:`、`calls:`、
+  `called-by:`、`implements:`、`implemented-by:`、`rev:`；
+- 值含空格或 `::` 等特殊字符时加引号；词尾 `*` 表示前缀；boost/range/regex/fuzzy 等
+  扩展会被明确拒绝，非法字段错误会列出候选字段；
+- 完整字段、取值与示例见 `cqb schema --json` 或 `cqb schema --help`。
+
+### 结果与限制
+
+- 默认 `limit=100`，上限 1000；结果按文件/行列稳定排序。Turso 0.9 的 FTS 固定查询模式
+  暂不支持与版本过滤组合后的分值排序。
+- 历史匹配按符号名或全路径查找，尚未自动沿改名链追踪。
 
 ## 测试方法
 
-`crates/cqb_svr/tests/curl_uds.rs` 是使用真实 `curl` 通过 UDS 的集成测试，覆盖
-`POST /index`、`POST /query` 的 AND/OR/NOT/括号、400 错误、`Expect: 100-continue`
-与 `GET /health`：
+`crates/cqb_svr/tests/curl_uds.rs` 使用真实 `curl` 通过 UDS 覆盖初始化快照/增量、
+`POST /query` 的布尔/括号/标签/关系/历史版本/类型化查询、`POST /history`、
+`GET /health`、`Expect: 100-continue` 与 400 错误：
 
 ```bash
 cargo test -p cqb_svr
 ```
 
-手动复现时，在项目根目录启动 `cqb_svr` 后执行上面的 curl 命令即可；`curl` 默认的
-HTTP/1.1 keep-alive、chunked 与 `Expect: 100-continue` 请求由底层的
-axum/cyper-axum 正常处理。
+手动验证时，在项目根启动 `cqb_svr` 后运行上面的 curl 命令，或使用 `cqb` 小工具。

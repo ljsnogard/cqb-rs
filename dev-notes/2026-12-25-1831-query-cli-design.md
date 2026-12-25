@@ -15,3 +15,19 @@
 ## 工具与输出
 
 新增独立二进制（暂名 `cqb`），只做 cqb_core UDS HTTP 客户端，不依赖 cidb/Turso。`cqb query '<expr>'` 为通用入口，`refs`/`uses`/`calls`/`history` 为常用别名；默认输出 JSON：`{"query":...,"revision":...,"results":[...],"total":...}`，支持 `--pretty`、`--limit`、`--rev`。支持 `--json-query` 提交 QuerySpec；`cqb schema --json`/`--help` 列出字段、取值和示例，错误指出非法字段和候选。只读限流，不给 agent 任意 SQL 入口。
+
+## 实现记录（2026-12-25，草案状态）
+
+- 新增 `cqb_query`：用 `tantivy-query-grammar` 0.27 解析并拒绝 boost、range、set、
+  exists、regex、slop 等扩展；`rev` 从表达式中提取为 `QuerySpec.revision`；`kind`
+  归一化别名，`tag` 规范化为 `@role::define` / `@arch::domain label`，错误附带候选；
+  `schema_json_pretty` / `schema_text` 输出字段/取值/示例。
+- 查询字段语义：`references`/`referenced-by` 匹配 uses+calls+type_ref 边，
+  `calls`/`called-by` 匹配 calls 边，`implements:"Trait"` 返回指向 trait 的 impl 边，
+  `implemented-by:"Type"` 返回以该类型为源符号的 impl 边；其余字段过滤符号。
+- 新增 `cqb` 二进制：`query`、`refs`、`uses`、`calls`、`history`、`schema`；默认/文本
+  JSON 输出与 `--pretty`、`--limit`、`--offset`、`--rev`、`--socket`、`--root`，
+  `--json-query <file|->` 提交 QuerySpec；别名约定为 `refs=referenced-by`、
+  `uses=references`、`calls=called-by`。CLI 只依赖 cqb_core/cqb_query 与 UDS HTTP。
+- 已实现限制：全文值统一加引号传给 FTS，前缀以 `*` 结尾；未提供任意 SQL 入口；
+  单个 `rev` 只能指定一次；服务端/客户端共享同一套字段白名单与候选提示。

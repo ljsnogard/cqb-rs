@@ -1,0 +1,24 @@
+# cqb
+
+CQB 查询小工具。只作为 `cqb_core` UDS HTTP 客户端调用 `cqb_svr`，不依赖 cidb、Turso
+或 SQL，用于 coding agent / CLI 查询项目符号、标签、关系、历史。
+
+## 用法
+
+```text
+cqb query '<expr>' [--pretty] [--limit N] [--offset N] [--rev REV] [--socket UDS] [--root DIR]
+cqb query --json-query <file|-> [选项]
+cqb refs <symbol> [选项]      # referenced-by:"symbol"（在哪里被引用）
+cqb uses <symbol> [选项]      # references:"symbol"（使用了什么）
+cqb calls <symbol> [选项]     # called-by:"symbol"（被谁调用）
+cqb history <symbol> [选项]
+cqb schema [--json|--help]
+```
+
+- 默认在仓库根 `.cqb/cqb_svr.http.uds` 连接服务；可用 `--socket`/`--root` 覆盖。
+- 默认输出服务端 JSON：`{"query":...,"revision":...,"results":[...],"total":...}`；
+  `--pretty` 格式化输出。
+- `--limit`/`--offset` 分页，`--rev` 选择历史版本（提交号或 `v<编号>`）。
+- `--json-query` 读取 `QuerySpec` JSON（`json_denco` 格式），与文本表达式互斥。
+- `schema --json` 输出字段/取值/示例 JSON，`schema --help` 输出人类可读说明。
+- 查询语法与字段说明见 `cqb_query` README；错误会显示服务端返回的字段候选提示。

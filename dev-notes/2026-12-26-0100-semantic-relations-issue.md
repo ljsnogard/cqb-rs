@@ -3,9 +3,10 @@
 ## Issue 索引
 
 - **#1**：语义类型关系与依赖查询：类型包含/依赖、外部 crate 归一化、任意度数依赖
-  - 状态：open（设计/实施计划，步骤与验收标准见 issue 正文）
+  - 状态：实现完成（Phase 0–5，2026-12-26；验收证据与测试结果见 issue 评论）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/1
-  - 关联文档：`2026-12-25-1950-software-engineering-modeling.md`、`2026-12-25-2340-type-graph-crate.md`
+  - 关联文档：`2026-12-25-1950-software-engineering-modeling.md`、
+    `2026-12-25-2340-type-graph-crate.md`、`2026-12-26-0139-parser-evaluation.md`
 
 ## 计划摘要
 
@@ -14,3 +15,21 @@
 - 关系显式化：保留 `Contains` 作为 AST/符号嵌套；新增/明确 `TypeContains`（字段/变体包含类型）、`SignatureDepends`（函数签名依赖）、`TypeDepends`（关联函数向 owner 类型提升）；外部具体类型/函数统一为外部 crate 节点。
 - 查询：直接字段 `contains`/`depends` 等；新增 `/deps` 任意度数遍历查询（最短度数、方向、关系种类过滤、最大深度、环处理、外部 crate 终止）；Phase 4 增加 domain 簇/DSM/层方向/垂直流/标签一致性分析、SCC/契约校验、解析器评估与 SARIF 输出。
 - 可执行步骤与逐阶段验收标准以 issue #1 正文为准；本 note 只记录索引与摘要。
+
+## 实现结果摘要（定稿于 #1）
+
+- `cqb_core`：`RelationKind` 增加 `TypeContains`/`SignatureDepends`/`TypeDepends`/`ExternalDepends`；
+  `RelationResolution` 区分 `Resolved`/`External`/`Unresolved`；`QueryField` 增加
+  `contains`/`contained-by`/`depends`/`depended-by`/`nests`/`nested-by`/
+  `external-depends`/`external-depended-by`/`resolution`/`external`/`relation-kind`；
+  新增 `DepsRequest`/`DepsEntry`/`DepsResponse`（默认深度 5、上限 32）。
+- `rs_scan`：kind-aware 本地/跨文件解析、泛型与 primitive 排除、use 导入别名与外部 crate
+  归一化、字段/变体包含、函数签名依赖、impl/trait 关联函数向 owner 类型提升、
+  `ExternalDepends` 派生与存储键去重。
+- `cidb`/`cqb_svr`/`cqb`：语义关系字段与状态/外部/关系种类过滤、`/deps` BFS 查询、
+  `cqb deps` 子命令及历史版本支持。
+- `cqb_graph`：消费新关系与外部 crate 节点，输出 JSON/SARIF 架构分析报告
+  （clusters/domain_candidates/SCC/DSM/fan-in-out/层方向/垂直流/标签冲突/契约违规），
+  支持 `--cluster scc|component` 与 `--contract`。
+- 解析器评估：当前环境无 rust-analyzer 组件与 SCIP；本期保留 syn/tree-sitter 快速路径，
+  查询协议保持解析器无关，后续 issue 输入见 `2026-12-26-0139-parser-evaluation.md`。

@@ -26,7 +26,8 @@ $k$-跳邻域查询与图聚类进行候选反推与一致性校验。
 - `crates/cidb`：Turso FTS 存储层，封装版本、符号、关系、标签、历史与查询；
 - `crates/cqb_svr`：UDS HTTP 服务，编排查询语法、cidb 与 rs_scan 子进程；
 - `crates/cqb_query`：GitHub/Lucene 风格查询语法适配与 schema；
-- `crates/cqb`：查询小工具（`query`/`refs`/`uses`/`calls`/`history`/`schema`）。
+- `crates/cqb`：查询小工具（`query`/`refs`/`uses`/`calls`/`history`/`deps`/`schema`）；
+- `crates/cqb_graph`：从服务抓取类型关系生成 SVG 与架构分析报告（JSON/SARIF）。
 
 ## 快速开始
 
@@ -39,8 +40,22 @@ cargo build --workspace
 # 另一个终端查询
 ./target/debug/cqb query 'kind:function tag:"@role::define"' --pretty
 ./target/debug/cqb refs 'some::Symbol'
+./target/debug/cqb query 'contains:"cqb_core::labels::MetaLabel"' --pretty
+./target/debug/cqb query 'depends:"cqb_core::indexing::symbol::SymbolId"' --pretty
+./target/debug/cqb deps 'cqb_core::labels::MetaLabel' --depth 2 --kind type_contains --pretty
 ./target/debug/cqb history some_fn
 ./target/debug/cqb schema --help
+```
+
+语义关系、外部 crate 归一化、任意度数依赖查询与架构分析报告（层次方向、垂直流、DSM、
+SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate README：
+
+```bash
+# 生成类型关系 SVG 与架构分析 JSON/SARIF
+./target/debug/cqb_graph --output docs/type-graph.svg
+./target/debug/cqb_graph --output docs/type-graph.svg \
+  --report architecture.json --format json --cluster scc
+./target/debug/cqb_graph --report architecture.sarif --format sarif
 ```
 
 服务 socket 位于 `<repo>/.cqb/cqb_svr.http.uds`，Turso 数据库位于 `.cqb/cidb.db`。

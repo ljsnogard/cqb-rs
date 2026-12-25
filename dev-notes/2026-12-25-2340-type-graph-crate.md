@@ -75,3 +75,18 @@ cargo run -p cqb_graph -- --output docs/type-graph-domain.svg --color-by domain
    - 134 个节点、219 条边（含自环）且角度按 BFS 子树分配，密集区域标签会重叠；当前用
      大画布、标签白描边、`<title>` 悬停信息和三种着色模式缓解，但更细的交互/过滤仍可
      改进（例如按关系类型过滤、缩放/平移、函数级节点模式）。
+
+## Issue #1 后续实现（定稿于 #1）
+
+2026-12-26 起 `cqb_graph` 已按 Issue #1 Phase 1–4 更新（详见各 crate README 与
+issue #1 评论）：
+
+- 消费 `TypeContains`/`SignatureDepends`/`TypeDepends`/`ExternalDepends` 新关系，并为
+  外部 crate 创建深色方形终点节点；`references`/`implements` 之外还抓取
+  `contains`/`depends`/`external-depends`；
+- 新增 `--report <path>`、`--format json|sarif`、`--cluster scc|component`、
+  `--contract <json>`：输出 clusters/domain_candidates/SCC、类型级与簇级 DSM、
+  fan-in/out、外部依赖、层方向与垂直流/ability 候选、人工标签冲突证据、契约违规与
+  SARIF 2.1.0；
+- 上文“已知缺口”中的关系种类无法查询、外部目标未归一化、无全量关系枚举等问题已由
+  Issue #1 的查询字段、归一化与报告能力解决；旧数字保留为 2026-12-25 的基线记录。

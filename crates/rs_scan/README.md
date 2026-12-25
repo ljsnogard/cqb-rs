@@ -15,9 +15,13 @@
   - 标签解析与 `///` 形式解耦，后续可替换适配器支持 `/***cqb */` 等普通多行注释。
 - 符号：mod、trait、enum、struct、union、fn、impl，以及 type/const/static/macro；
   记录名称、种类、文件内路径、crate/module 全路径、可见性、签名、文档、位置与内容指纹。
-- 关系：contains、impl、uses、calls、type_ref、depends；带位置与解析状态，未解析目标保留
-  为显式外部路径节点。快照阶段会解析同文件与跨文件路径，并补充
-  `mod foo;` 到 `foo.rs` 根模块的跨文件 contains 关系。
+- 关系：`contains`、`impl`、`uses`、`calls`、`type_ref`、`depends`，以及语义关系
+  `type_contains`（字段/变体类型包含）、`signature_depends`（函数签名依赖）、
+  `type_depends`（关联函数向 owner 类型/trait 提升）、`external_depends`（外部 crate
+  依赖）；带位置与解析状态。快照阶段按关系种类做 kind-aware 路径解析，外部目标归一化为
+  crate 根（`std`/`core`/`alloc`/`proc_macro`、固定 prelude 表与 use 导入别名），
+  泛型参数/`Self`/primitive 不产生语义边，未解析本地名称保持 `unresolved` 诊断；
+  并补充 `mod foo;` 到 `foo.rs` 根模块的跨文件 contains 关系。
 - 标签与文档：`@` 标签展开为 `TagKind::Meta` / `TagKind::User`，保留字节范围与 1-based 行列。
 - 增量：文件内容指纹缓存；`refresh_async` 只重建变化文件；`set_file` 可在内存中更新单文件。
 - 版本协议：`Snapshot` / `Delta` / `IndexRequest` / `IndexResponse`（共享类型定义在
@@ -58,6 +62,7 @@ rs_scan --socket <uds> [--root <dir>] --file <file.rs> [--lines a-b | --bytes a-
 ## 模块
 
 - `syntax/`：tree-sitter 快速轮廓、syn 完整符号/关系解析与注释 token；
+- `semantics.rs`：关系目标种类匹配、泛型/primitive 排除、prelude 与外部 crate 分类；
 - `comments/`：文档注释适配器与 `@` 标签语法；
 - `parse.rs`：组合语法、注释与符号解析，生成 `FileOutline`；
 - `context.rs`：从最近 `Cargo.toml` 推导 crate 与文件级模块路径；
@@ -70,7 +75,9 @@ rs_scan --socket <uds> [--root <dir>] --file <file.rs> [--lines a-b | --bytes a-
 
 ## 边界
 
-- 调用/类型解析为语法级启发式（全路径、唯一名匹配），不绑定 rustc 内部。
+- 调用/类型解析为语法级启发式（全路径、crate/module 前缀、唯一名匹配与文件级 use 别名
+  展开），不绑定 rustc 内部；当前工具链无 rust-analyzer/SCIP，解析器评估见
+  `dev-notes/2026-12-26-0139-parser-evaluation.md`。
 - crate/module 路径依赖 `Cargo.toml` package 名与 `src/` 布局约定，尚未读取完整
   `cargo metadata` 目标信息。
 - 不解析 `#[doc = "..."]` 属性形式的文档。

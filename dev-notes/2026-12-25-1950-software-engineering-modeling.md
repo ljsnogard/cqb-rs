@@ -165,3 +165,148 @@ TagError）带 `role::operate`，合计 15 个类型。函数的 role 留待第�
 `referenced-by` 等关系）导出函数清单与类型引用关系，并写入本文件；随后依据类型标签
 传播 ability/domain/layer，并按每个函数的意图标注 `role::operate` / `role::integrate`
 （可同时具备）。**当前不执行第三步，等待用户对上述词表与问题给出意见。**
+
+## 附录：生产类型标签清单（cqb_svr 查询导出）
+
+由 `.cqb` 索引按 `kind:struct|enum|trait|type_alias|union` 查询并过滤测试/关联类型后生成；
+每个类型列出当前 ability/domain/layer。
+
+### `cidb`
+
+- `cidb::db::Command_` (`type_alias`): `@ability index, search` / `@domain index, query` / `@layer storage`
+- `cidb::db::Inner_` (`struct`): `@ability index, search` / `@domain index, query` / `@layer storage`
+- `cidb::db::IndexDb` (`struct`): `@ability index, search` / `@domain index, query` / `@layer storage`
+- `cidb::error::DbError` (`enum`): `@ability index, search` / `@domain diagnostic` / `@layer storage`
+- `cidb::query::Params_` (`struct`): `@ability search` / `@domain query` / `@layer storage`
+- `cidb::store::WorkerState_` (`struct`): `@ability index, search` / `@domain index, query` / `@layer storage`
+- `cidb::store::SqlParams_` (`type_alias`): `@ability index, search` / `@domain query` / `@layer storage`
+- `cidb::store::VersionRow_` (`struct`): `@ability index, search` / `@domain index, history` / `@layer storage`
+
+### `cqb`
+
+- `cqb::Command_` (`enum`): `@ability search` / `@domain command` / `@layer tooling`
+- `cqb::Args` (`struct`): `@ability search` / `@domain command` / `@layer tooling`
+- `cqb::Cli_` (`enum`): `@ability search` / `@domain command` / `@layer tooling`
+
+### `cqb_core`
+
+- `cqb_core::history::IntoCommit` (`trait`): `@ability model, index` / `@domain commit` / `@layer data`
+- `cqb_core::history::TrVersioned` (`trait`): `@ability model, index` / `@domain commit` / `@layer data`
+- `cqb_core::history::CommitKey` (`struct`): `@ability model, index` / `@domain commit` / `@layer data`
+- `cqb_core::indexing::model::DeclKind` (`enum`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::model::TagKind` (`enum`): `@ability model` / `@domain tag` / `@layer data`
+- `cqb_core::indexing::model::TextRange` (`struct`): `@ability model` / `@domain position` / `@layer data`
+- `cqb_core::indexing::model::SourcePos` (`struct`): `@ability model` / `@domain position` / `@layer data`
+- `cqb_core::indexing::model::SourceSpan` (`struct`): `@ability model` / `@domain position` / `@layer data`
+- `cqb_core::indexing::model::TagOccurrence` (`struct`): `@ability model` / `@domain tag` / `@layer data`
+- `cqb_core::indexing::model::DeclId` (`struct`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::model::DeclSnapshot` (`struct`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::model::DeclChange` (`enum`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::model::IndexOp` (`enum`): `@ability model` / `@domain index` / `@layer data`
+- `cqb_core::indexing::model::IndexUpdate` (`struct`): `@ability model` / `@domain index` / `@layer data`
+- `cqb_core::indexing::model::IndexUpdateResponse` (`struct`): `@ability model` / `@domain index` / `@layer data`
+- `cqb_core::indexing::model::ErrorResponse` (`struct`): `@ability model` / `@domain diagnostic` / `@layer data`
+- `cqb_core::indexing::model::ScanRange` (`enum`): `@ability scan` / `@domain position, source` / `@layer data`
+- `cqb_core::indexing::model::ScanScope` (`enum`): `@ability scan` / `@domain source, project` / `@layer data`
+- `cqb_core::indexing::query::QueryField` (`enum`): `@ability search` / `@domain query` / `@layer data`
+- `cqb_core::indexing::query::QueryExpr` (`enum`): `@ability search` / `@domain query` / `@layer data`
+- `cqb_core::indexing::query::QuerySpec` (`struct`): `@ability search` / `@domain query` / `@layer data`
+- `cqb_core::indexing::query::QueryRequest` (`struct`): `@ability search` / `@domain query, protocol` / `@layer data`
+- `cqb_core::indexing::query::RelationDirection` (`enum`): `@ability search` / `@domain query, relation` / `@layer data`
+- `cqb_core::indexing::query::RelationQuery` (`struct`): `@ability search` / `@domain query, relation` / `@layer data`
+- `cqb_core::indexing::query::SymbolHit` (`struct`): `@ability search` / `@domain symbol, query` / `@layer data`
+- `cqb_core::indexing::query::RelationHit` (`struct`): `@ability search` / `@domain relation, query` / `@layer data`
+- `cqb_core::indexing::query::QueryResult` (`enum`): `@ability search` / `@domain query` / `@layer data`
+- `cqb_core::indexing::query::QueryResponse` (`struct`): `@ability search` / `@domain query` / `@layer data`
+- `cqb_core::indexing::query::HistoryChange` (`enum`): `@ability search` / `@domain history, query` / `@layer data`
+- `cqb_core::indexing::query::SymbolHistoryEntry` (`struct`): `@ability search` / `@domain history, symbol, query` / `@layer data`
+- `cqb_core::indexing::query::HistoryRequest` (`struct`): `@ability search` / `@domain history, query` / `@layer data`
+- `cqb_core::indexing::query::HistoryResponse` (`struct`): `@ability search` / `@domain history, query` / `@layer data`
+- `cqb_core::indexing::query::HealthResponse` (`struct`): `@ability index, search` / `@domain index` / `@layer data`
+- `cqb_core::indexing::query::TagFilter` (`struct`): `@ability search` / `@domain tag, query` / `@layer data`
+- `cqb_core::indexing::symbol::SymbolId` (`struct`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::symbol::Visibility` (`enum`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::symbol::SymbolSnapshot` (`struct`): `@ability model` / `@domain symbol` / `@layer data`
+- `cqb_core::indexing::symbol::RelationKind` (`enum`): `@ability model` / `@domain relation` / `@layer data`
+- `cqb_core::indexing::symbol::RelationResolution` (`enum`): `@ability model` / `@domain relation` / `@layer data`
+- `cqb_core::indexing::symbol::RelationTarget` (`enum`): `@ability model` / `@domain relation` / `@layer data`
+- `cqb_core::indexing::symbol::RelationSnapshot` (`struct`): `@ability model` / `@domain relation` / `@layer data`
+- `cqb_core::indexing::symbol::CheckStatus` (`enum`): `@ability analyze, report` / `@domain diagnostic` / `@layer data`
+- `cqb_core::indexing::symbol::DiagnosticLevel` (`enum`): `@ability analyze, report` / `@domain diagnostic` / `@layer data`
+- `cqb_core::indexing::symbol::CheckDiagnostic` (`struct`): `@ability analyze, report` / `@domain diagnostic` / `@layer data`
+- `cqb_core::indexing::symbol::VersionMeta` (`struct`): `@ability report, index` / `@domain index` / `@layer data`
+- `cqb_core::indexing::symbol::VersionInfo` (`struct`): `@ability report, index` / `@domain index` / `@layer data`
+- `cqb_core::indexing::symbol::Snapshot` (`struct`): `@ability report, index` / `@domain index` / `@layer data`
+- `cqb_core::indexing::symbol::SymbolChange` (`enum`): `@ability report, index` / `@domain index, symbol` / `@layer data`
+- `cqb_core::indexing::symbol::RelationChange` (`enum`): `@ability report, index` / `@domain index, relation` / `@layer data`
+- `cqb_core::indexing::symbol::Delta` (`struct`): `@ability report, index` / `@domain index` / `@layer data`
+- `cqb_core::indexing::symbol::IndexRequest` (`enum`): `@ability report, index` / `@domain index` / `@layer data`
+- `cqb_core::indexing::symbol::IndexResponse` (`struct`): `@ability report, index` / `@domain index` / `@layer data`
+- `cqb_core::labels::TrLabel` (`trait`): `@ability model` / `@domain label` / `@layer modeling`
+- `cqb_core::labels::TrUserLabel` (`trait`): `@ability model` / `@domain label` / `@layer modeling`
+- `cqb_core::labels::MetaLabel` (`enum`): `@ability model` / `@domain label` / `@layer modeling`
+- `cqb_core::labels::RoleLabel` (`enum`): `@ability model` / `@domain label` / `@layer modeling`
+- `cqb_core::labels::ArchLabel` (`enum`): `@ability model` / `@domain label` / `@layer modeling`
+- `cqb_core::wire_enum::TrWireName` (`trait`): `@ability model` / `@domain protocol` / `@layer data`
+- `cqb_core::wire_enum::WireStringEncoder_` (`struct`): `@ability model` / `@domain protocol` / `@layer data`
+- `cqb_core::wire_enum::WireStringDecoder_` (`struct`): `@ability model` / `@domain protocol` / `@layer data`
+
+### `cqb_query`
+
+- `cqb_query::adapter::Adapter_` (`struct`): `@ability search` / `@domain query` / `@layer tooling`
+- `cqb_query::error::QueryError` (`struct`): `@ability search` / `@domain query, diagnostic` / `@layer tooling`
+- `cqb_query::schema::FieldSpec` (`struct`): `@ability search` / `@domain query, schema` / `@layer tooling`
+
+### `cqb_rs_scan`
+
+- `cqb_rs_scan::comments::adapter::DocKind` (`enum`): `@ability analyze` / `@domain document, comment` / `@layer syntax`
+- `cqb_rs_scan::comments::adapter::RawDoc` (`struct`): `@ability analyze` / `@domain document, text` / `@layer syntax`
+- `cqb_rs_scan::comments::adapter::DocSink` (`struct`): `@ability analyze` / `@domain document, tag` / `@layer syntax`
+- `cqb_rs_scan::comments::tags::TagError` (`struct`): `@ability analyze` / `@domain tag` / `@layer syntax`
+- `cqb_rs_scan::comments::tags::ParsedTag` (`type_alias`): `@ability analyze` / `@domain tag` / `@layer syntax`
+- `cqb_rs_scan::comments::tags::ParsedTags` (`type_alias`): `@ability analyze` / `@domain tag` / `@layer syntax`
+- `cqb_rs_scan::error::ScanError` (`enum`): `@ability scan, analyze` / `@domain project, directory, path, document, text` / `@layer scanning`
+- `cqb_rs_scan::incremental::GitInfo` (`struct`): `@ability scan` / `@domain git, commit` / `@layer scanning`
+- `cqb_rs_scan::incremental::CheckRun` (`struct`): `@ability scan` / `@domain cargo, diagnostic` / `@layer scanning`
+- `cqb_rs_scan::incremental::CargoLine_` (`struct`): `@ability scan` / `@domain cargo, diagnostic` / `@layer scanning`
+- `cqb_rs_scan::incremental::CompilerMessage_` (`struct`): `@ability scan` / `@domain cargo, diagnostic` / `@layer scanning`
+- `cqb_rs_scan::incremental::MessageSpan_` (`struct`): `@ability scan` / `@domain cargo, diagnostic` / `@layer scanning`
+- `cqb_rs_scan::ScanAlloc` (`type_alias`): `@ability scan, analyze, report` / `@domain allocator` / `@layer scanning`
+- `cqb_rs_scan::Args` (`struct`): `@ability scan, analyze, report` / `@domain command` / `@layer scanning`
+- `cqb_rs_scan::model::Tag` (`struct`): `@ability analyze` / `@domain tag` / `@layer data`
+- `cqb_rs_scan::model::DocBlock` (`struct`): `@ability analyze` / `@domain document` / `@layer data`
+- `cqb_rs_scan::model::DeclTarget` (`struct`): `@ability analyze` / `@domain symbol` / `@layer data`
+- `cqb_rs_scan::model::OutlineItem` (`struct`): `@ability analyze` / `@domain symbol, document` / `@layer data`
+- `cqb_rs_scan::model::LabelHit` (`struct`): `@ability analyze` / `@domain tag, symbol` / `@layer data`
+- `cqb_rs_scan::model::FileFingerprint` (`struct`): `@ability scan` / `@domain file` / `@layer data`
+- `cqb_rs_scan::model::DiagnosticKind` (`enum`): `@ability analyze` / `@domain diagnostic` / `@layer data`
+- `cqb_rs_scan::model::ScanDiagnostic` (`struct`): `@ability analyze` / `@domain diagnostic` / `@layer data`
+- `cqb_rs_scan::model::FileOutline` (`struct`): `@ability analyze` / `@domain file, symbol` / `@layer data`
+- `cqb_rs_scan::model::ScanDelta` (`struct`): `@ability scan, analyze` / `@domain file` / `@layer data`
+- `cqb_rs_scan::model::FileUpdate` (`enum`): `@ability scan` / `@domain file` / `@layer data`
+- `cqb_rs_scan::project::Scanner` (`struct`): `@ability scan, analyze` / `@domain project, source, file` / `@layer scanning`
+- `cqb_rs_scan::scope::CargoManifest_` (`struct`): `@ability scan` / `@domain cargo, project` / `@layer scanning`
+- `cqb_rs_scan::scope::Workspace_` (`struct`): `@ability scan` / `@domain cargo, workspace, project` / `@layer scanning`
+- `cqb_rs_scan::scope::ResolvedScope_` (`struct`): `@ability scan` / `@domain project, directory, path, file` / `@layer scanning`
+- `cqb_rs_scan::span::TextRange` (`struct`): `@ability scan, analyze` / `@domain position` / `@layer data`
+- `cqb_rs_scan::span::SourcePos` (`struct`): `@ability scan, analyze` / `@domain position, line` / `@layer data`
+- `cqb_rs_scan::span::SourcePath` (`struct`): `@ability scan, analyze` / `@domain path, file` / `@layer data`
+- `cqb_rs_scan::span::SourceSpan` (`struct`): `@ability scan, analyze` / `@domain position, source` / `@layer data`
+- `cqb_rs_scan::span::LineIndex` (`struct`): `@ability scan, analyze` / `@domain source, line, position` / `@layer data`
+- `cqb_rs_scan::syntax::full::FileContext` (`struct`): `@ability analyze` / `@domain project, path` / `@layer syntax`
+- `cqb_rs_scan::syntax::full::FullParse` (`struct`): `@ability analyze` / `@domain syntax, symbol, relation` / `@layer syntax`
+- `cqb_rs_scan::syntax::full::TypeCollector_` (`struct`): `@ability analyze` / `@domain syntax, symbol, relation` / `@layer syntax`
+- `cqb_rs_scan::syntax::full::CallCollector_` (`struct`): `@ability analyze` / `@domain syntax, symbol, relation` / `@layer syntax`
+- `cqb_rs_scan::syntax::full::Builder_` (`struct`): `@ability analyze` / `@domain syntax, symbol, relation` / `@layer syntax`
+- `cqb_rs_scan::syntax::quick::SyntaxItem` (`struct`): `@ability scan` / `@domain syntax, source` / `@layer syntax`
+- `cqb_rs_scan::syntax::quick::SyntaxFile` (`struct`): `@ability scan` / `@domain syntax, source, comment` / `@layer syntax`
+- `cqb_rs_scan::syntax::quick::Parsed` (`struct`): `@ability scan` / `@domain syntax` / `@layer syntax`
+- `cqb_rs_scan::syntax::quick::Ctx` (`struct`): `@ability scan` / `@domain syntax` / `@layer syntax`
+- `cqb_rs_scan::syntax::quick::ScopeResult` (`struct`): `@ability scan` / `@domain syntax` / `@layer syntax`
+- `cqb_rs_scan::syntax::token::CommentKind` (`enum`): `@ability scan` / `@domain syntax, comment` / `@layer syntax`
+- `cqb_rs_scan::syntax::token::CommentToken` (`struct`): `@ability scan` / `@domain syntax, comment` / `@layer syntax`
+
+### `cqb_svr`
+
+- `cqb_svr::AppState_` (`struct`): `@ability serve, search` / `@domain index, query` / `@layer service`
+

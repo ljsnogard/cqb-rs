@@ -9,9 +9,7 @@ use cqb_core::indexing::{
 
 use crate::{
     cli::{Args, Command_},
-    client::{
-        decode_json_, encode_json_, find_repo_root_, post_http_, read_json_query_,
-    },
+    client::{find_repo_root_, post_http_, read_json_query_},
 };
 
 /// 转义查询值并加上双引号。
@@ -90,7 +88,7 @@ pub(super) async fn run_async_(args: Args) -> Result<(), String> {
                     offset: args.offset_,
                 }
             };
-            ("/query", encode_json_(&request)?)
+            ("/query", cqb_http::wire::encode_json(&request).map_err(|error| error.to_string())?)
         }
         Command_::Refs(symbol) | Command_::Uses(symbol) | Command_::Calls(symbol) => {
             let command = match &args.command_ {
@@ -106,14 +104,14 @@ pub(super) async fn run_async_(args: Args) -> Result<(), String> {
                 limit: args.limit_,
                 offset: args.offset_,
             };
-            ("/query", encode_json_(&request)?)
+            ("/query", cqb_http::wire::encode_json(&request).map_err(|error| error.to_string())?)
         }
         Command_::History(symbol) => {
             let request = HistoryRequest::<Global> {
                 symbol: AbsString::from_str_in(symbol, Global),
                 revision,
             };
-            ("/history", encode_json_(&request)?)
+            ("/history", cqb_http::wire::encode_json(&request).map_err(|error| error.to_string())?)
         }
         Command_::Deps(symbol) => {
             let mut kinds = Vec::new();
@@ -149,13 +147,13 @@ pub(super) async fn run_async_(args: Args) -> Result<(), String> {
                 },
                 revision,
             };
-            ("/deps", encode_json_(&request)?)
+            ("/deps", cqb_http::wire::encode_json(&request).map_err(|error| error.to_string())?)
         }
         Command_::Schema { .. } => unreachable!(),
     };
     let (status, response_body) = post_http_(&socket, path, &body).await?;
     if !(200u16..300u16).contains(&status) {
-        let message = decode_json_::<ErrorResponse<Global>>(&response_body, Global)
+        let message = cqb_http::wire::decode_json::<ErrorResponse<Global>>(&response_body, Global)
             .map(|response| response.error.as_str().to_string())
             .unwrap_or_else(|_| String::from_utf8_lossy(&response_body).to_string());
         return Err(message);

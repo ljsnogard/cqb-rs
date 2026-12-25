@@ -3,10 +3,6 @@
 use core::alloc::Allocator;
 use std::{alloc::Global, path::Path};
 
-use abs_denco::{
-    driver::sync::{XtReadDecode, XtWriteEncode},
-    message::{DecodeCtx, TrDecode, TrEncode},
-};
 use alloc::vec::Vec;
 use compio::{
     buf::BufResult,
@@ -14,36 +10,6 @@ use compio::{
     net::UnixStream,
 };
 use cqb_core::indexing::{IndexRequest, IndexResponse};
-use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
-
-/// 用 json_denco 把一个协议值编码为 JSON 字节。
-fn encode_json_<T: TrEncode>(value: &T) -> Result<Vec<u8>, String> {
-    let config = JsonFormatConfig::compact_default();
-    let generator = value.encoder_with_ctx(config.message);
-    let mut encoder = JsonEncoder::new(generator, config);
-    let mut out = Vec::new();
-    let mut window = [0u8; 8192usize];
-    out.encode::<T, _>(&mut encoder, &mut window)
-        .map_err(|error| format!("JSON 编码失败：{error}"))?;
-    Ok(out)
-}
-
-/// 用 json_denco 把 JSON 字节解码为协议值，分配器由调用方注入。
-fn decode_json_<T>(bytes: &[u8], alloc: T::Alloc) -> Result<T, String>
-where
-    T: TrDecode,
-    T::Alloc: Allocator + Clone,
-{
-    let config = JsonFormatConfig::compact_default();
-    let parser = T::decoder_with_ctx(DecodeCtx::value(config.message, alloc));
-    let decoder = JsonDecoder::new(parser, config);
-    let mut cursor: &[u8] = bytes;
-    let mut window = [0u8; 8192usize];
-    let decoded: T = cursor
-        .decode(decoder, &mut window)
-        .map_err(|error| format!("JSON 解码失败：{error}"))?;
-    Ok(decoded)
-}
 
 /// 在缓冲区中查找 HTTP 头结束位置。
 fn header_end_(buf: &[u8]) -> Option<usize> {
@@ -141,7 +107,7 @@ pub(crate) async fn send_index_request_<A: Allocator + Clone>(
     socket: &Path,
     request: &IndexRequest<A>,
 ) -> Result<IndexResponse<Global>, String> {
-    let body = encode_json_(request)?;
+    let body = cqb_http::wire::encode_json(request).map_err(|error| error.to_string())?;
     let response_body = post_http_(socket, "/index", &body).await?;
-    decode_json_(&response_body, Global)
+    cqb_http::wire::decode_json(&response_body, Global).map_err(|error| error.to_string())
 }

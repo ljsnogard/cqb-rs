@@ -7,6 +7,9 @@ description = "CQB Service Damon"
 repository = "https://github.com/ljsnogard/cqb-rs"
 
 [dependencies]
+cqb_http = { path = "../cqb_http", default-features = false, features = [
+    "server",
+] }
 abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
     "driver-std",
 ] }

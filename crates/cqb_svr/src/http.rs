@@ -11,7 +11,7 @@ use cidb::{DbError, IndexDb};
 use compio::runtime::spawn_blocking;
 use cqb_core::indexing::ErrorResponse;
 
-use crate::wire;
+use cqb_http::wire;
 
 /// 请求体上限（byte）：足够容纳一次较大的索引快照或增量。
 pub(super) const K_MAX_BODY_BYTES: usize = 64usize * 1024usize * 1024usize;
@@ -31,7 +31,7 @@ pub(super) fn error_response_(status: StatusCode, message: &str) -> Response {
     let response = ErrorResponse {
         error: AbsString::from_str_in(message, Global),
     };
-    match wire::encode_json_(&response) {
+    match wire::encode_json(&response) {
         Ok(body) => json_response_(status, body),
         Err(_) => json_response_(status, b"{\"error\":\"internal error\"}".to_vec()),
     }

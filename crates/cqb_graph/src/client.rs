@@ -8,45 +8,12 @@ use std::{
     path::PathBuf,
 };
 
-use abs_denco::{
-    driver::sync::{XtReadDecode, XtWriteEncode},
-    message::{DecodeCtx, TrDecode, TrEncode},
-};
 use abs_str::String as AbsString;
 use cqb_core::indexing::{
     ErrorResponse, QueryRequest, QueryResponse, QueryResult, RelationHit, SymbolSnapshot,
 };
-use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 
 use crate::Result_;
-
-/// 使用 json_denco 编码协议请求体。
-fn encode_json_<T: TrEncode>(value_: &T) -> std::result::Result<Vec<u8>, String> {
-    let config = JsonFormatConfig::compact_default();
-    let generator = value_.encoder_with_ctx(config.message);
-    let mut encoder = JsonEncoder::new(generator, config);
-    let mut out = Vec::new();
-    let mut window = [0u8; 8192usize];
-    out.encode::<T, _>(&mut encoder, &mut window)
-        .map_err(|error| format!("JSON 编码失败：{error}"))?;
-    Ok(out)
-}
-
-/// 使用 json_denco 解码协议响应体。
-fn decode_json_<T>(bytes_: &[u8], alloc_: T::Alloc) -> std::result::Result<T, String>
-where
-    T: TrDecode,
-    T::Alloc: core::alloc::Allocator + Clone,
-{
-    let config = JsonFormatConfig::compact_default();
-    let parser = T::decoder_with_ctx(DecodeCtx::value(config.message, alloc_));
-    let decoder = JsonDecoder::new(parser, config);
-    let mut cursor = bytes_;
-    let mut window = [0u8; 8192usize];
-    cursor
-        .decode(decoder, &mut window)
-        .map_err(|error| format!("JSON 解码失败：{error}"))
-}
 
 /// 在响应缓冲区中定位 HTTP 头部结束标记。
 fn header_end_(buf_: &[u8]) -> Option<usize> {
@@ -177,15 +144,15 @@ impl Client_ {
             limit: Some(limit_),
             offset: Some(offset_),
         };
-        let body = encode_json_(&request)?;
+        let body = cqb_http::wire::encode_json(&request)?;
         let (status, response) = self.post_("/query", &body)?;
         if !(200u16..300u16).contains(&status) {
-            let message = decode_json_::<ErrorResponse<Global>>(&response, Global)
+            let message = cqb_http::wire::decode_json::<ErrorResponse<Global>>(&response, Global)
                 .map(|response| response.error.as_str().to_string())
                 .unwrap_or_else(|_| String::from_utf8_lossy(&response).to_string());
             return Err(message.into());
         }
-        let response = decode_json_::<QueryResponse<Global>>(&response, Global)?;
+        let response = cqb_http::wire::decode_json::<QueryResponse<Global>>(&response, Global)?;
         Ok(response)
     }
 }

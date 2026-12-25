@@ -24,14 +24,13 @@ use crate::{
         K_MAX_BODY_BYTES, blocking_db_, db_error_response_, error_response_, json_response_,
     },
     jobs::AnalysisJobs_,
-    wire,
 };
 
 /// `POST /index`：应用 rs_scan 提交的快照或增量。
 async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response {
-    let request: IndexRequest<Global> = match wire::decode_json_(&body[..], Global) {
+    let request: IndexRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     let result = match request {
         IndexRequest::Snapshot(snapshot) => {
@@ -42,9 +41,9 @@ async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response 
         }
     };
     match result {
-        Ok(response) => match wire::encode_json_(&response) {
+        Ok(response) => match cqb_http::wire::encode_json(&response) {
             Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }
@@ -52,9 +51,9 @@ async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response 
 
 /// `POST /query`：解析文本查询或直接接收 `QuerySpec`，返回当前/历史版本结果。
 async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response {
-    let request: QueryRequest<Global> = match wire::decode_json_(&body[..], Global) {
+    let request: QueryRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     let (mut spec, original_query) = match (request.query, request.spec) {
         (Some(text), None) => {
@@ -92,9 +91,9 @@ async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response 
     match blocking_db_(state.db_.clone(), move |db| db.search(spec)).await {
         Ok(mut response) => {
             response.query = original_query;
-            match wire::encode_json_(&response) {
+            match cqb_http::wire::encode_json(&response) {
                 Ok(body) => json_response_(StatusCode::OK, body),
-                Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+                Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
             }
         }
         Err(error) => db_error_response_(error),
@@ -103,14 +102,14 @@ async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response 
 
 /// `POST /history`：查询一个符号跨版本的历史。
 async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Response {
-    let request: HistoryRequest<Global> = match wire::decode_json_(&body[..], Global) {
+    let request: HistoryRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     match blocking_db_(state.db_.clone(), move |db| db.history(request)).await {
-        Ok(response) => match wire::encode_json_(&response) {
+        Ok(response) => match cqb_http::wire::encode_json(&response) {
             Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }
@@ -118,14 +117,14 @@ async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Respons
 
 /// `POST /deps`：查询任意度数的依赖路径（最短度数 BFS，支持方向、种类、深度与外部 crate）。
 async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
-    let request: DepsRequest<Global> = match wire::decode_json_(&body[..], Global) {
+    let request: DepsRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
-        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     match blocking_db_(state.db_.clone(), move |db| db.deps(request)).await {
-        Ok(response) => match wire::encode_json_(&response) {
+        Ok(response) => match cqb_http::wire::encode_json(&response) {
             Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }
@@ -134,9 +133,9 @@ async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
 /// `GET /health`：返回当前版本、索引状态与符号/关系数。
 async fn handle_health_(State(state): State<AppState_>) -> Response {
     match blocking_db_(state.db_.clone(), move |db| db.health()).await {
-        Ok(response) => match wire::encode_json_(&response) {
+        Ok(response) => match cqb_http::wire::encode_json(&response) {
             Ok(body) => json_response_(StatusCode::OK, body),
-            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         },
         Err(error) => db_error_response_(error),
     }

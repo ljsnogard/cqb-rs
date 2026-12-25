@@ -10,7 +10,6 @@ mod handlers;
 mod http;
 mod jobs;
 mod util;
-mod wire;
 
 use std::{
     fs,

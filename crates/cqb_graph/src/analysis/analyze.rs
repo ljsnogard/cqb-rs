@@ -10,7 +10,7 @@ use crate::{
         induced_components_, strongly_connected_,
     },
     contract::{
-        Analysis_, ArchContract_, ExternalDepsAgg_, Violation_, is_analysis_kind_,
+        Analysis_, ArchContract_, Violation_, is_analysis_kind_,
         is_contract_kind_, is_signature_kind_,
     },
     graph::{EdgeData_, TypeNode_},
@@ -18,8 +18,10 @@ use crate::{
 };
 
 use super::{
+    clusters::build_cluster_values_,
     context::GraphView_,
-    prepare::{Prepared_, prepare_graph_},
+    dsm::{DsmSection_, build_dsm_},
+    prepare::prepare_graph_,
 };
 
 /// 执行架构分析并生成 JSON 报告（不含顶层 schema/summary/contract）。
@@ -35,184 +37,31 @@ pub(crate) fn analyze_graph_(
     let project_nodes = view.project_nodes_.as_slice();
     let dense_of = view.dense_of_.as_slice();
     let node_path = |dense: usize| view.node_path_(dense);
-    let Prepared_ {
-        directed_: directed,
-        undirected_: undirected,
-        weighted_pair_count_: weighted_pair_count,
-        weighted_adj_: weighted_adj,
-        cochange_pairs_: cochange_pairs,
-        similarity_values_: similarity_values,
-        sccs_: sccs,
-        clusters_: clusters,
-        cluster_of_: cluster_of,
-        cluster_ids_: cluster_ids,
-        modularity_: modularity,
-        scc_of_: scc_of,
-        scc_values_: scc_values,
-    } = prepare_graph_(&view, params_, cochange_commits_);
+    let prepared = prepare_graph_(&view, params_, cochange_commits_);
+    let directed = prepared.directed_.as_slice();
+    let undirected = prepared.undirected_.as_slice();
+    let weighted_pair_count = prepared.weighted_pair_count_;
+    let weighted_adj = prepared.weighted_adj_.as_slice();
+    let cochange_pairs = &prepared.cochange_pairs_;
+    let similarity_values = &prepared.similarity_values_;
+    let sccs = &prepared.sccs_;
+    let clusters = &prepared.clusters_;
+    let cluster_of = prepared.cluster_of_.as_slice();
+    let cluster_ids = &prepared.cluster_ids_;
+    let modularity = prepared.modularity_;
+    let scc_of = prepared.scc_of_.as_slice();
+    let scc_values = &prepared.scc_values_;
 
-    let mut cluster_values = Vec::new();
-    let mut domain_candidates = Vec::new();
-    for (cluster_index, cluster) in clusters.iter().enumerate() {
-        let members: Vec<String> = cluster.iter().map(|&member| node_path(member)).collect();
-        let mut layers = BTreeSet::new();
-        let mut domains = BTreeSet::new();
-        let mut abilities = BTreeSet::new();
-        for &member in cluster {
-            let node = &nodes_[project_nodes[member]];
-            if let Some(layer) = &node.layer_ {
-                layers.insert(layer.clone());
-            }
-            if let Some(domain) = &node.domain_ {
-                domains.insert(domain.clone());
-            }
-            if let Some(ability) = &node.ability_ {
-                abilities.insert(ability.clone());
-            }
-        }
-        let mut internal_edges: BTreeMap<String, u64> = BTreeMap::new();
-        for edge in edges_ {
-            if !is_analysis_kind_(edge.kind_) {
-                continue;
-            }
-            let Some(src) = dense_of.get(edge.src_).copied() else {
-                continue;
-            };
-            let Some(dst) = dense_of.get(edge.dst_).copied() else {
-                continue;
-            };
-            if src != usize::MAX
-                && dst != usize::MAX
-                && cluster_of[src] == cluster_index
-                && cluster_of[dst] == cluster_index
-            {
-                *internal_edges.entry(edge.kind_.name().to_string()).or_insert(0u64) +=
-                    edge.count_;
-            }
-        }
-        let layers: Vec<String> = layers.into_iter().collect();
-        let domains: Vec<String> = domains.into_iter().collect();
-        let abilities: Vec<String> = abilities.into_iter().collect();
-        cluster_values.push(json!({
-            "id": cluster_ids[cluster_index],
-            "size": cluster.len(),
-            "members": members,
-            "layers": layers,
-            "domains": domains,
-            "abilities": abilities,
-            "internal_edges": internal_edges,
-        }));
-        domain_candidates.push(json!({
-            "id": format!("domain-candidate-{}", cluster_index + 1usize),
-            "cluster": cluster_ids[cluster_index],
-            "size": cluster.len(),
-            "members": members,
-            "layers": layers,
-            "domains": domains,
-        }));
-    }
+    let (cluster_values, domain_candidates) = build_cluster_values_(&view, &prepared);
 
-    // 类型级稀疏 DSM 与簇级 DSM。
-    let mut dsm_edges: BTreeMap<(String, String), BTreeMap<String, u64>> = BTreeMap::new();
-    let mut cluster_matrix_counts: BTreeMap<(usize, usize), BTreeMap<String, u64>> =
-        BTreeMap::new();
-    let mut fan_in = vec![0u64; dense_count];
-    let mut fan_out = vec![0u64; dense_count];
-    let mut external_out: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); dense_count];
-    let mut external_dependencies: ExternalDepsAgg_ = BTreeMap::new();
-    for edge in edges_ {
-        let src_dense = dense_of.get(edge.src_).copied().unwrap_or(usize::MAX);
-        let dst_dense = dense_of.get(edge.dst_).copied().unwrap_or(usize::MAX);
-        if src_dense != usize::MAX && dst_dense != usize::MAX {
-            if !is_analysis_kind_(edge.kind_) {
-                continue;
-            }
-            if src_dense != dst_dense {
-                fan_out[src_dense] += edge.count_;
-                fan_in[dst_dense] += edge.count_;
-            }
-            *dsm_edges
-                .entry((node_path(src_dense), node_path(dst_dense)))
-                .or_default()
-                .entry(edge.kind_.name().to_string())
-                .or_insert(0u64) += edge.count_;
-            *cluster_matrix_counts
-                .entry((cluster_of[src_dense], cluster_of[dst_dense]))
-                .or_default()
-                .entry(edge.kind_.name().to_string())
-                .or_insert(0u64) += edge.count_;
-        } else if src_dense != usize::MAX
-            && dst_dense == usize::MAX
-            && !nodes_[edge.src_].external_
-            && nodes_[edge.dst_].external_
-        {
-            let crate_name = nodes_[edge.dst_].name_.clone();
-            *external_out[src_dense].entry(crate_name.clone()).or_insert(0u64) +=
-                edge.count_;
-            let entry = external_dependencies
-                .entry(crate_name)
-                .or_insert_with(|| (0u64, BTreeSet::new(), BTreeMap::new()));
-            entry.0 += edge.count_;
-            entry.1.insert(node_path(src_dense));
-            *entry
-                .2
-                .entry(edge.kind_.name().to_string())
-                .or_insert(0u64) += edge.count_;
-        }
-    }
-    let project_paths: Vec<String> = (0..dense_count).map(node_path).collect();
-    let mut sorted_paths = project_paths.clone();
-    sorted_paths.sort();
-    let dsm_edge_values: Vec<Value> = dsm_edges
-        .into_iter()
-        .map(|((source, target), counts)| {
-            let total: u64 = counts.values().copied().sum();
-            json!({
-                "source": source,
-                "target": target,
-                "total": total,
-                "counts": counts,
-            })
-        })
-        .collect();
-    let cluster_count = clusters.len();
-    let mut matrix = vec![vec![0u64; cluster_count]; cluster_count];
-    let mut cluster_edge_values = Vec::new();
-    for ((from, to), counts) in &cluster_matrix_counts {
-        let total: u64 = counts.values().copied().sum();
-        matrix[*from][*to] = total;
-        cluster_edge_values.push(json!({
-            "source": cluster_ids[*from],
-            "target": cluster_ids[*to],
-            "total": total,
-            "counts": counts,
-        }));
-    }
-    let fan_in_out_values: Vec<Value> = (0..dense_count)
-        .map(|dense| {
-            let node = &nodes_[project_nodes[dense]];
-            json!({
-                "type": node.full_path_,
-                "layer": node.layer_,
-                "domain": node.domain_,
-                "ability": node.ability_,
-                "fan_in": fan_in[dense],
-                "fan_out": fan_out[dense],
-                "external_out": external_out[dense],
-            })
-        })
-        .collect();
-    let external_dependency_values: Vec<Value> = external_dependencies
-        .into_iter()
-        .map(|(crate_name, (count, sources, kinds))| {
-            json!({
-                "crate": crate_name,
-                "count": count,
-                "sources": sources.into_iter().collect::<Vec<_>>(),
-                "kinds": kinds,
-            })
-        })
-        .collect();
+    let DsmSection_ {
+        dsm_edge_values_: dsm_edge_values,
+        sorted_paths_: sorted_paths,
+        matrix_: matrix,
+        cluster_edge_values_: cluster_edge_values,
+        fan_in_out_values_: fan_in_out_values,
+        external_dependency_values_: external_dependency_values,
+    } = build_dsm_(&view, &prepared);
 
     // 层方向与垂直流：基于签名依赖。
     let mut layer_edge_counts: BTreeMap<(String, String), (u64, BTreeMap<String, u64>)> =
@@ -941,7 +790,7 @@ pub(crate) fn analyze_graph_(
 
     // 入口到出口的路径与 ability 候选。
     let mut in_degree = vec![0usize; dense_count];
-    for nexts in &directed {
+    for nexts in directed {
         for &dst in nexts {
             in_degree[dst] += 1usize;
         }

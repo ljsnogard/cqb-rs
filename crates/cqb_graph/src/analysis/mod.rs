@@ -1,7 +1,9 @@
 //! cqb_graph 的架构分析。
 
 mod analyze;
+mod clusters;
 mod context;
+mod dsm;
 mod prepare;
 mod sarif;
 

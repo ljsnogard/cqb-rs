@@ -23,6 +23,9 @@
 
 ## 五版 layer 词表（8 个按问题命名的层）
 
+标签值必须是合法标识符，因此层名用下划线连接；本版每个名字由“问题概念 + `_layer`”
+组成（例如 `acquisition_layer` 即源码采集层），不再包含 crate 或 ability 名。
+
 | layer | 阶段/分支 | 解决的问题 | 贡献 crate | 作用域 | ability | 依赖的下层 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `model_layer` | 共享底座 L0 | 定义所有层共用的标签词表、符号/关系/查询协议、版本与历史模型 | `cqb_core` | **项目共有** | 多 ability 共用（model/search/report/indexing/analyze/scan） | 无 |

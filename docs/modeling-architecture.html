@@ -60,7 +60,7 @@
 <main>
   <h1>CQB-rs 分层架构（按问题划分 Layer；Ability × Layer）</h1>
   <p class="lead">
-    Layer 按“解决什么问题”命名，不再拼接 crate 与 ability：共享底座 <code>model_layer</code> 之上分为
+    Layer 按“解决什么问题”命名，不再拼接 crate 与 ability（标签需为合法标识符，故层名用下划线连接，格式为“问题概念 + <code>_layer</code>”）：共享底座 <code>model_layer</code> 之上分为
     A 扫描分支（acquisition → semantic → reporting）和 B 索引/查询分支（persistence → query → service / client）。
     两条分支是并列的，<code>service_layer</code> 与 <code>reporting_layer</code> 不在同一竖线上互为上下层；
     cqb_svr 启动 rs_scan、rs_scan 上报 <code>/index</code>、CLI 访问 UDS 都是运行时交互，单独列在图上方。

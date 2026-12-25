@@ -1,12 +1,12 @@
 //! cqb_graph 的异步分析任务客户端：提交、轮询并下载报告。
 
-use std::fs;
+use std::{fs, path::Path, time::Duration};
 
+use cqb_http::client::UdsClient;
 use serde_json::{Value, json};
 
 use crate::{
     Result_,
-    client::Client_,
     options::{Options_, ReportFormat_},
     params::{AnalysisParams_, params_value_},
 };
@@ -24,10 +24,31 @@ pub(super) fn error_message_(body_: &[u8]) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(body_).to_string())
 }
 
+/// 读取已完成任务的结果 JSON/SARIF 字节。
+async fn fetch_result_(
+    client_: &UdsClient,
+    job_id_: &str,
+    format_: &str,
+) -> Result_<Vec<u8>> {
+    let response = client_
+        .get(&format!("/analysis/jobs/{job_id_}/result?format={format_}"))
+        .await?;
+    if !(200u16..300u16).contains(&response.status) {
+        return Err(format!(
+            "读取分析结果失败（HTTP {}）：{}",
+            response.status,
+            error_message_(&response.body)
+        )
+        .into());
+    }
+    Ok(response.body)
+}
+
 /// 作为推荐客户端，向 cqb_svr 提交异步分析任务、轮询并下载结果。
-pub(super) fn run_async_report_(
+pub(super) async fn run_async_report_(
     options_: &Options_,
     params_: &AnalysisParams_,
+    socket_: &Path,
 ) -> Result_<()> {
     let Some(report_path) = options_.report_.as_ref() else {
         return Err("--async 需要 --report".into());
@@ -48,16 +69,17 @@ pub(super) fn run_async_report_(
         "contract": contract_value,
     });
     let body = serde_json::to_vec(&request)?;
-    let client = Client_::new_(options_.socket_.clone(), None);
-    let (status, response) = client.post_("/analysis/jobs", &body)?;
-    if !(200u16..300u16).contains(&status) {
+    let client = UdsClient::new(socket_);
+    let response = client.post("/analysis/jobs", &body).await?;
+    if !(200u16..300u16).contains(&response.status) {
         return Err(format!(
-            "提交分析任务失败（HTTP {status}）：{}",
-            error_message_(&response)
+            "提交分析任务失败（HTTP {}）：{}",
+            response.status,
+            error_message_(&response.body)
         )
         .into());
     }
-    let submitted: Value = serde_json::from_slice(&response)
+    let submitted: Value = serde_json::from_slice(&response.body)
         .map_err(|error| format!("解析分析任务响应失败：{error}"))?;
     let Some(job_id) = submitted
         .get("job_id")
@@ -86,32 +108,21 @@ pub(super) fn run_async_report_(
                 .into());
             }
             _ => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                let (code, body) = client.get_(&format!("/analysis/jobs/{job_id}"))?;
-                if !(200u16..300u16).contains(&code) {
+                compio::time::sleep(Duration::from_millis(100)).await;
+                let response = client.get(&format!("/analysis/jobs/{job_id}")).await?;
+                if !(200u16..300u16).contains(&response.status) {
                     return Err(format!(
-                        "查询分析任务失败（HTTP {code}）：{}",
-                        error_message_(&body)
+                        "查询分析任务失败（HTTP {}）：{}",
+                        response.status,
+                        error_message_(&response.body)
                     )
                     .into());
                 }
-                current = serde_json::from_slice(&body)
+                current = serde_json::from_slice(&response.body)
                     .map_err(|error| format!("解析任务状态失败：{error}"))?;
             }
         }
     }
-    let fetch = |format_: &str| -> Result_<Vec<u8>> {
-        let (code, body) =
-            client.get_(&format!("/analysis/jobs/{job_id}/result?format={format_}"))?;
-        if !(200u16..300u16).contains(&code) {
-            return Err(format!(
-                "读取分析结果失败（HTTP {code}）：{}",
-                error_message_(&body)
-            )
-            .into());
-        }
-        Ok(body)
-    };
     if let Some(parent) = report_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -120,14 +131,14 @@ pub(super) fn run_async_report_(
     let sarif_path = report_path.with_extension("sarif");
     match options_.format_ {
         ReportFormat_::Json => {
-            fs::write(report_path, fetch("json")?)?;
+            fs::write(report_path, fetch_result_(&client, &job_id, "json").await?)?;
         }
         ReportFormat_::Sarif => {
-            fs::write(report_path, fetch("sarif")?)?;
+            fs::write(report_path, fetch_result_(&client, &job_id, "sarif").await?)?;
         }
         ReportFormat_::Both => {
-            fs::write(report_path, fetch("json")?)?;
-            fs::write(&sarif_path, fetch("sarif")?)?;
+            fs::write(report_path, fetch_result_(&client, &job_id, "json").await?)?;
+            fs::write(&sarif_path, fetch_result_(&client, &job_id, "sarif").await?)?;
         }
     }
     eprintln!(

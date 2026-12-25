@@ -47,7 +47,7 @@ pub(super) enum ReportFormat_ {
 /// @domain analysis
 /// @layer analysis_layer
 pub(super) struct Options_ {
-    pub(super) socket_: PathBuf,
+    pub(super) socket_: Option<PathBuf>,
     pub(super) output_: PathBuf,
     pub(super) layout_: LayoutMode_,
     pub(super) color_by_: ColorBy_,
@@ -61,23 +61,9 @@ pub(super) struct Options_ {
     pub(super) async_: bool,
 }
 
-/// 找出仓库根目录，以便默认定位 `.cqb/cqb_svr.http.uds`。
-pub(super) fn find_repo_root_() -> PathBuf {
-    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut dir = current.clone();
-    loop {
-        if dir.join(".git").exists() {
-            return dir;
-        }
-        if !dir.pop() {
-            return current;
-        }
-    }
-}
-
 /// 解析命令行选项。
 pub(super) fn parse_options_() -> std::result::Result<Options_, String> {
-    let mut socket = find_repo_root_().join(".cqb/cqb_svr.http.uds");
+    let mut socket = None;
     let mut output = PathBuf::from("type-graph.svg");
     let mut layout = LayoutMode_::Architecture;
     let mut color_by = ColorBy_::Kind;
@@ -93,7 +79,10 @@ pub(super) fn parse_options_() -> std::result::Result<Options_, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" => {
-                socket = PathBuf::from(args.next().ok_or_else(|| "--socket 缺少数值".to_string())?);
+                socket = Some(PathBuf::from(
+                    args.next()
+                        .ok_or_else(|| "--socket 缺少数值".to_string())?,
+                ));
             }
             "--output" => {
                 output = PathBuf::from(args.next().ok_or_else(|| "--output 缺少数值".to_string())?);

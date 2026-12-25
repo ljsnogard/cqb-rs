@@ -751,6 +751,7 @@ version = "0.1.0"
 dependencies = [
  "abs_denco",
  "abs_str",
+ "compio",
  "cqb_core",
  "cqb_http",
  "json_denco",

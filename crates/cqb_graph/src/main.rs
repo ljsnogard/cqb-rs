@@ -35,7 +35,7 @@ use architecture_layout::layout_architecture_;
 use layout::layout_radial_;
 use render::render_svg_;
 use render_arch::render_architecture_svg_;
-use options::{LayoutMode_, ReportFormat_, find_repo_root_, parse_options_};
+use options::{LayoutMode_, ReportFormat_, parse_options_};
 use params::{cluster_name_, params_value_};
 
 /// 分析/抓取流程的简化结果类型。
@@ -45,7 +45,7 @@ use params::{cluster_name_, params_value_};
 /// @layer analysis_layer
 type Result_<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn run_() -> Result_<()> {
+async fn run_async_() -> Result_<()> {
     let options = match parse_options_() {
         Ok(options) => options,
         Err(message) => {
@@ -57,20 +57,28 @@ fn run_() -> Result_<()> {
         }
     };
     let params = load_params_(options.params_.as_ref(), options.cluster_)?;
+    let root = match cqb_http::path::find_repo_root().await {
+        Ok(root) => root,
+        Err(_) => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+    };
+    let socket = options
+        .socket_
+        .clone()
+        .unwrap_or_else(|| cqb_http::path::uds_path(&root));
     if options.async_ {
         if options.report_.is_none() {
             return Err("--async 需要同时提供 --report".into());
         }
-        return run_async_report_(&options, &params);
+        return run_async_report_(&options, &params, &socket).await;
     }
-    let client = Client_::new_(options.socket_.clone(), options.rev_.clone());
-    let symbols = fetch_symbols_(&client)?;
+    let client = Client_::new_(socket, options.rev_.clone());
+    let symbols = fetch_symbols_(&client).await?;
     eprintln!("cqb_graph: symbols={}", symbols.len());
-    let relations = fetch_relations_(&client, &symbols)?;
+    let relations = fetch_relations_(&client, &symbols).await?;
     let (mut nodes, edges, mut stats) = build_graph_(&symbols, &relations);
     let contract = load_contract_(options.contract_.as_ref())?;
     let (git_commits, cochange_error) = if params.cochange_commits_ > 0usize {
-        collect_git_cochange_commits_(&find_repo_root_(), params.cochange_commits_)
+        collect_git_cochange_commits_(&root, params.cochange_commits_)
     } else {
         (Vec::new(), None)
     };
@@ -220,7 +228,14 @@ fn run_() -> Result_<()> {
 
 /// 程序入口。
 fn main() -> ExitCode {
-    match run_() {
+    let runtime = match compio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("cqb_graph: 创建 compio 运行时失败：{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run_async_()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("cqb_graph: {error}");

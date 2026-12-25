@@ -9,7 +9,7 @@ use cqb_core::indexing::{
 
 use crate::{
     cli::{Args, Command_},
-    client::{find_repo_root_, post_http_, read_json_query_},
+    client::{read_json_query_, repo_root_},
 };
 
 /// 转义查询值并加上双引号。
@@ -53,13 +53,17 @@ pub(super) async fn run_async_(args: Args) -> Result<(), String> {
         }
         return Ok(());
     }
-    let socket = args.socket_.clone().unwrap_or_else(|| {
-        args.root_
-            .clone()
-            .unwrap_or_else(find_repo_root_)
-            .join(".cqb")
-            .join("cqb_svr.http.uds")
-    });
+    let socket = match args.socket_.clone() {
+        Some(socket) => socket,
+        None => {
+            let root = match args.root_.clone() {
+                Some(root) => root,
+                None => repo_root_().await,
+            };
+            cqb_http::path::uds_path(&root)
+        }
+    };
+    let client = cqb_http::client::UdsClient::new(&socket);
     let revision = args
         .rev_
         .as_deref()
@@ -151,7 +155,11 @@ pub(super) async fn run_async_(args: Args) -> Result<(), String> {
         }
         Command_::Schema { .. } => unreachable!(),
     };
-    let (status, response_body) = post_http_(&socket, path, &body).await?;
+    let response = client
+        .post(path, &body)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (status, response_body) = (response.status, response.body);
     if !(200u16..300u16).contains(&status) {
         let message = cqb_http::wire::decode_json::<ErrorResponse<Global>>(&response_body, Global)
             .map(|response| response.error.as_str().to_string())

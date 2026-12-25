@@ -4,8 +4,8 @@ use abs_str::String as AbsString;
 use cqb_core::indexing::{
     DeclKind, Delta, HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField,
     QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit, RelationKind,
-    RelationQuery, RelationTarget, SourceSpan, SymbolHistoryEntry, SymbolHit, SymbolSnapshot,
-    parse_tag_filter, delta_from_snapshots,
+    RelationQuery, RelationResolution, RelationTarget, SourceSpan, SymbolHistoryEntry, SymbolHit,
+    SymbolSnapshot, parse_tag_filter, delta_from_snapshots,
 };
 use turso::Value as SqlValue;
 
@@ -234,19 +234,74 @@ fn relation_field_expr_(
     prefix: bool,
     params: &mut Params_,
 ) -> Result<String, DbError> {
-    let (kinds, incoming): (&[RelationKind], bool) = match field {
+    match field {
+        QueryField::Resolution => {
+            let resolution = RelationResolution::parse_name(value).ok_or_else(|| {
+                DbError::InvalidQuery(format!("未知关系解析状态：{value}"))
+            })?;
+            let placeholder = push_text_(params, resolution.name());
+            return Ok(format!(
+                "COALESCE((r.resolution = {placeholder}), 0)"
+            ));
+        }
+        QueryField::External => {
+            let external = match value {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(DbError::InvalidQuery(format!(
+                        "external 字段只接受 true/false：{value}"
+                    )));
+                }
+            };
+            let placeholder = push_text_(params, "external");
+            let sql =
+                format!("(r.target_kind = 'external' AND r.resolution = {placeholder})");
+            return Ok(if external {
+                format!("COALESCE(({sql}), 0)")
+            } else {
+                format!("COALESCE((NOT {sql}), 0)")
+            });
+        }
+        QueryField::RelationKind => {
+            let kind = RelationKind::parse_name(value)
+                .ok_or_else(|| DbError::InvalidQuery(format!("未知关系种类：{value}")))?;
+            let placeholder = push_text_(params, kind.name());
+            return Ok(format!("COALESCE((r.kind = {placeholder}), 0)"));
+        }
+        _ => {}
+    }
+    let (kinds, incoming, semantic): (&[RelationKind], bool, bool) = match field {
         QueryField::References => (
             &[RelationKind::Uses, RelationKind::Calls, RelationKind::TypeRef],
+            false,
             false,
         ),
         QueryField::ReferencedBy => (
             &[RelationKind::Uses, RelationKind::Calls, RelationKind::TypeRef],
             true,
+            false,
         ),
-        QueryField::Calls => (&[RelationKind::Calls], false),
-        QueryField::CalledBy => (&[RelationKind::Calls], true),
-        QueryField::Implements => (&[RelationKind::Impl], true),
-        QueryField::ImplementedBy => (&[RelationKind::Impl], false),
+        QueryField::Calls => (&[RelationKind::Calls], false, false),
+        QueryField::CalledBy => (&[RelationKind::Calls], true, false),
+        QueryField::Implements => (&[RelationKind::Impl], true, false),
+        QueryField::ImplementedBy => (&[RelationKind::Impl], false, false),
+        QueryField::Contains => (&[RelationKind::TypeContains], false, true),
+        QueryField::ContainedBy => (&[RelationKind::TypeContains], true, true),
+        QueryField::Depends => (
+            &[RelationKind::SignatureDepends, RelationKind::TypeDepends],
+            false,
+            true,
+        ),
+        QueryField::DependedBy => (
+            &[RelationKind::SignatureDepends, RelationKind::TypeDepends],
+            true,
+            true,
+        ),
+        QueryField::Nests => (&[RelationKind::Contains], false, false),
+        QueryField::NestedBy => (&[RelationKind::Contains], true, false),
+        QueryField::ExternalDepends => (&[RelationKind::ExternalDepends], false, true),
+        QueryField::ExternalDependedBy => (&[RelationKind::ExternalDepends], true, true),
         _ => {
             return Err(DbError::InvalidQuery(format!(
                 "字段 {} 不是关系字段",
@@ -264,7 +319,14 @@ fn relation_field_expr_(
     } else {
         subject_match_(params, "s", value, prefix)
     };
-    Ok(format!("COALESCE((({kind_sql}) AND {subject_sql}), 0)"))
+    let mut sql = format!("(({kind_sql}) AND {subject_sql}");
+    if semantic {
+        let unresolved =
+            push_text_(params, RelationResolution::Unresolved.name());
+        sql.push_str(&format!(" AND r.resolution <> {unresolved}"));
+    }
+    sql.push(')');
+    Ok(format!("COALESCE(({sql}), 0)"))
 }
 
 impl WorkerState_ {
@@ -482,24 +544,79 @@ impl WorkerState_ {
 
     /// 执行关系查询。
     pub(crate) fn relations_(&self, query: &RelationQuery) -> Result<QueryResponse, DbError> {
-        let field = match (query.direction, query.kind) {
-            (RelationDirection::Outgoing, None) => QueryField::References,
-            (RelationDirection::Incoming, None) => QueryField::ReferencedBy,
-            (RelationDirection::Outgoing, Some(RelationKind::Calls)) => QueryField::Calls,
-            (RelationDirection::Incoming, Some(RelationKind::Calls)) => QueryField::CalledBy,
-            (RelationDirection::Outgoing, Some(RelationKind::Impl)) => QueryField::ImplementedBy,
-            (RelationDirection::Incoming, Some(RelationKind::Impl)) => QueryField::Implements,
-            (RelationDirection::Outgoing, Some(_)) => QueryField::References,
-            (RelationDirection::Incoming, Some(_)) => QueryField::ReferencedBy,
+        let (field, exact_kind) = match (query.direction, query.kind) {
+            (RelationDirection::Outgoing, None) => (QueryField::References, None),
+            (RelationDirection::Incoming, None) => (QueryField::ReferencedBy, None),
+            (RelationDirection::Outgoing, Some(RelationKind::Calls)) => {
+                (QueryField::Calls, None)
+            }
+            (RelationDirection::Incoming, Some(RelationKind::Calls)) => {
+                (QueryField::CalledBy, None)
+            }
+            (RelationDirection::Outgoing, Some(RelationKind::Impl)) => {
+                (QueryField::ImplementedBy, None)
+            }
+            (RelationDirection::Incoming, Some(RelationKind::Impl)) => {
+                (QueryField::Implements, None)
+            }
+            (RelationDirection::Outgoing, Some(RelationKind::TypeContains)) => {
+                (QueryField::Contains, None)
+            }
+            (RelationDirection::Incoming, Some(RelationKind::TypeContains)) => {
+                (QueryField::ContainedBy, None)
+            }
+            (RelationDirection::Outgoing, Some(RelationKind::SignatureDepends)) => {
+                (QueryField::Depends, Some(RelationKind::SignatureDepends))
+            }
+            (RelationDirection::Incoming, Some(RelationKind::SignatureDepends)) => {
+                (QueryField::DependedBy, Some(RelationKind::SignatureDepends))
+            }
+            (RelationDirection::Outgoing, Some(RelationKind::TypeDepends)) => {
+                (QueryField::Depends, Some(RelationKind::TypeDepends))
+            }
+            (RelationDirection::Incoming, Some(RelationKind::TypeDepends)) => {
+                (QueryField::DependedBy, Some(RelationKind::TypeDepends))
+            }
+            (RelationDirection::Outgoing, Some(RelationKind::ExternalDepends)) => {
+                (QueryField::ExternalDepends, None)
+            }
+            (RelationDirection::Incoming, Some(RelationKind::ExternalDepends)) => {
+                (QueryField::ExternalDependedBy, None)
+            }
+            (RelationDirection::Outgoing, Some(RelationKind::Contains)) => {
+                (QueryField::Nests, None)
+            }
+            (RelationDirection::Incoming, Some(RelationKind::Contains)) => {
+                (QueryField::NestedBy, None)
+            }
+            (RelationDirection::Outgoing, Some(kind)) => {
+                (QueryField::References, Some(kind))
+            }
+            (RelationDirection::Incoming, Some(kind)) => {
+                (QueryField::ReferencedBy, Some(kind))
+            }
         };
-        let nodes = vec![QueryExpr::Field {
+        let mut nodes = vec![QueryExpr::Field {
             field,
             value: query.symbol.clone(),
             prefix: false,
         }];
+        let root = if let Some(kind) = exact_kind {
+            nodes.push(QueryExpr::Field {
+                field: QueryField::RelationKind,
+                value: AbsString::from_str_in(kind.name(), std::alloc::Global),
+                prefix: false,
+            });
+            nodes.push(QueryExpr::And {
+                children: vec![0u32, 1u32],
+            });
+            2u32
+        } else {
+            0u32
+        };
         let spec = QuerySpec {
             nodes,
-            root: 0u32,
+            root,
             revision: query.revision.clone(),
             limit: query.limit,
             offset: query.offset,

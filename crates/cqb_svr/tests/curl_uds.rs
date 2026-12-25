@@ -521,3 +521,210 @@ fn curl_over_uds_() {
 
     drop(server);
 }
+
+/// 测试目标：通过 UDS 查询语义关系字段（contains/depends/external-depends）与状态/外部过滤。
+/// Test goal: query semantic relation fields (contains/depends/external-depends) and
+/// status/external filters over UDS.
+///
+/// - 手段：在临时仓库启动 cqb_svr，提交含 TypeA/TypeB/FnF 与 TypeContains、SignatureDepends、
+///   TypeDepends、ExternalDepends、外部 TypeRef 关系的快照，再用 curl 发送多组字段查询文本。
+/// - 判定：contains/contained-by 返回 TypeContains 边缘；depends 分别返回
+///   SignatureDepends 与 TypeDepends；external-depends 与 external:true 返回指向 std 的
+///   External 目标且不泄漏具体路径；所有请求状态为 200。
+/// - Method: start cqb_svr in a temp repo, submit a snapshot with TypeA/TypeB/FnF and
+///   TypeContains, SignatureDepends, TypeDepends, ExternalDepends, external TypeRef relations,
+///   then send several field queries with curl.
+/// - Verdict: contains/contained-by return TypeContains edges; depends returns
+///   SignatureDepends and TypeDepends respectively; external-depends and external:true return
+///   the External target std without leaking concrete paths; every request returns 200.
+#[test]
+fn semantic_query_fields_over_uds_() {
+    let repo = TestRepo::new_();
+    let socket = repo.socket_();
+    let server = Server {
+        child_: Command::new(env!("CARGO_BIN_EXE_cqb_svr"))
+            .arg("--rs-scan")
+            .arg("/bin/true")
+            .current_dir(repo.path_())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cqb_svr 应当可以启动"),
+    };
+    wait_socket_(&socket);
+
+    let a = symbol_(DeclKind::Struct, "TypeA", 10, 1, Vec::new());
+    let b = symbol_(DeclKind::Struct, "TypeB", 20, 2, Vec::new());
+    let f = symbol_(DeclKind::Function, "FnF", 30, 3, Vec::new());
+    let relation = |source: &SymbolSnapshot<Global>,
+                    target: RelationTarget<Global>,
+                    kind: RelationKind,
+                    resolution: RelationResolution,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target,
+        kind,
+        resolution,
+        span: span_("src/lib.rs", line),
+    };
+    let relations = vec![
+        relation(
+            &a,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::TypeContains,
+            RelationResolution::Resolved,
+            40,
+        ),
+        relation(
+            &a,
+            RelationTarget::External(AbsString::from_str_in("std", Global)),
+            RelationKind::TypeContains,
+            RelationResolution::External,
+            41,
+        ),
+        relation(
+            &f,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::SignatureDepends,
+            RelationResolution::Resolved,
+            42,
+        ),
+        relation(
+            &a,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::TypeDepends,
+            RelationResolution::Resolved,
+            43,
+        ),
+        relation(
+            &a,
+            RelationTarget::External(AbsString::from_str_in("std", Global)),
+            RelationKind::ExternalDepends,
+            RelationResolution::External,
+            44,
+        ),
+        relation(
+            &a,
+            RelationTarget::External(AbsString::from_str_in("std", Global)),
+            RelationKind::TypeRef,
+            RelationResolution::External,
+            45,
+        ),
+    ];
+    let snapshot = Snapshot {
+        meta: meta_("cccc"),
+        symbols: vec![a, b, f],
+        relations,
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(snapshot))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+    assert!(body.contains("\"symbols\":3"), "应索引 3 个符号：{body}");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("contains:\"demo::TypeA\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "contains 查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"type_contains\"") && body.contains("\"name\":\"TypeB\""),
+        "contains 应返回 TypeContains 边缘：{body}"
+    );
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("contained-by:\"demo::TypeB\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "contained-by 查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"type_contains\"") && body.contains("\"name\":\"TypeA\""),
+        "contained-by 应命中 TypeA：{body}"
+    );
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("depends:\"demo::FnF\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "depends 查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"signature_depends\"")
+            && body.contains("\"name\":\"TypeB\""),
+        "depends:FnF 应返回 SignatureDepends：{body}"
+    );
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("depends:\"demo::TypeA\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "depends 查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"type_depends\"") && body.contains("\"name\":\"TypeB\""),
+        "depends:TypeA 应返回 TypeDepends：{body}"
+    );
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("external-depends:\"demo::TypeA\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "external-depends 查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"external_depends\"")
+            && body.contains("[\"External\",\"std\"]"),
+        "external-depends 应返回指向 std 的外部边：{body}"
+    );
+    assert!(!body.contains("std::"), "外部目标不应泄漏具体路径：{body}");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("contains:\"demo::TypeA\" external:true")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "contains+external 查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"type_contains\"")
+            && body.contains("[\"External\",\"std\"]")
+            && !body.contains("\"name\":\"TypeB\""),
+        "external:true 应只保留外部 crate 边：{body}"
+    );
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_(
+            "references:\"demo::TypeA\" resolution:external",
+        )),
+        &[],
+    );
+    assert_eq!(status, 200u16, "resolution 过滤查询应成功：{body}");
+    assert!(
+        body.contains("\"kind\":\"type_ref\"")
+            && body.contains("[\"External\",\"std\"]"),
+        "resolution:external 应返回外部 TypeRef：{body}"
+    );
+
+    drop(server);
+}

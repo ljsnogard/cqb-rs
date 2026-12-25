@@ -5,7 +5,10 @@ use core::alloc::Allocator;
 
 use abs_str::String as AbsString;
 use cqb_core::{
-    indexing::{DeclKind, QueryExpr, QueryField, QuerySpec, parse_tag_filter},
+    indexing::{
+        DeclKind, QueryExpr, QueryField, QuerySpec, RelationKind, RelationResolution,
+        parse_tag_filter,
+    },
 };
 use tantivy_query_grammar::{
     Delimiter, Occur, UserInputAst, UserInputLeaf, parse_query as parse_tantivy_query,
@@ -312,6 +315,75 @@ impl<A: Allocator + Clone> Adapter_<A> {
                 })?;
                 Ok(Some(index))
             }
+            QueryField::Resolution => {
+                if prefix {
+                    return Err(QueryError::new("resolution 字段不支持前缀匹配"));
+                }
+                let Some(resolution) = RelationResolution::parse_name(value) else {
+                    let spec = FIELDS
+                        .iter()
+                        .find(|spec| spec.name == "resolution")
+                        .expect("schema 应包含 resolution 字段");
+                    return Err(QueryError::new(format!(
+                        "未知关系解析状态：{value}"
+                    ))
+                    .with_candidates(
+                        spec.values.iter().map(|value| value.to_string()),
+                    ));
+                };
+                let index = self.push_(QueryExpr::Field {
+                    field: QueryField::Resolution,
+                    value: self.string_(resolution.name()),
+                    prefix: false,
+                })?;
+                Ok(Some(index))
+            }
+            QueryField::External => {
+                if prefix {
+                    return Err(QueryError::new("external 字段不支持前缀匹配"));
+                }
+                if !matches!(value, "true" | "false") {
+                    let spec = FIELDS
+                        .iter()
+                        .find(|spec| spec.name == "external")
+                        .expect("schema 应包含 external 字段");
+                    return Err(QueryError::new(format!(
+                        "external 字段只接受 true/false：{value}"
+                    ))
+                    .with_candidates(
+                        spec.values.iter().map(|value| value.to_string()),
+                    ));
+                }
+                let index = self.push_(QueryExpr::Field {
+                    field: QueryField::External,
+                    value: self.string_(value),
+                    prefix: false,
+                })?;
+                Ok(Some(index))
+            }
+            QueryField::RelationKind => {
+                if prefix {
+                    return Err(QueryError::new("relation-kind 字段不支持前缀匹配"));
+                }
+                let Some(kind) = RelationKind::parse_name(value) else {
+                    let spec = FIELDS
+                        .iter()
+                        .find(|spec| spec.name == "relation-kind")
+                        .expect("schema 应包含 relation-kind 字段");
+                    return Err(QueryError::new(format!(
+                        "未知关系种类：{value}"
+                    ))
+                    .with_candidates(
+                        spec.values.iter().map(|value| value.to_string()),
+                    ));
+                };
+                let index = self.push_(QueryExpr::Field {
+                    field: QueryField::RelationKind,
+                    value: self.string_(kind.name()),
+                    prefix: false,
+                })?;
+                Ok(Some(index))
+            }
             QueryField::Name
             | QueryField::Path
             | QueryField::Crate
@@ -322,7 +394,15 @@ impl<A: Allocator + Clone> Adapter_<A> {
             | QueryField::Calls
             | QueryField::CalledBy
             | QueryField::Implements
-            | QueryField::ImplementedBy => {
+            | QueryField::ImplementedBy
+            | QueryField::Contains
+            | QueryField::ContainedBy
+            | QueryField::Depends
+            | QueryField::DependedBy
+            | QueryField::Nests
+            | QueryField::NestedBy
+            | QueryField::ExternalDepends
+            | QueryField::ExternalDependedBy => {
                 let index = self.push_(QueryExpr::Field {
                     field,
                     value: self.string_(value),
@@ -494,5 +574,84 @@ mod tests_ {
             error.position.is_some() || error.candidates.iter().any(|c| c.contains("delimiter")),
             "语法错误应带位置或提示：{error}"
         );
+    }
+
+    /// 测试目标：语义关系字段与解析状态/外部/关系种类过滤字段能映射为 QuerySpec。
+    /// Test goal: semantic relation fields and resolution/external/relation-kind filters map
+    /// into QuerySpec.
+    ///
+    /// - 手段：解析含 contains/contained-by/depends/depended-by/nests/nested-by/
+    ///   external-depends/external-depended-by/resolution/external/relation-kind 的查询，并解析
+    ///   非法取值；同时检查 schema 包含这些字段。
+    /// - 判定：所有字段保留预期取值（relation-kind 归一化），关系模式为真；非法
+    ///   resolution/external/relation-kind 返回带候选的错误；schema JSON 列出全部新字段。
+    /// - Method: parse queries using contains/contained-by/depends/depended-by/nests/
+    ///   nested-by/external-depends/external-depended-by/resolution/external/relation-kind,
+    ///   parse invalid values, and inspect the schema.
+    /// - Verdict: all fields keep expected values (relation-kind normalized) and relation mode
+    ///   is true; invalid resolution/external/relation-kind return errors with candidates; the
+    ///   schema JSON lists every new field.
+    #[test]
+    fn query_adapter_semantic_fields_() {
+        let spec = parse_query(
+            "contains:\"demo::A\" contained-by:\"demo::B\" depends:\"demo::C\" depended-by:\"demo::D\" \
+             nests:\"demo::E\" nested-by:\"demo::F\" external-depends:\"demo::G\" \
+             external-depended-by:std resolution:external external:true relation-kind:type_depends",
+        )
+        .expect("语义关系字段查询应解析成功");
+        assert!(spec.has_relation());
+        let fields = fields_of_(&spec);
+        for (field, value) in [
+            (QueryField::Contains, "demo::A"),
+            (QueryField::ContainedBy, "demo::B"),
+            (QueryField::Depends, "demo::C"),
+            (QueryField::DependedBy, "demo::D"),
+            (QueryField::Nests, "demo::E"),
+            (QueryField::NestedBy, "demo::F"),
+            (QueryField::ExternalDepends, "demo::G"),
+            (QueryField::ExternalDependedBy, "std"),
+            (QueryField::Resolution, "external"),
+            (QueryField::External, "true"),
+            (QueryField::RelationKind, "type_depends"),
+        ] {
+            assert!(
+                fields
+                    .iter()
+                    .any(|(found, found_value, _)| *found == field && found_value == value),
+                "字段 {field:?} 应映射为值 {value}"
+            );
+        }
+
+        for (query, hint) in [
+            ("resolution:nope", "resolved"),
+            ("external:maybe", "true"),
+            ("relation-kind:nope", "type_contains"),
+        ] {
+            let error = parse_query(query).expect_err("非法过滤值应失败");
+            assert!(
+                error.candidates.iter().any(|candidate| candidate == hint),
+                "{query} 的错误应包含候选 {hint}：{error}"
+            );
+        }
+
+        let schema = crate::schema::schema_json();
+        for name in [
+            "contains",
+            "contained-by",
+            "depends",
+            "depended-by",
+            "nests",
+            "nested-by",
+            "external-depends",
+            "external-depended-by",
+            "resolution",
+            "external",
+            "relation-kind",
+        ] {
+            assert!(
+                schema.contains(&format!("\"name\":\"{name}\"")),
+                "schema 应包含字段 {name}"
+            );
+        }
     }
 }

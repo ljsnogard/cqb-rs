@@ -24,6 +24,10 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
 - 写入：`apply_snapshot(Snapshot)`、`apply_delta(Delta)`（校验 base 提交号，事务内应用）；
 - 查询：`search(QuerySpec)`、`relations(RelationQuery)`、`history(HistoryRequest)`、
   `diff(base, head)`、`health()`；
+- 关系查询字段覆盖 `references`、`calls`、`implements`、`contains`（TypeContains）、
+  `depends`（SignatureDepends+TypeDepends）、`nests`（Contains）、`external-depends`
+  （ExternalDepends）及对应入向字段，并支持 `resolution`、`external`、`relation-kind`
+  过滤；语义字段默认排除 unresolved；外部目标在存储与响应中只保留 crate 根名；
 - 公共方法同步阻塞，由独占 Turso 连接的 worker 线程串行执行，避免异步调用方长持锁；
   cqb_svr 应通过 `spawn_blocking` 调用。
 - 查询默认 `limit=100`、上限 1000，按文件/行列稳定排序；分页返回 `total`。

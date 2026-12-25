@@ -335,7 +335,13 @@ fn fetch_relations_(
         })
         .collect();
     for prefix in &prefixes {
-        for field in ["references", "implements"] {
+        for field in [
+            "references",
+            "implements",
+            "contains",
+            "depends",
+            "external-depends",
+        ] {
             let expr = if prefix
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')

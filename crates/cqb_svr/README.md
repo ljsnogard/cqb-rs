@@ -66,7 +66,16 @@ socket 绑定到：
 - 裸词走全文搜索（`symbols` 的 name/full_path/signature/doc/tags_text FTS 索引）；
 - 字段：`kind:`、`name:`、`path:`、`crate:`、`module:`、`file:`、`tag:`
   （`@role::define`、`@domain label`）、`references:`、`referenced-by:`、`calls:`、
-  `called-by:`、`implements:`、`implemented-by:`、`rev:`；
+  `called-by:`、`implements:`、`implemented-by:`、`contains:`、`contained-by:`、
+  `depends:`、`depended-by:`、`nests:`、`nested-by:`、`external-depends:`、
+  `external-depended-by:`、`resolution:`、`external:`、`relation-kind:`、`rev:`；
+- 关系字段语义：`references`/`referenced-by` = Uses/Calls/TypeRef；
+  `contains`/`contained-by` = TypeContains（字段/变体类型包含）；
+  `depends`/`depended-by` = SignatureDepends + TypeDepends；`nests`/`nested-by` = 词法
+  Contains；`external-depends`/`external-depended-by` = ExternalDepends。语义字段默认排除
+  unresolved；外部目标只以 crate 根名出现（不泄漏外部具体类型/函数）；
+- `resolution:resolved|external|unresolved`、`external:true|false`、
+  `relation-kind:<种类>` 可过滤关系结果；
 - 值含空格或 `::` 等特殊字符时加引号；词尾 `*` 表示前缀；boost/range/regex/fuzzy 等
   扩展会被明确拒绝，非法字段错误会列出候选字段；
 - 完整字段、取值与示例见 `cqb schema --json` 或 `cqb schema --help`。

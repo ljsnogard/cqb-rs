@@ -7,9 +7,9 @@ use cidb::IndexDb;
 use cqb_core::{
     indexing::{
         CheckStatus, DeclKind, HistoryChange, HistoryRequest, QueryExpr, QueryField,
-        QueryResult, QuerySpec, RelationKind, RelationResolution, RelationSnapshot, RelationTarget,
-        Snapshot, SourcePos, SourceSpan, SymbolSnapshot, TagKind, TagOccurrence, TextRange,
-        VersionMeta, delta_from_snapshots,
+        QueryResult, QuerySpec, RelationDirection, RelationKind, RelationQuery, RelationResolution,
+        RelationSnapshot, RelationTarget, Snapshot, SourcePos, SourceSpan, SymbolSnapshot, TagKind,
+        TagOccurrence, TextRange, VersionMeta, delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -92,6 +92,35 @@ fn field_spec_(field: QueryField, value: &str) -> QuerySpec {
             prefix: false,
         }],
         root: 0u32,
+        revision: None,
+        limit: None,
+        offset: None,
+    }
+}
+
+/// 构造多个字段以 AND 组合的查询规格。
+fn fields_spec_(fields: &[(QueryField, &str)]) -> QuerySpec {
+    let mut nodes = Vec::new();
+    for (field, value) in fields {
+        nodes.push(QueryExpr::Field {
+            field: *field,
+            value: AbsString::from_str_in(value, Global),
+            prefix: false,
+        });
+    }
+    let root = if nodes.len() == 1usize {
+        0u32
+    } else {
+        let index = nodes.len() as u32;
+        let children = (0u32..index).collect();
+        nodes.push(QueryExpr::And {
+            children,
+        });
+        index
+    };
+    QuerySpec {
+        nodes,
+        root,
         revision: None,
         limit: None,
         offset: None,
@@ -329,4 +358,289 @@ fn delta_history_and_diff_() {
     let mut wrong = delta;
     wrong.base = Some(AbsString::from_str_in("missing", Global));
     assert!(db.apply_delta(wrong).is_err(), "错误基线应被拒绝");
+}
+
+/// 测试目标：语义关系查询字段、方向、解析状态、外部目标与关系种类过滤在 cidb 中工作。
+/// Test goal: semantic relation query fields, direction, resolution status, external target
+/// and relation-kind filters work in cidb.
+///
+/// - 手段：应用含 TypeA/TypeB/FnF 与 TypeContains（resolved、external、unresolved）、
+///   SignatureDepends、TypeDepends（resolved、external）、ExternalDepends、Contains 及
+///   原始 TypeRef（external、unresolved）的快照，执行 contains/contained-by/depends/
+///   depended-by/nests/nested-by/external-depends 与 resolution/external/relation-kind 过滤。
+/// - 判定：语义字段默认排除 unresolved；external 目标只保留 crate 名且不泄漏具体符号；
+///   contains 命中外部 crate 与项目类型、depends 含两种语义关系、关系种类/方向过滤精确。
+/// - Method: apply a snapshot with TypeA/TypeB/FnF and TypeContains (resolved, external,
+///   unresolved), SignatureDepends, TypeDepends (resolved, external), ExternalDepends, Contains
+///   and raw TypeRef (external, unresolved), then query the semantic fields and filters.
+/// - Verdict: semantic fields exclude unresolved by default; external targets keep only crate
+///   names and leak no concrete symbols; contains matches external crates and project types,
+///   depends covers both semantic kinds, and kind/direction filters are exact.
+#[test]
+fn semantic_relation_fields_and_filters_() {
+    let db = IndexDb::open_in_memory().expect("打开内存数据库应成功");
+    let a = symbol_(DeclKind::Struct, "TypeA", 10, 1, Vec::new());
+    let b = symbol_(DeclKind::Struct, "TypeB", 20, 2, Vec::new());
+    let f = symbol_(DeclKind::Function, "FnF", 30, 3, Vec::new());
+    let relation = |source: &SymbolSnapshot,
+                    target: RelationTarget,
+                    kind: RelationKind,
+                    resolution: RelationResolution,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target,
+        kind,
+        resolution,
+        span: span_("src/lib.rs", line),
+    };
+    let external = |name: &str| {
+        RelationTarget::External(AbsString::from_str_in(name, Global))
+    };
+    let relations = vec![
+        relation(
+            &a,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::TypeContains,
+            RelationResolution::Resolved,
+            40,
+        ),
+        relation(
+            &a,
+            external("std"),
+            RelationKind::TypeContains,
+            RelationResolution::External,
+            41,
+        ),
+        relation(
+            &a,
+            external("Missing"),
+            RelationKind::TypeContains,
+            RelationResolution::Unresolved,
+            42,
+        ),
+        relation(
+            &f,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::SignatureDepends,
+            RelationResolution::Resolved,
+            43,
+        ),
+        relation(
+            &a,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::TypeDepends,
+            RelationResolution::Resolved,
+            44,
+        ),
+        relation(
+            &a,
+            external("serde"),
+            RelationKind::TypeDepends,
+            RelationResolution::External,
+            45,
+        ),
+        relation(
+            &a,
+            external("serde"),
+            RelationKind::ExternalDepends,
+            RelationResolution::External,
+            46,
+        ),
+        relation(
+            &a,
+            external("std"),
+            RelationKind::TypeRef,
+            RelationResolution::External,
+            47,
+        ),
+        relation(
+            &a,
+            external("Undeclared"),
+            RelationKind::TypeRef,
+            RelationResolution::Unresolved,
+            48,
+        ),
+        relation(
+            &a,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::Contains,
+            RelationResolution::Resolved,
+            49,
+        ),
+    ];
+    db.apply_snapshot(Snapshot {
+        meta: meta_("commit-semantic"),
+        symbols: vec![a.clone(), b.clone(), f.clone()],
+        relations,
+        diagnostics: Vec::new(),
+    })
+    .expect("应用语义关系快照应成功");
+
+    let contains = db
+        .search(field_spec_(QueryField::Contains, "TypeA"))
+        .expect("contains 查询应成功");
+    assert_eq!(contains.total, 2u64, "contains 应命中项目类型与外部 crate");
+    assert!(contains.results.iter().all(|result| match result {
+        QueryResult::Relation(hit) => {
+            hit.relation.kind == RelationKind::TypeContains
+                && hit.relation.resolution != RelationResolution::Unresolved
+        }
+        QueryResult::Symbol(_) => false,
+    }));
+    assert!(contains.results.iter().any(|result| match result {
+        QueryResult::Relation(hit) => {
+            matches!(&hit.relation.target, RelationTarget::External(path) if path.as_str() == "std")
+                && hit.target.is_none()
+        }
+        QueryResult::Symbol(_) => false,
+    }));
+    assert!(contains.results.iter().any(|result| match result {
+        QueryResult::Relation(hit) => hit
+            .target
+            .as_ref()
+            .is_some_and(|target| target.name.as_str() == "TypeB"),
+        QueryResult::Symbol(_) => false,
+    }));
+    assert!(
+        contains.results.iter().all(|result| match result {
+            QueryResult::Relation(hit) => !matches!(
+                &hit.relation.target,
+                RelationTarget::External(path) if path.as_str().contains("::")
+            ),
+            QueryResult::Symbol(_) => true,
+        }),
+        "外部目标不应泄漏具体类型路径"
+    );
+
+    let external_true = db
+        .search(fields_spec_(&[
+            (QueryField::Contains, "TypeA"),
+            (QueryField::External, "true"),
+        ]))
+        .expect("contains+external 查询应成功");
+    assert_eq!(external_true.total, 1u64);
+    let external_false = db
+        .search(fields_spec_(&[
+            (QueryField::Contains, "TypeA"),
+            (QueryField::External, "false"),
+        ]))
+        .expect("contains+!external 查询应成功");
+    assert_eq!(external_false.total, 1u64);
+    let kind_filtered = db
+        .search(fields_spec_(&[
+            (QueryField::Contains, "TypeA"),
+            (QueryField::RelationKind, "type_contains"),
+        ]))
+        .expect("relation-kind 查询应成功");
+    assert_eq!(kind_filtered.total, 2u64);
+
+    let contained_by = db
+        .search(field_spec_(QueryField::ContainedBy, "TypeB"))
+        .expect("contained-by 查询应成功");
+    assert_eq!(contained_by.total, 1u64);
+
+    let depends_f = db
+        .search(field_spec_(QueryField::Depends, "FnF"))
+        .expect("depends 查询应成功");
+    assert_eq!(depends_f.total, 1u64);
+    assert!(matches!(
+        &depends_f.results[0],
+        QueryResult::Relation(hit) if hit.relation.kind == RelationKind::SignatureDepends
+    ));
+    let depends_a = db
+        .search(field_spec_(QueryField::Depends, "TypeA"))
+        .expect("depends 查询应成功");
+    assert_eq!(depends_a.total, 2u64, "depends 应包含项目类型与外部 crate");
+    assert!(depends_a.results.iter().any(|result| match result {
+        QueryResult::Relation(hit) => hit.relation.kind == RelationKind::TypeDepends
+            && matches!(
+                &hit.relation.target,
+                RelationTarget::External(path) if path.as_str() == "serde"
+            ),
+        QueryResult::Symbol(_) => false,
+    }));
+    let depended_by = db
+        .search(field_spec_(QueryField::DependedBy, "TypeB"))
+        .expect("depended-by 查询应成功");
+    assert_eq!(depended_by.total, 2u64);
+
+    let nests = db
+        .search(field_spec_(QueryField::Nests, "TypeA"))
+        .expect("nests 查询应成功");
+    assert_eq!(nests.total, 1u64);
+    assert!(matches!(
+        &nests.results[0],
+        QueryResult::Relation(hit) if hit.relation.kind == RelationKind::Contains
+    ));
+    let nested_by = db
+        .search(field_spec_(QueryField::NestedBy, "TypeB"))
+        .expect("nested-by 查询应成功");
+    assert_eq!(nested_by.total, 1u64);
+
+    let external_depends = db
+        .search(field_spec_(QueryField::ExternalDepends, "TypeA"))
+        .expect("external-depends 查询应成功");
+    assert_eq!(external_depends.total, 1u64);
+    assert!(matches!(
+        &external_depends.results[0],
+        QueryResult::Relation(hit) if hit.relation.kind == RelationKind::ExternalDepends
+            && matches!(
+                &hit.relation.target,
+                RelationTarget::External(path) if path.as_str() == "serde"
+            )
+    ));
+    let external_depended_by = db
+        .search(field_spec_(QueryField::ExternalDependedBy, "serde"))
+        .expect("external-depended-by 查询应成功");
+    assert_eq!(external_depended_by.total, 1u64);
+
+    let unresolved_refs = db
+        .search(fields_spec_(&[
+            (QueryField::References, "TypeA"),
+            (QueryField::Resolution, "unresolved"),
+        ]))
+        .expect("resolution 过滤查询应成功");
+    assert_eq!(unresolved_refs.total, 1u64);
+    assert!(matches!(
+        &unresolved_refs.results[0],
+        QueryResult::Relation(hit) if hit.relation.resolution == RelationResolution::Unresolved
+            && matches!(
+                &hit.relation.target,
+                RelationTarget::External(path) if path.as_str() == "Undeclared"
+            )
+    ));
+    let external_refs = db
+        .search(fields_spec_(&[
+            (QueryField::References, "TypeA"),
+            (QueryField::Resolution, "external"),
+        ]))
+        .expect("resolution:external 查询应成功");
+    assert_eq!(external_refs.total, 1u64);
+
+    let by_kind = db
+        .relations(RelationQuery {
+            symbol: AbsString::from_str_in("FnF", Global),
+            direction: RelationDirection::Outgoing,
+            kind: Some(RelationKind::SignatureDepends),
+            revision: None,
+            limit: None,
+            offset: None,
+        })
+        .expect("关系种类查询应成功");
+    assert_eq!(by_kind.total, 1u64);
+    assert!(matches!(
+        &by_kind.results[0],
+        QueryResult::Relation(hit) if hit.relation.kind == RelationKind::SignatureDepends
+    ));
+    let contains_kind = db
+        .relations(RelationQuery {
+            symbol: AbsString::from_str_in("TypeA", Global),
+            direction: RelationDirection::Outgoing,
+            kind: Some(RelationKind::TypeContains),
+            revision: None,
+            limit: None,
+            offset: None,
+        })
+        .expect("TypeContains 关系查询应成功");
+    assert_eq!(contains_kind.total, 2u64);
 }

@@ -95,6 +95,8 @@ fn usage_() -> &'static str {
      query 专用: --json-query <file|->（提交 QuerySpec JSON）\n\
      别名: refs=referenced-by, uses=references, calls=called-by\n\
      示例: cqb query 'kind:function domain label' --limit 10 --pretty\n\
+           cqb query 'contains:\"cqb_core::labels::MetaLabel\"' --pretty\n\
+           cqb query 'depends:\"cqb_core::indexing::symbol::SymbolId\"' --pretty\n\
            cqb schema --json"
 }
 

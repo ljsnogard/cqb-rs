@@ -22,3 +22,11 @@ cqb schema [--json|--help]
 - `--json-query` 读取 `QuerySpec` JSON（`json_denco` 格式），与文本表达式互斥。
 - `schema --json` 输出字段/取值/示例 JSON，`schema --help` 输出人类可读说明。
 - 查询语法与字段说明见 `cqb_query` README；错误会显示服务端返回的字段候选提示。
+- 语义关系查询示例：
+
+```bash
+cqb query 'contains:"cqb_core::labels::MetaLabel"' --pretty
+cqb query 'depends:"cqb_core::indexing::symbol::SymbolId"' --pretty
+cqb query 'external-depends:"cqb_core::labels::MetaLabel"' --pretty
+cqb query 'referenced-by:"std" resolution:external' --pretty
+```

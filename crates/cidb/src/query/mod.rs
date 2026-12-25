@@ -2,6 +2,7 @@
 
 mod deps;
 mod expr;
+mod fields;
 mod history;
 mod search;
 mod sql;

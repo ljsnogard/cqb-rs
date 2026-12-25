@@ -115,3 +115,21 @@ cargo test -p cqb_svr
 ```
 
 手动验证时，在项目根启动 `cqb_svr` 后运行上面的 curl 命令，或使用 `cqb` 小工具。
+
+## 实现辅助与 allocator
+
+- 通用 HTTP 辅助来自 `cqb_http::server`（`json_response`、`error_response`、
+  `query_params`），仓库根与 socket 路径来自 `cqb_http::path`；`db_error_response_`、
+  `blocking_db_` 等 cidb 业务辅助留在本 crate。
+- `main` 创建 `BumpListAlloc<BigPage<MostFullFirst>>`（`PageSize::P64K`）：大页承接超页
+  请求，最满页优先 free-list 便于已释放块复用与整页归还；allocator 句柄随 clone 共享。
+- 自有类型 `JobState_` / `JobTask_` / `AnalysisJobs_` / `AnalysisJobsInner_` /
+  `AppState_` / `ServerArgs_`、任务表 `JobsMap_`、handler、`query_params` 与 `fnv1a_`
+  均以 `A: AllocatorClone` 泛型化（默认 `Global`）。
+- 仍是 `Global` 边界：cidb 公共 API/Turso 行值与协议类型（`IndexRequest<Global>` 等）、
+  axum/hyper `Response`/`Bytes`、`std::path::PathBuf`、`std::sync::mpsc` 内部节点、
+  `std::thread`、`serde_json::Value`、格式化/错误临时 `String`，以及 `cqb_http::wire`
+  输出与 `cqb_http::client` 响应体。
+- 任务表当前**不清理**已完成/失败/取消的任务：`GET /analysis/jobs/{job_id}` 与 result
+  接口依赖任务状态与结果路径，分析缓存也按版本/参数保留。是否增加 TTL、数量上限或
+  `DELETE` 清理语义属于行为变更，需在 Issue #6 确认后再实施。

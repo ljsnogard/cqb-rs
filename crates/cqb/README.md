@@ -1,7 +1,8 @@
 # cqb
 
 CQB 查询小工具。只作为 `cqb_core` UDS HTTP 客户端调用 `cqb_svr`，不依赖 cidb、Turso
-或 SQL，用于 coding agent / CLI 查询项目符号、标签、关系、历史。
+或 SQL，用于 coding agent / CLI 查询项目符号、标签、关系、历史。传输层使用
+`cqb_http::client::UdsClient`（hyper + compio 异步 UDS 客户端），不再手写 HTTP 解析。
 
 ## 用法
 

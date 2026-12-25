@@ -1,6 +1,8 @@
 # rustqual 重构状态与交接记录（2026-12-26 05:00）
 
 > 分支：`refactor/code-qual`；当前 HEAD：`8b75bb9`；工作区干净，本轮未改代码。
+> 2026-12-26 后续更新：共享 HTTP/UDS crate 与 cqb_svr allocator 已按 Issue #6 实施，
+> 最新指标与下一阶段见 `2026-12-26-0530-shared-http-crate.md`。
 > 本文记录上一轮重构后的 rustqual 未完成目标、已确认的重构方向和下一会话需要的上下文。
 > 按 `AGENTS.md`，涉及公开 API / 工作区新 crate 的决定仍需先在 cqb-rs issue 定稿；本文是交接记录，不替代 issue。
 

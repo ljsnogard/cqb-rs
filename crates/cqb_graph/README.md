@@ -1,6 +1,8 @@
 # cqb_graph
 
 `cqb_graph` 通过多次调用 `cqb_svr` 的 `/query` 接口，抓取当前索引中的类型与关系，
+网络传输使用 `cqb_http` 的 compio 异步 UDS 客户端（入口运行在 compio 运行时；CPU/报告
+逻辑保持同步），
 默认输出一张声明架构 SVG：按 layer 深度分环、按 ability 分扇区、按 domain 着色；
 也保留旧的径向事实图布局用于调试关系。
 

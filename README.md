@@ -25,6 +25,7 @@ $k$-跳邻域查询与图聚类进行候选反推与一致性校验。
 - `crates/rs_scan`：Rust 源码扫描器，产出初始化 `Snapshot` 或 `Delta`；
 - `crates/cidb`：Turso FTS 存储层，封装版本、符号、关系、标签、历史与查询；
 - `crates/cqb_svr`：UDS HTTP 服务，编排查询语法、cidb 与 rs_scan 子进程；
+- `crates/cqb_http`：共享 UDS HTTP/JSON 辅助（hyper + compio 异步客户端、服务端响应与查询参数、仓库根/UDS 路径）；
 - `crates/cqb_query`：GitHub/Lucene 风格查询语法适配与 schema；
 - `crates/cqb`：查询小工具（`query`/`refs`/`uses`/`calls`/`history`/`deps`/`schema`）；
 - `crates/cqb_graph`：从服务抓取类型关系生成 SVG 与架构分析报告（JSON/SARIF）。

@@ -24,6 +24,12 @@
   - 状态：实现完成（2026-12-26；默认 `--layout architecture`，单图替代三张 SVG）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/5
   - 关联文档：`2026-12-25-2340-type-graph-crate.md`
+- **#6**：共享 HTTP/UDS crate（cqb_http）：收敛 JSON/HTTP 客户端与服务端辅助，并评估
+  cqb_svr allocator 泛型化
+  - 状态：实现完成（2026-12-26；共享 crate、客户端/服务端迁移与 cqb_svr allocator 泛型化；
+    任务表保留策略待确认）
+  - 链接：https://github.com/ljsnogard/cqb-rs/issues/6
+  - 关联文档：`2026-12-26-0530-shared-http-crate.md`、`2026-12-26-0423-rustqual-refactor.md`
 
 ## 计划摘要
 

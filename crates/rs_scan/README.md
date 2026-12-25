@@ -71,7 +71,8 @@ rs_scan --socket <uds> [--root <dir>] --file <file.rs> [--lines a-b | --bytes a-
 - `protocol.rs`：轮廓到共享协议快照/增量的转换与旧声明级差异；
 - `incremental.rs`：git 脏文件/版本/旧文件读取与 `cargo check` 诊断解析；
 - `span.rs` / `error.rs`：位置类型与错误；
-- `main.rs` / `scope.rs` / `http.rs`：CLI、扫描范围与 UDS HTTP 客户端。
+- `main.rs` / `scope.rs` / `http.rs`：CLI、扫描范围与 UDS 提交入口；HTTP 传输与 JSON 编解码
+  使用共享 `cqb_http`（compio 异步客户端 + `wire`）。
 
 ## 边界
 

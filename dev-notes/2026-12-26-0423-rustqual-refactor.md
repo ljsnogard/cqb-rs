@@ -58,9 +58,9 @@
 
 ## 后续候选（待 issue 决策或下一轮）
 
-1. **跨 crate HTTP/JSON 客户端辅助去重**：`encode_json_`/`decode_json_`/`header_end_`/
-   `parse_response_`/`find_repo_root_` 仍存在于 `cqb`、`cqb_graph`、`cqb_svr`、`rs_scan`。
-   收敛会新增共享模块/公开导出，先按流程讨论落点与导出方式。
+1. **跨 crate HTTP/JSON 客户端辅助去重**（已完成，定稿于 #6）：已新增共享
+   `cqb_http`，收敛 `wire`/`client`/`server`/`path`；`cqb`、`cqb_graph`、`rs_scan` 与
+   `cqb_svr` 均已迁移，详见 `2026-12-26-0530-shared-http-crate.md`。
 2. **`rs_scan` 模块拆分**：`syntax/full.rs`（约 1301 行）、`protocol.rs`、`main.rs` 与
    `parse.rs` 仍是 SRP_MODULE/LONG_FN 的主要来源；涉及解析器不变量与取消约定，建议单独排期。
 3. **渲染与图构建进一步瘦身**：`render_svg_`（376 行）、`render_architecture_svg_`（311 行）、

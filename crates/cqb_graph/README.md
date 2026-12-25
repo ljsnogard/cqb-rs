@@ -1,14 +1,16 @@
 # cqb_graph
 
 `cqb_graph` 通过多次调用 `cqb_svr` 的 `/query` 接口，抓取当前索引中的类型与关系，
-把类型画成节点、把引用/调用/impl 关系画成不同颜色的有向边，输出径向 SVG。
+默认输出一张声明架构 SVG：按 layer 深度分环、按 ability 分扇区、按 domain 着色；
+也保留旧的径向事实图布局用于调试关系。
 
 ## 用法
 
 先确保 `cqb_svr` 已运行（默认读取仓库根 `.cqb/cqb_svr.http.uds`），然后：
 
 ```bash
-cargo run -p cqb_graph -- [--socket <uds>] [--output <svg>] [--color-by kind|layer|domain] \
+cargo run -p cqb_graph -- [--socket <uds>] [--output <svg>] \
+  [--layout architecture|radial] [--color-by kind|layer|domain] \
   [--report <path>] [--format json|sarif|both] \
   [--cluster scc|component|louvain|leiden] [--contract <json>] [--params <json>] \
   [--rev <rev>] [--no-svg] [--async]
@@ -23,7 +25,11 @@ cargo run -p cqb_graph -- [--socket <uds>] [--output <svg>] [--color-by kind|lay
   - `TypeContains`：类型包含，青色；`SignatureDepends`：签名依赖，橙色；
   - `TypeDepends`：类型依赖，玫红；`ExternalDepends`：外部 crate 依赖，灰色；
 - 外部 crate 是终点节点（深色方形），不继续展开内部结构；
-- `--color-by` 改变节点着色维度（声明种类、layer 标签、domain 标签），边颜色不变；
+- 默认 `--layout architecture`：半径由契约层依赖 DAG 的最长路径深度决定（model 在内层，
+  acquisition/persistence/analysis 等按深度向外），角度按 ability 组成扇区，节点颜色按
+  domain 分配；详情见下节“布局”；
+- `--layout radial` 保留旧版径向 BFS 布局，此时 `--color-by kind|layer|domain` 才生效，
+  并用关系颜色区分边；
 - 多次关系重复时按 `(源类型, 目标类型, 关系类型)` 聚合，边的宽度/透明度随出现次数变化，
   节点/边 `<title>` 中保留完整路径与次数。
 
@@ -38,10 +44,25 @@ cargo run -p cqb_graph -- [--socket <uds>] [--output <svg>] [--color-by kind|lay
 
 ## 布局
 
-- 当前实现是**径向 BFS 树/森林布局**：每个连通分量选度数最高的类型为根，按 BFS 层次放在
-  同心环上；多个分量时在中心画一个仅用于布局的 `ROOT`（虚线连接到各分量根）；
-- 无任何类型级边的类型放在外圈“孤立节点”环；
-- 所有关系边（包括跨树边、自环）仍会绘制；BFS 树只决定节点位置，不删除跨树边。
+默认是**声明架构布局**（`--layout architecture`）：
+
+- **层环**：从契约层依赖 DAG 计算每层最长路径深度（L0 model；L1 acquisition/persistence/
+  analysis；L2 semantic/query；L3 reporting/service/client），半径按深度递增；
+- **ability 扇区**：扇区顺序为 model/scan/analyze/report/indexing/search/serve（其它
+  ability 按名称追加）；每个扇区内的节点按所在层环再分组，沿扇区弧均匀分布；
+- **主 ability**：不复用标签的简单第一个值，而是统计该节点所在 domain 的全部类型与函数
+  （`@domain` + `@ability`）中各 ability 的出现次数，取最多的那个；并列时优先节点自身
+  的标签顺序；完整标签列表仍写入节点 `<title>`；
+- **domain 着色**：节点填充色由 domain 决定，左侧图例列出全部 domain；
+- **外部 crate**：放在最外环（深灰方形），不参与层/ability/domain 排序；无标签的测试/
+  关联类型放在独立 `unclassified` 外环；
+- **边**：灰色细线、低透明度，保留方向箭头与 `<title>` 中的关系种类/次数；涉及外部
+  crate 的边为虚线；节点形状/边框与 hover 用于查看完整路径、layer、domain、abilities
+  与主扇区 ability。
+
+`--layout radial` 仍保留旧的**径向 BFS 树/森林布局**：每个连通分量选度数最高的类型为
+根，按 BFS 层次放在同心环上；无类型级边的类型放在外圈“孤立节点”环；关系边按种类
+着色（`--color-by` 控制节点着色）。
 
 ## 架构分析报告（Phase 4）
 
@@ -145,28 +166,3 @@ JSON 报告顶层包含：
 `layer_dependencies.<层>` 列出该层允许直接依赖的其它层（同层总是允许）；
 `domain_dependencies` 为空/缺省时只检查层规则，非空时按来源 domain 列出允许依赖的目标
 domain。所有检查只报告证据，不自动改写源码中的标签。
-
-## 当前实现与实测（Issue #2 后）
-
-当前 `.cqb` 索引（版本 9，workspace 快照）上：949 个符号、15638 条关系；实跑
-`cqb_graph --async`（Leiden、seed 42、共变最近 20 提交）得到：
-
-- 类型节点 160 个、外部 crate 节点 23 个、聚合边 866 条（2150 条关系命中）；
-- 抓取关系 14395 条；架构报告 `cqb-architecture-report/v2`：
-  - Leiden 18 个簇、modularity 0.0575；相似度 top 20；SCC 凝聚 ranks 156、反馈边 85；
-  - 入口到出口路径 37 条、按入口/出口聚合的 ability 候选 18 个；边介数 top 30；
-  - Git 共变 6 个提交/50 对；cluster_drift 96、suggested_domain 36；
-  - 层图垂直流 8 条、标签冲突证据 30 条、契约违规 27 条；
-- 同参数再次提交直接命中 `.cqb/analysis/` 缓存（`cached:true`，约 8ms）。
-
-这些数字说明：
-
-- 纯径向树/dendrogram 仍只能作为布局骨架：引用图有环、多父节点、自环和孤立点，跨树边
-  仍作为普通边绘制；
-- 函数不是边而仍然是符号；只有能映射到所属类型的函数关系才能落到类型图上，自由函数、
-  模块级 use、外部/未解析目标仍会形成类型级边信息损失；
-- 语义关系字段与外部 crate 归一化已由 Issue #1 提供，但 `Contains` 词法包含、旧
-  `Depends` 等原始事实仍需要专门字段或查询扩展；类型标签只覆盖此前建模的类型，测试/
-  关联类型与函数仍可能无 layer/domain/ability 标签；
-- 解析为语法级启发式（未切换 rust-analyzer/SCIP），unresolved 与层方向冲突等应作为
-  架构假设的证据继续人工审阅，而不是自动改写标签。

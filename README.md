@@ -51,8 +51,11 @@ cargo build --workspace
 SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate README：
 
 ```bash
-# 生成类型关系 SVG 与架构分析 JSON/SARIF
+# 默认生成单张声明架构 SVG（layer 环 / ability 扇区 / domain 着色）
 ./target/debug/cqb_graph --output docs/type-graph.svg
+# 旧版径向事实图（可选）
+./target/debug/cqb_graph --output docs/type-graph-radial.svg --layout radial --color-by kind
+# 生成架构分析 JSON/SARIF
 ./target/debug/cqb_graph --output docs/type-graph.svg \
   --report architecture.json --format json --cluster scc
 ./target/debug/cqb_graph --report architecture.sarif --format sarif

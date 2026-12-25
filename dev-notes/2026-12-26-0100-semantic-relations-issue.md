@@ -20,6 +20,10 @@
   - 状态：open（设计建议：`.cqb` 保持不纳入 Git；历史回填/报告留档策略见正文）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/4
   - 关联文档：根 README「索引目录与版本管理」小节
+- **#5**：type-graph 声明架构单图：layer 环、ability 扇区、domain 着色
+  - 状态：实现完成（2026-12-26；默认 `--layout architecture`，单图替代三张 SVG）
+  - 链接：https://github.com/ljsnogard/cqb-rs/issues/5
+  - 关联文档：`2026-12-25-2340-type-graph-crate.md`
 
 ## 计划摘要
 

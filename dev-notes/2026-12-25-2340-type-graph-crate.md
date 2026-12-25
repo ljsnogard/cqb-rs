@@ -1,19 +1,20 @@
 # 类型关系图 crate（cqb_graph）与客观关系数据缺口
 
+> 2026-12-26 更新：声明架构单图布局（layer 环 × ability 扇区 × domain 着色）定稿于 Issue #5；
+> 默认 `--layout architecture`，`--layout radial` 保留旧径向事实图。
+
 ## 产物
 
 - crate：`crates/cqb_graph`（二进制 `cqb_graph`）
-- 示例 SVG：
-  - `docs/type-graph.svg`（节点按声明种类着色）
-  - `docs/type-graph-layer.svg`（节点按 layer 着色）
-  - `docs/type-graph-domain.svg`（节点按 domain 着色）
+- 示例 SVG：`docs/type-graph.svg`（单张声明架构图：按 layer 分环、ability 分扇区、
+  domain 着色；旧的三份 kind/layer/domain 着色 SVG 已于 2026-12-26 由单图取代）
 - 使用：
 
 ```bash
 # 先启动 cqb_svr（默认连接仓库根 .cqb/cqb_svr.http.uds）
 cargo run -p cqb_graph -- --output docs/type-graph.svg
-cargo run -p cqb_graph -- --output docs/type-graph-layer.svg --color-by layer
-cargo run -p cqb_graph -- --output docs/type-graph-domain.svg --color-by domain
+# 旧版径向事实图仍可用 --layout radial 生成
+cargo run -p cqb_graph -- --output /tmp/type-graph-radial.svg --layout radial --color-by domain
 ```
 
 ## 图的语义
@@ -27,7 +28,9 @@ cargo run -p cqb_graph -- --output docs/type-graph-domain.svg --color-by domain
   先找最长类型全路径前缀（如 `IndexDb::search` → `IndexDb`），再以唯一类型名做 fallback
   （处理 impl 所在模块与类型定义模块不同的情况）；同一 `(源类型, 目标类型, 关系类型)`
   聚合为一条边，边的宽度随次数增加；节点/边 `<title>` 保留完整路径、标签与次数。
-- 布局：当前是**径向 BFS 树/森林布局**。每个连通分量选度数最高的类型为根，按 BFS 深度
+- 布局（2026-12-26 起默认）：**声明架构布局**，按 layer 深度分环、ability 分扇区、
+  domain 着色，外部 crate 位于最外环；主 ability 由 domain 内类型/函数多数决定。
+  旧版是**径向 BFS 树/森林布局**：每个连通分量选度数最高的类型为根，按 BFS 深度
   放同心环；多个分量时中心画一个只用于布局的 `ROOT`；无类型级边的类型放在外圈孤立环。
   BFS 树只决定节点位置，所有跨树边、跨分量边、自环仍绘制。
 

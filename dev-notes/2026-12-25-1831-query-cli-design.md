@@ -4,11 +4,13 @@
 
 ## 结论
 
-建议使用**字段化关键字 DSL**（agent/CLI 侧）+ **类型化 JSON QuerySpec**（HTTP/库侧），两者 1:1 映射；SQL 只留在 cidb 内部。不建议直接 SQL：LLM 不知道表结构和 FTS5 方言，容易生成报错 SQL；暴露 schema、注入面和性能风险，也破坏 cqb_svr 不接触 SQL/Turso 的边界。
+建议使用**字段化关键字 DSL**（agent/CLI 侧）+ **类型化 JSON QuerySpec**（HTTP/库侧），两者 1:1 映射；SQL 只留在 cidb 内部。不建议直接 SQL：LLM 不知道表结构和 FTS5 方言，容易生成报错 SQL；暴露 schema、注入面和性能风险，也破坏 cqb_svr 不接触 SQL/Turso 的边界。语法解析直接用现成 crate `tantivy-query-grammar` 0.27（MIT，独立于 Tantivy 引擎），不重写通用解析器。
 
 ## 文本语法
 
-沿用现有布尔：空白 AND、`OR`、`-`/`NOT`、括号；裸词全文搜索，`键:值` 过滤，带空格的值加引号。字段：`kind:function`、`name:`、`path:`、`crate:`、`module:`、`file:`；`tag:"@role::define"`（多个 tag 为 AND）；`references:foo`（foo 使用了什么）/`referenced-by:foo`（foo 在哪里被使用）；`calls:`/`called-by:`、`implements:`/`implemented-by:`；`rev:<commit>`（兼容 SHA-256）。关系查询返回使用位置/关系边，符号查询返回符号；默认当前版本。
+沿用现有布尔：空白 AND、`OR`、`-`/`NOT`、括号；裸词全文搜索，`键:值` 过滤，带空格或 `::` 等特殊字符的值加引号。字段：`kind:function`、`name:foo`、`path:"a::b"`、`crate:`、`module:`、`file:`；`tag:"@role::define"`（多个 tag 为 AND）；`references:"foo::Bar"`（foo 使用了什么）/`referenced-by:"foo::Bar"`（foo 在哪里被使用）；`calls:`/`called-by:`、`implements:"Trait"`/`implemented-by:"Type"`；`rev:<commit>`（兼容 SHA-256）。关系查询返回使用位置/关系边，符号查询返回符号；默认当前版本。
+
+解析器实测支持字段、引号、AND/OR/NOT、`-`、括号、前缀；值必须正确加引号（裸写 `referenced-by:foo::Bar` 会解析失败）。不支持的 Lucene 扩展（boost、range、regex、fuzzy 等）由适配层明确拒绝。建议新增薄适配 crate `cqb_query`（或先放 cqb_svr）：负责字段白名单与标签取值校验、AST → `QuerySpec`、错误提示与 `schema` 输出；`QuerySpec` 放 cqb_core。严格解析的错误信息较粗，可用 `parse_query_lenient` 补充位置提示。
 
 ## 工具与输出
 

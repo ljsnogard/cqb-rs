@@ -3,8 +3,8 @@
 /// 一个查询字段的说明。
 ///
 /// @ability search
-/// @domain query, schema
-/// @layer tooling
+/// @domain cqb_query_schema
+/// @layer cqb_query_search_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldSpec {
     /// 字段名。

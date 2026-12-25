@@ -35,16 +35,16 @@ use cqb_rs_scan::{
 
 /// rs_scan 使用的 arena allocator。
 ///
-/// @ability scan, analyze, report
-/// @domain allocator
-/// @layer scanning
+/// @ability scan
+/// @domain rs_scan_allocator
+/// @layer rs_scan_scan_layer
 type ScanAlloc = BumpListAlloc<BigPage>;
 
 /// 命令行参数。
 ///
-/// @ability scan, analyze, report
-/// @domain command
-/// @layer scanning
+/// @ability report
+/// @domain rs_scan_command
+/// @layer rs_scan_report_layer
 struct Args {
     /// 扫描根（绝对路径）。
     root_: PathBuf,

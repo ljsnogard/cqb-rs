@@ -13,9 +13,9 @@ use crate::span::SourcePath;
 /// 错误中的路径文本同样由 allocator `A` 分配。
 ///
 /// @role::define
-/// @ability scan, analyze
-/// @domain project, directory, path, document, text
-/// @layer scanning
+/// @ability scan
+/// @domain rs_scan_diagnostic
+/// @layer rs_scan_scan_layer
 pub enum ScanError<A: Allocator = Global> {
     /// 读取目录、文件或元数据失败。
     Io {

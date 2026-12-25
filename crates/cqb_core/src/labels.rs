@@ -14,8 +14,8 @@ use crate::{
 ///
 /// @role::[define]
 /// @ability model
-/// @domain label
-/// @layer modeling
+/// @domain core_label
+/// @layer core_layer
 pub trait TrLabel {
     fn meta(&self) -> MetaLabel;
 
@@ -25,8 +25,8 @@ pub trait TrLabel {
 /// 用户自定义的建模标签
 ///
 /// @ability model
-/// @domain label
-/// @layer modeling
+/// @domain core_label
+/// @layer core_layer
 pub trait TrUserLabel
 where
     Self: TrLabel + TrVersioned,
@@ -38,8 +38,8 @@ where
 ///
 /// @role::[define, integrate]
 /// @ability model
-/// @domain label
-/// @layer modeling
+/// @domain core_label
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum MetaLabel {
     Role(RoleLabel),
@@ -50,8 +50,8 @@ pub enum MetaLabel {
 ///
 /// @role::define
 /// @ability model
-/// @domain label
-/// @layer modeling
+/// @domain core_label
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RoleLabel {
     /// 声明领域或者定义抽象能力
@@ -66,8 +66,8 @@ pub enum RoleLabel {
 ///
 /// @role::define
 /// @ability model
-/// @domain label
-/// @layer modeling
+/// @domain core_label
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ArchLabel {
     /// 能力：软件功能横向扩展的单元

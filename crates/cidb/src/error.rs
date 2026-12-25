@@ -4,9 +4,9 @@ use core::fmt;
 
 /// cidb 操作错误。
 ///
-/// @ability index, search
-/// @domain diagnostic
-/// @layer storage
+/// @ability index
+/// @domain cidb_diagnostic
+/// @layer cidb_index_layer
 #[derive(Debug)]
 pub enum DbError {
     /// 底层数据库或 SQL 执行错误。

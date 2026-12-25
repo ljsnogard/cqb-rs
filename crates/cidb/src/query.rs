@@ -23,8 +23,8 @@ const K_MAX_LIMIT: u64 = 1000u64;
 /// SQL 参数收集器。
 ///
 /// @ability search
-/// @domain query
-/// @layer storage
+/// @domain cidb_query
+/// @layer cidb_search_layer
 struct Params_ {
     /// 按占位符出现顺序排列的参数。
     values_: Vec<SqlValue>,

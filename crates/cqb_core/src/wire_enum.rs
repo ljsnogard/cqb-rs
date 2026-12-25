@@ -10,8 +10,8 @@ use abs_denco::message::{
 /// 可映射为稳定字符串名的枚举。
 ///
 /// @ability model
-/// @domain protocol
-/// @layer data
+/// @domain core_protocol
+/// @layer core_layer
 pub(crate) trait TrWireName: Sized {
     /// 返回枚举值的线上字符串名。
     fn wire_name_(&self) -> &'static str;
@@ -23,8 +23,8 @@ pub(crate) trait TrWireName: Sized {
 /// 字符串叶子编码器。
 ///
 /// @ability model
-/// @domain protocol
-/// @layer data
+/// @domain core_protocol
+/// @layer core_layer
 pub(crate) struct WireStringEncoder_<T: TrWireName> {
     /// 待写出的字符串。
     value_: &'static str,
@@ -71,8 +71,8 @@ impl<'v, T: TrWireName> TrMessageEncoder<'v> for WireStringEncoder_<T> {
 /// 字符串叶子解码器。
 ///
 /// @ability model
-/// @domain protocol
-/// @layer data
+/// @domain core_protocol
+/// @layer core_layer
 pub(crate) struct WireStringDecoder_<T: TrWireName> {
     /// 已解析出的值。
     got_: Option<T>,

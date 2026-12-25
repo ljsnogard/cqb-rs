@@ -5,8 +5,8 @@ use core::fmt;
 /// 查询语法或字段校验错误。
 ///
 /// @ability search
-/// @domain query, diagnostic
-/// @layer tooling
+/// @domain cqb_query_grammar, cqb_query_diagnostic
+/// @layer cqb_query_search_layer
 #[derive(Debug)]
 pub struct QueryError {
     /// 面向调用方的错误说明。

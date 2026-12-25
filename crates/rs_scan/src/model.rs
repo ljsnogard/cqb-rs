@@ -24,8 +24,8 @@ use crate::span::{SourcePath, SourceSpan};
 ///
 /// @role::define
 /// @ability analyze
-/// @domain tag
-/// @layer data
+/// @domain rs_scan_tag
+/// @layer rs_scan_analyze_layer
 pub struct Tag<A: Allocator = Global> {
     /// 标签类别。
     pub kind: TagKind,
@@ -62,8 +62,8 @@ impl<A: Allocator> fmt::Debug for Tag<A> {
 /// 一段 doc comment（连续的 `///`、`//!`、`/** */` 或 `/*! */`）。
 ///
 /// @ability analyze
-/// @domain document
-/// @layer data
+/// @domain rs_scan_document
+/// @layer rs_scan_analyze_layer
 pub struct DocBlock<A: Allocator = Global> {
     /// 整段文档在源码中的位置。
     pub span: SourceSpan<A>,
@@ -96,8 +96,8 @@ impl<A: Allocator> fmt::Debug for DocBlock<A> {
 /// 被 doc comment 关联的 Rust 声明。
 ///
 /// @ability analyze
-/// @domain symbol
-/// @layer data
+/// @domain rs_scan_symbol
+/// @layer rs_scan_analyze_layer
 pub struct DeclTarget<A: Allocator = Global> {
     /// 声明种类。
     pub kind: DeclKind,
@@ -138,8 +138,8 @@ impl<A: Allocator> fmt::Debug for DeclTarget<A> {
 /// 代码轮廓中的一个条目。
 ///
 /// @ability analyze
-/// @domain symbol, document
-/// @layer data
+/// @domain rs_scan_symbol, rs_scan_document
+/// @layer rs_scan_analyze_layer
 pub struct OutlineItem<A: Allocator = Global> {
     /// 该条目的声明信息。
     pub decl: DeclTarget<A>,
@@ -172,8 +172,8 @@ impl<A: Allocator> fmt::Debug for OutlineItem<A> {
 /// 一条标签搜索结果：标签、所属文档以及关联的 Rust 声明。
 ///
 /// @ability analyze
-/// @domain tag, symbol
-/// @layer data
+/// @domain rs_scan_tag, rs_scan_symbol
+/// @layer rs_scan_analyze_layer
 pub struct LabelHit<A: Allocator = Global> {
     /// 标签所在的源文件。
     pub file: SourcePath<A>,
@@ -210,8 +210,8 @@ impl<A: Allocator> fmt::Debug for LabelHit<A> {
 /// 源文件内容指纹，用于判断增量扫描时是否需要重新解析。
 ///
 /// @ability scan
-/// @domain file
-/// @layer data
+/// @domain rs_scan_file
+/// @layer rs_scan_scan_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FileFingerprint {
     /// 文件字节数。
@@ -225,8 +225,8 @@ pub struct FileFingerprint {
 /// 诊断信息的类别。
 ///
 /// @ability analyze
-/// @domain diagnostic
-/// @layer data
+/// @domain rs_scan_diagnostic
+/// @layer rs_scan_analyze_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DiagnosticKind {
     /// doc comment 中出现了不符合标签语法的 `@` 行。
@@ -238,8 +238,8 @@ pub enum DiagnosticKind {
 /// 一条扫描诊断。
 ///
 /// @ability analyze
-/// @domain diagnostic
-/// @layer data
+/// @domain rs_scan_diagnostic
+/// @layer rs_scan_analyze_layer
 pub struct ScanDiagnostic<A: Allocator = Global> {
     /// 诊断类别。
     pub kind: DiagnosticKind,
@@ -272,8 +272,8 @@ impl<A: Allocator> fmt::Debug for ScanDiagnostic<A> {
 /// 单个 Rust 文件的扫描结果与代码轮廓。
 ///
 /// @ability analyze
-/// @domain file, symbol
-/// @layer data
+/// @domain rs_scan_file, rs_scan_symbol
+/// @layer rs_scan_analyze_layer
 pub struct FileOutline<A: Allocator = Global> {
     /// 源文件路径。
     pub path: SourcePath<A>,
@@ -329,9 +329,9 @@ impl<A: Allocator> fmt::Debug for FileOutline<A> {
 
 /// 一次增量扫描相对上次索引的变化。
 ///
-/// @ability scan, analyze
-/// @domain file
-/// @layer data
+/// @ability scan
+/// @domain rs_scan_file
+/// @layer rs_scan_scan_layer
 pub struct ScanDelta<A: Allocator = Global> {
     /// 新增的文件。
     pub added: Vec<SourcePath<A>, A>,
@@ -368,8 +368,8 @@ impl<A: Allocator> fmt::Debug for ScanDelta<A> {
 /// [`crate::Scanner::set_file`] 的更新结果。
 ///
 /// @ability scan
-/// @domain file
-/// @layer data
+/// @domain rs_scan_file
+/// @layer rs_scan_scan_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileUpdate {
     /// 该路径此前不在索引中。

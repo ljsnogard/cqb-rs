@@ -20,8 +20,8 @@ use super::{
 /// 查询中可用的结构化字段。
 ///
 /// @ability search
-/// @domain query
-/// @layer data
+/// @domain core_query
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum QueryField {
     /// 符号种类。
@@ -90,8 +90,8 @@ impl QueryField {
 /// [`QuerySpec::validate`] 会校验这一不变量。
 ///
 /// @ability search
-/// @domain query
-/// @layer data
+/// @domain core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum QueryExpr<A: Allocator = Global> {
     /// 裸词全文搜索。
@@ -132,8 +132,8 @@ pub enum QueryExpr<A: Allocator = Global> {
 /// 一次类型化查询的完整规格。
 ///
 /// @ability search
-/// @domain query
-/// @layer data
+/// @domain core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct QuerySpec<A: Allocator = Global> {
     /// 表达式节点表，按后序排列。
@@ -254,8 +254,8 @@ impl<A: Allocator> QuerySpec<A> {
 /// HTTP 查询请求。
 ///
 /// @ability search
-/// @domain query, protocol
-/// @layer data
+/// @domain core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct QueryRequest<A: Allocator = Global> {
     /// 文本查询表达式；与 `spec` 二者必须且只能提供一个。
@@ -273,8 +273,8 @@ pub struct QueryRequest<A: Allocator = Global> {
 /// 关系方向。
 ///
 /// @ability search
-/// @domain query, relation
-/// @layer data
+/// @domain core_query, core_relation
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RelationDirection {
     /// 以给定符号为源。
@@ -291,8 +291,8 @@ impl_wire_string_enum_!(RelationDirection, {
 /// cidb 关系查询参数。
 ///
 /// @ability search
-/// @domain query, relation
-/// @layer data
+/// @domain core_query, core_relation
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct RelationQuery<A: Allocator = Global> {
     /// 作为查询主体的符号名或全路径。
@@ -312,8 +312,8 @@ pub struct RelationQuery<A: Allocator = Global> {
 /// 一条符号命中。
 ///
 /// @ability search
-/// @domain symbol, query
-/// @layer data
+/// @domain core_symbol, core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SymbolHit<A: Allocator = Global> {
     /// 命中的符号。
@@ -325,8 +325,8 @@ pub struct SymbolHit<A: Allocator = Global> {
 /// 一条关系命中。
 ///
 /// @ability search
-/// @domain relation, query
-/// @layer data
+/// @domain core_relation, core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct RelationHit<A: Allocator = Global> {
     /// 关系边本身。
@@ -342,8 +342,8 @@ pub struct RelationHit<A: Allocator = Global> {
 /// 查询结果项。
 ///
 /// @ability search
-/// @domain query
-/// @layer data
+/// @domain core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 #[allow(clippy::large_enum_variant)]
 pub enum QueryResult<A: Allocator = Global> {
@@ -356,8 +356,8 @@ pub enum QueryResult<A: Allocator = Global> {
 /// 查询响应。
 ///
 /// @ability search
-/// @domain query
-/// @layer data
+/// @domain core_query
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct QueryResponse<A: Allocator = Global> {
     /// 原始文本查询；类型化查询时为 `None`。
@@ -373,8 +373,8 @@ pub struct QueryResponse<A: Allocator = Global> {
 /// 符号历史中的一个变化类别。
 ///
 /// @ability search
-/// @domain history, query
-/// @layer data
+/// @domain core_history
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HistoryChange {
     /// 新增。
@@ -403,8 +403,8 @@ impl_wire_string_enum_!(HistoryChange, {
 /// 符号历史中的一项。
 ///
 /// @ability search
-/// @domain history, symbol, query
-/// @layer data
+/// @domain core_history, core_symbol
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SymbolHistoryEntry<A: Allocator = Global> {
     /// 版本信息。
@@ -418,8 +418,8 @@ pub struct SymbolHistoryEntry<A: Allocator = Global> {
 /// HTTP 历史查询请求。
 ///
 /// @ability search
-/// @domain history, query
-/// @layer data
+/// @domain core_history
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct HistoryRequest<A: Allocator = Global> {
     /// 符号名或全路径。
@@ -431,8 +431,8 @@ pub struct HistoryRequest<A: Allocator = Global> {
 /// HTTP 历史查询响应。
 ///
 /// @ability search
-/// @domain history, query
-/// @layer data
+/// @domain core_history
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct HistoryResponse<A: Allocator = Global> {
     /// 查询的符号。
@@ -448,8 +448,8 @@ pub struct HistoryResponse<A: Allocator = Global> {
 /// `/health` 的响应。
 ///
 /// @ability index, search
-/// @domain index
-/// @layer data
+/// @domain core_index
+/// @layer core_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct HealthResponse<A: Allocator = Global> {
     /// 是否已经索引过至少一个版本。
@@ -469,8 +469,8 @@ pub struct HealthResponse<A: Allocator = Global> {
 /// 解析后的标签过滤条件。
 ///
 /// @ability search
-/// @domain tag, query
-/// @layer data
+/// @domain core_tag, core_query
+/// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TagFilter<'a> {
     /// 标签类别（元标签或用户标签）。

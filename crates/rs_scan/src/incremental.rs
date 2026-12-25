@@ -19,9 +19,9 @@ use serde::Deserialize;
 
 /// 当前 git 版本信息。
 ///
-/// @ability scan
-/// @domain git, commit
-/// @layer scanning
+/// @ability report
+/// @domain rs_scan_git
+/// @layer rs_scan_report_layer
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitInfo {
     /// HEAD 提交号。
@@ -36,9 +36,9 @@ pub struct GitInfo {
 
 /// 一次 `cargo check` 的结果。
 ///
-/// @ability scan
-/// @domain cargo, diagnostic
-/// @layer scanning
+/// @ability report
+/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @layer rs_scan_report_layer
 pub struct CheckRun<A: Allocator = Global> {
     /// 检查状态。
     pub status: CheckStatus,
@@ -227,9 +227,9 @@ pub fn git_show_file(
 
 /// `cargo check` JSON 输出的顶层行。
 ///
-/// @ability scan
-/// @domain cargo, diagnostic
-/// @layer scanning
+/// @ability report
+/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @layer rs_scan_report_layer
 #[derive(Deserialize)]
 struct CargoLine_ {
     /// 行类型。
@@ -242,9 +242,9 @@ struct CargoLine_ {
 
 /// 编译器消息。
 ///
-/// @ability scan
-/// @domain cargo, diagnostic
-/// @layer scanning
+/// @ability report
+/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @layer rs_scan_report_layer
 #[derive(Deserialize)]
 struct CompilerMessage_ {
     /// 级别。
@@ -260,9 +260,9 @@ struct CompilerMessage_ {
 
 /// 编译器消息的位置。
 ///
-/// @ability scan
-/// @domain cargo, diagnostic
-/// @layer scanning
+/// @ability report
+/// @domain rs_scan_cargo, rs_scan_diagnostic
+/// @layer rs_scan_report_layer
 #[derive(Deserialize)]
 struct MessageSpan_ {
     /// 文件路径（相对 workspace 根）。

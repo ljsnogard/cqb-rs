@@ -12,8 +12,8 @@ use serde::Deserialize;
 /// Cargo.toml 中与扫描范围有关的部分。
 ///
 /// @ability scan
-/// @domain cargo, project
-/// @layer scanning
+/// @domain rs_scan_cargo, rs_scan_project
+/// @layer rs_scan_scan_layer
 #[derive(Deserialize)]
 struct CargoManifest_ {
     /// `[package]` 是否存在。
@@ -27,8 +27,8 @@ struct CargoManifest_ {
 /// Cargo.toml 的 `[workspace]` 配置。
 ///
 /// @ability scan
-/// @domain cargo, workspace, project
-/// @layer scanning
+/// @domain rs_scan_cargo, rs_scan_workspace, rs_scan_project
+/// @layer rs_scan_scan_layer
 #[derive(Deserialize)]
 struct Workspace_ {
     /// workspace 成员路径或 glob。
@@ -42,8 +42,8 @@ struct Workspace_ {
 /// 解析后的扫描范围。
 ///
 /// @ability scan
-/// @domain project, directory, path, file
-/// @layer scanning
+/// @domain rs_scan_project, rs_scan_directory, rs_scan_path, rs_scan_file
+/// @layer rs_scan_scan_layer
 pub(crate) struct ResolvedScope_ {
     /// 要扫描的 `.rs` 文件（绝对路径）。
     pub(crate) files_: Vec<PathBuf>,

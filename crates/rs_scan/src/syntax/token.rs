@@ -8,8 +8,8 @@ use crate::span::TextRange;
 /// 注释种类。
 ///
 /// @ability scan
-/// @domain syntax, comment
-/// @layer syntax
+/// @domain rs_scan_comment, rs_scan_syntax
+/// @layer rs_scan_scan_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommentKind {
     /// 行注释 `//...`。
@@ -21,8 +21,8 @@ pub(crate) enum CommentKind {
 /// 一个源码注释 token。
 ///
 /// @ability scan
-/// @domain syntax, comment
-/// @layer syntax
+/// @domain rs_scan_comment, rs_scan_syntax
+/// @layer rs_scan_scan_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CommentToken {
     /// 注释种类。

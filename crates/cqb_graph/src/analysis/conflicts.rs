@@ -186,7 +186,7 @@ pub(super) fn build_label_conflicts_(
             for &member in members {
                 flags[member] = true;
             }
-            let components = induced_components_(members, &undirected, &flags);
+            let components = induced_components_(members, undirected, &flags);
             if components.len() > 1usize {
                 label_conflicts.push(conflict_value_(
                     "domain_disconnected",
@@ -220,7 +220,7 @@ pub(super) fn build_label_conflicts_(
         for &member in members {
             flags[member] = true;
         }
-        let components = induced_components_(members, &undirected, &flags);
+        let components = induced_components_(members, undirected, &flags);
         if components.len() > 1usize {
             label_conflicts.push(conflict_value_(
                 "ability_disconnected",

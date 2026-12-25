@@ -182,7 +182,7 @@ fn clustering_(
     let directed = directed_;
     let undirected = undirected_;
     let weighted_adj = weighted_adj_;
-    let mut sccs = strongly_connected_(&directed);
+    let mut sccs = strongly_connected_(directed);
     sccs.sort_by(|left, right| {
         right
             .len()
@@ -191,15 +191,15 @@ fn clustering_(
     });
     let mut clusters = match params_.cluster_ {
         ClusterBy_::Scc => sccs.clone(),
-        ClusterBy_::Component => connected_components_(&undirected),
+        ClusterBy_::Component => connected_components_(undirected),
         ClusterBy_::Louvain => community_groups_(&louvain_communities_(
-            &weighted_adj,
+            weighted_adj,
             params_.resolution_,
             params_.seed_,
             params_.min_cluster_size_,
         )),
         ClusterBy_::Leiden => community_groups_(&leiden_communities_(
-            &weighted_adj,
+            weighted_adj,
             params_.resolution_,
             params_.seed_,
             params_.min_cluster_size_,
@@ -219,7 +219,7 @@ fn clustering_(
         params_.cluster_,
         ClusterBy_::Louvain | ClusterBy_::Leiden
     ) {
-        modularity_(&weighted_adj, &cluster_of, params_.resolution_)
+        modularity_(weighted_adj, &cluster_of, params_.resolution_)
     } else {
         0.0
     };

@@ -50,6 +50,41 @@ pub enum TagKind {
 }
 
 impl DeclKind {
+    /// 返回声明种类在线上协议中的稳定字符串名。
+    pub const fn name(&self) -> &'static str {
+        match self {
+            DeclKind::Function => "function",
+            DeclKind::Struct => "struct",
+            DeclKind::Enum => "enum",
+            DeclKind::Union => "union",
+            DeclKind::Trait => "trait",
+            DeclKind::TypeAlias => "type_alias",
+            DeclKind::Const => "const",
+            DeclKind::Static => "static",
+            DeclKind::Module => "module",
+            DeclKind::Impl => "impl",
+            DeclKind::Macro => "macro",
+        }
+    }
+
+    /// 由稳定字符串名或常用别名解析声明种类。
+    pub fn parse_name(name: &str) -> Option<Self> {
+        match name {
+            "function" | "fn" => Some(DeclKind::Function),
+            "struct" => Some(DeclKind::Struct),
+            "enum" => Some(DeclKind::Enum),
+            "union" => Some(DeclKind::Union),
+            "trait" => Some(DeclKind::Trait),
+            "type_alias" | "type" | "type-alias" => Some(DeclKind::TypeAlias),
+            "const" => Some(DeclKind::Const),
+            "static" => Some(DeclKind::Static),
+            "module" | "mod" => Some(DeclKind::Module),
+            "impl" => Some(DeclKind::Impl),
+            "macro" => Some(DeclKind::Macro),
+            _ => None,
+        }
+    }
+
     /// 构造 denco 编码入口，供协议派生类型与调用方使用。
     pub fn denco_encoder<'v>(
         &'v self,

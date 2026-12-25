@@ -107,3 +107,81 @@ impl<T: TrWireName> TrMessageDecoder for WireStringDecoder_<T> {
         }
     }
 }
+
+/// 为只有 unit 变体的枚举生成按稳定字符串名编码/解码所需的实现。
+///
+/// 宏同时提供 `name`、`parse_name` 与 `denco_encoder` / `denco_decoder` 入口，
+/// 供 `denco_macro` 派生类型与外部调用方使用。
+macro_rules! impl_wire_string_enum_ {
+    ($ty:ident, { $($variant:ident => $name:literal),* $(,)? }) => {
+        impl crate::wire_enum::TrWireName for $ty {
+            fn wire_name_(&self) -> &'static str {
+                self.name()
+            }
+
+            fn from_wire_name_(name: &str) -> Option<Self> {
+                Self::parse_name(name)
+            }
+        }
+
+        impl abs_denco::message::TrEncode for $ty {
+            fn encoder_with_ctx<'v, C>(
+                &'v self,
+                _ctx: C,
+            ) -> impl abs_denco::message::TrMessageEncoder<'v, Value = Self>
+            where
+                C: abs_denco::message::TrEncodeCtx,
+                Self: 'v,
+            {
+                crate::wire_enum::WireStringEncoder_::<Self>::new_(self.name())
+            }
+        }
+
+        impl abs_denco::message::TrDecode for $ty {
+            type Alloc = alloc::alloc::Global;
+
+            fn decoder_with_ctx<C>(
+                _ctx: C,
+            ) -> impl abs_denco::message::TrMessageDecoder<Output = Self>
+            where
+                C: abs_denco::message::TrDecodeCtx<Alloc = Self::Alloc>,
+            {
+                crate::wire_enum::WireStringDecoder_::<Self>::new_()
+            }
+        }
+
+        impl $ty {
+            /// 返回枚举值的线上字符串名。
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            /// 由线上字符串名解析枚举值。
+            pub fn parse_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+
+            /// 构造 denco 编码入口，供协议派生类型与调用方使用。
+            pub fn denco_encoder<'v>(
+                &'v self,
+                _config: &abs_denco::message::MessageConfig,
+            ) -> impl abs_denco::message::TrMessageEncoder<'v, Value = Self> + use<'v> {
+                crate::wire_enum::WireStringEncoder_::<Self>::new_(self.name())
+            }
+
+            /// 构造 denco 解码入口，供协议派生类型与调用方使用。
+            pub fn denco_decoder(
+                _config: &abs_denco::message::MessageConfig,
+            ) -> impl abs_denco::message::TrMessageDecoder<Output = Self> + use<> {
+                crate::wire_enum::WireStringDecoder_::<Self>::new_()
+            }
+        }
+    };
+}
+
+pub(crate) use impl_wire_string_enum_;

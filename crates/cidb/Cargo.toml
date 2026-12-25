@@ -14,3 +14,10 @@ abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v
 denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 
 bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
+futures = "0.3"
+turso = { version = "0.8", default-features = false, features = ["fts"] }
+
+[dev-dependencies]
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+ ] }

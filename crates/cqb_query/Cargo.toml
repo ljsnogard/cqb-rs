@@ -1,0 +1,16 @@
+[package]
+edition = "2024"
+name = "cqb_query"
+version = "0.1.0"
+
+description = "Query grammar adapter for CQB"
+repository = "https://github.com/ljsnogard/cqb-rs"
+
+[dependencies]
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+] }
+cqb_core = { path = "../cqb_core" }
+serde = "1"
+serde_json = "1"
+tantivy-query-grammar = "0.27"

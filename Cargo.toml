@@ -2,11 +2,20 @@
 members = [
     "crates/cqb_core",
     "crates/cqb_svr",
+    "crates/cqb_query",
+    "crates/cqb",
     "crates/cidb",
     "crates/rs_scan",
 ]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
 # authors = ["lino <lino_snsalias@outlook.com>"]
 license = "AGPL-3.0-or-later"
+
+# turso_core 0.8.4 依赖 branches ^0.4.3；0.4.6 在移除 core::intrinsics 的新版
+# nightly 上无法编译。厂商 vendored 的 branches 0.5.2 修复了该问题，这里以
+# 0.4.7 版本号提供兼容补丁；详见 dev-notes。
+[patch.crates-io]
+branches = { path = "vendor/branches" }

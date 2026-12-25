@@ -1,0 +1,494 @@
+//! 把 `tantivy-query-grammar` 的 AST 适配为 [`QuerySpec`]。
+
+use alloc::{alloc::Global, vec::Vec};
+use core::alloc::Allocator;
+
+use abs_str::String as AbsString;
+use cqb_core::{
+    indexing::{DeclKind, QueryExpr, QueryField, QuerySpec, parse_tag_filter},
+};
+use tantivy_query_grammar::{
+    Delimiter, Occur, UserInputAst, UserInputLeaf, parse_query as parse_tantivy_query,
+    parse_query_lenient,
+};
+
+use crate::{
+    error::QueryError,
+    schema::FIELDS,
+};
+
+/// 把查询文本解析为类型化 [`QuerySpec`]。
+///
+/// 使用全局 allocator；需要自定义 allocator 时使用 [`parse_query_with`]。
+pub fn parse_query(text: &str) -> Result<QuerySpec<Global>, QueryError> {
+    parse_query_with(text, Global)
+}
+
+/// 使用给定 allocator 把查询文本解析为类型化 [`QuerySpec`]。
+pub fn parse_query_with<A: Allocator + Clone>(
+    text: &str,
+    alloc: A,
+) -> Result<QuerySpec<A>, QueryError> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(QueryError::new("查询为空"));
+    }
+    let ast = match parse_tantivy_query(trimmed) {
+        Ok(ast) => ast,
+        Err(_) => {
+            let (_, errors) = parse_query_lenient(trimmed);
+            let mut error = QueryError::new("查询语法错误");
+            if let Some(first) = errors.first() {
+                error = error
+                    .with_position(first.pos)
+                    .with_candidates(core::iter::once(first.message.clone()));
+            }
+            return Err(error);
+        }
+    };
+    let mut adapter = Adapter_ {
+        nodes_: Vec::new_in(A::clone(&alloc)),
+        alloc_: alloc,
+        revision_: None,
+    };
+    let root = adapter.convert_ast_(&ast)?;
+    let Some(root) = root else {
+        return Err(QueryError::new("查询除了 rev 之外还需要至少一个条件"));
+    };
+    let spec = QuerySpec {
+        nodes: adapter.nodes_,
+        root,
+        revision: adapter
+            .revision_
+            .map(|revision| AbsString::from_str_in(&revision, adapter.alloc_.clone())),
+        limit: None,
+        offset: None,
+    };
+    spec.validate().map_err(QueryError::new)?;
+    Ok(spec)
+}
+
+/// 解析过程中的表达式构建器。
+struct Adapter_<A: Allocator> {
+    /// 已构建的节点表。
+    nodes_: Vec<QueryExpr<A>, A>,
+    /// 结果分配器。
+    alloc_: A,
+    /// 提取出的目标版本。
+    revision_: Option<String>,
+}
+
+impl<A: Allocator + Clone> Adapter_<A> {
+    /// 追加一个节点并返回其下标。
+    fn push_(&mut self, node: QueryExpr<A>) -> Result<u32, QueryError> {
+        let index = u32::try_from(self.nodes_.len())
+            .map_err(|_| QueryError::new("查询表达式节点过多"))?;
+        self.nodes_.push(node);
+        Ok(index)
+    }
+
+    /// 把文本复制进结果 allocator。
+    fn string_(&self, text: &str) -> AbsString<A> {
+        AbsString::from_str_in(text, A::clone(&self.alloc_))
+    }
+
+    /// 构造 AND 节点；只有一个子节点时直接返回该子节点。
+    fn and_(
+        &mut self,
+        mut children: Vec<u32, A>,
+    ) -> Result<Option<u32>, QueryError> {
+        match children.len() {
+            0usize => Ok(None),
+            1usize => Ok(children.pop()),
+            _ => Ok(Some(self.push_(QueryExpr::And {
+                children,
+            })?)),
+        }
+    }
+
+    /// 构造 OR 节点；只有一个子节点时直接返回该子节点。
+    fn or_(&mut self, mut children: Vec<u32, A>) -> Result<Option<u32>, QueryError> {
+        match children.len() {
+            0usize => Ok(None),
+            1usize => Ok(children.pop()),
+            _ => Ok(Some(self.push_(QueryExpr::Or {
+                children,
+            })?)),
+        }
+    }
+
+    /// 把两个表达式用 AND 合并。
+    fn combine_and_(
+        &mut self,
+        left: Option<u32>,
+        right: Option<u32>,
+    ) -> Result<Option<u32>, QueryError> {
+        match (left, right) {
+            (None, right) => Ok(right),
+            (left, None) => Ok(left),
+            (Some(left), Some(right)) => {
+                let mut children = Vec::new_in(A::clone(&self.alloc_));
+                children.push(left);
+                children.push(right);
+                self.and_(children)
+            }
+        }
+    }
+
+    /// 转换 grammar AST；返回 `None` 表示该分支只包含 `rev`。
+    fn convert_ast_(&mut self, ast: &UserInputAst) -> Result<Option<u32>, QueryError> {
+        match ast {
+            UserInputAst::Boost(_, _) => Err(QueryError::new(
+                "不支持 boost（^）查询扩展",
+            )),
+            UserInputAst::Leaf(leaf) => self.convert_leaf_(leaf),
+            UserInputAst::Clause(clauses) => {
+                let mut required = Vec::new_in(A::clone(&self.alloc_));
+                let mut should = Vec::new_in(A::clone(&self.alloc_));
+                let mut excluded = Vec::new_in(A::clone(&self.alloc_));
+                for (occur, sub) in clauses {
+                    let Some(index) = self.convert_ast_(sub)? else {
+                        continue;
+                    };
+                    match occur {
+                        None | Some(Occur::Must) => required.push(index),
+                        Some(Occur::Should) => should.push(index),
+                        Some(Occur::MustNot) => excluded.push(index),
+                    }
+                }
+                let mut result = self.and_(required)?;
+                if !should.is_empty() {
+                    let should_expr = self.or_(should)?;
+                    result = self.combine_and_(result, should_expr)?;
+                }
+                if !excluded.is_empty() {
+                    let Some(excluded_expr) = self.or_(excluded)? else {
+                        return Ok(result);
+                    };
+                    let not_index = self.push_(QueryExpr::Not {
+                        child: excluded_expr,
+                    })?;
+                    result = self.combine_and_(result, Some(not_index))?;
+                }
+                Ok(result)
+            }
+        }
+    }
+
+    /// 转换叶子节点。
+    fn convert_leaf_(&mut self, leaf: &UserInputLeaf) -> Result<Option<u32>, QueryError> {
+        match leaf {
+            UserInputLeaf::Literal(literal) => {
+                if literal.slop > 0u32 {
+                    return Err(QueryError::new(
+                        "不支持短语 slop/模糊匹配（~）",
+                    ));
+                }
+                match literal.field_name.as_deref() {
+                    None => {
+                        let (value, prefix) = split_prefix_(literal);
+                        let index = self.push_(QueryExpr::Text {
+                            value: self.string_(value),
+                            phrase: literal.delimiter != Delimiter::None,
+                            prefix,
+                        })?;
+                        Ok(Some(index))
+                    }
+                    Some(field_name) => self.convert_field_(field_name, literal),
+                }
+            }
+            UserInputLeaf::All => Err(QueryError::new("不支持通配符 *")),
+            UserInputLeaf::Range {
+                ..
+            } => Err(QueryError::new("不支持 range 查询扩展（[.. TO ..]）")),
+            UserInputLeaf::Set {
+                ..
+            } => Err(QueryError::new("不支持 IN/集合查询扩展")),
+            UserInputLeaf::Exists {
+                ..
+            } => Err(QueryError::new("不支持 exists 查询扩展")),
+            UserInputLeaf::Regex {
+                ..
+            } => Err(QueryError::new("不支持正则查询扩展（/.../）")),
+        }
+    }
+
+    /// 转换 `键:值` 形式的字段条件。
+    fn convert_field_(
+        &mut self,
+        field_name: &str,
+        literal: &tantivy_query_grammar::UserInputLiteral,
+    ) -> Result<Option<u32>, QueryError> {
+        let (raw_value, prefix) = split_prefix_(literal);
+        let value = raw_value.trim();
+        if field_name == "rev" {
+            if prefix {
+                return Err(QueryError::new("rev 字段不支持前缀匹配"));
+            }
+            if !is_valid_revision_(value) {
+                return Err(QueryError::new(
+                    "rev 需要提交号（十六进制）或 cidb 版本号 v<编号>",
+                )
+                .with_candidates(core::iter::once("<commit>".to_string())));
+            }
+            if let Some(existing) = &self.revision_
+                && existing != value
+            {
+                return Err(QueryError::new("查询只能指定一个 rev 值"));
+            }
+            self.revision_ = Some(value.to_string());
+            return Ok(None);
+        }
+        let Some(field) = QueryField::parse_name(field_name) else {
+            let mut candidates = crate::schema::field_names()
+                .into_iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>();
+            candidates.push("rev".to_string());
+            return Err(QueryError::new(format!(
+                "未知查询字段：{field_name}"
+            ))
+            .with_candidates(candidates));
+        };
+        if value.is_empty() {
+            return Err(QueryError::new(format!(
+                "字段 {field_name} 缺少取值"
+            )));
+        }
+        match field {
+            QueryField::Kind => {
+                if prefix {
+                    return Err(QueryError::new("kind 字段不支持前缀匹配"));
+                }
+                let Some(kind) = DeclKind::parse_name(value) else {
+                    let spec = FIELDS
+                        .iter()
+                        .find(|spec| spec.name == "kind")
+                        .expect("schema 应包含 kind 字段");
+                    return Err(QueryError::new(format!(
+                        "未知符号种类：{value}"
+                    ))
+                    .with_candidates(
+                        spec.values.iter().map(|value| value.to_string()),
+                    ));
+                };
+                let index = self.push_(QueryExpr::Field {
+                    field: QueryField::Kind,
+                    value: self.string_(kind.name()),
+                    prefix: false,
+                })?;
+                Ok(Some(index))
+            }
+            QueryField::Tag => {
+                if prefix {
+                    return Err(QueryError::new("tag 字段不支持前缀匹配"));
+                }
+                let Some(filter) = parse_tag_filter(value) else {
+                    let spec = FIELDS
+                        .iter()
+                        .find(|spec| spec.name == "tag")
+                        .expect("schema 应包含 tag 字段");
+                    return Err(QueryError::new(format!(
+                        "非法标签：{value}"
+                    ))
+                    .with_candidates(
+                        spec.examples.iter().map(|value| value.to_string()),
+                    ));
+                };
+                let mut canonical = self.string_("@");
+                canonical.push_str(filter.meta.meta_tag_name());
+                if let Some(label) = filter.label {
+                    canonical.push(' ');
+                    canonical.push_str(label);
+                }
+                let index = self.push_(QueryExpr::Field {
+                    field: QueryField::Tag,
+                    value: canonical,
+                    prefix: false,
+                })?;
+                Ok(Some(index))
+            }
+            QueryField::Name
+            | QueryField::Path
+            | QueryField::Crate
+            | QueryField::Module
+            | QueryField::File
+            | QueryField::References
+            | QueryField::ReferencedBy
+            | QueryField::Calls
+            | QueryField::CalledBy
+            | QueryField::Implements
+            | QueryField::ImplementedBy => {
+                let index = self.push_(QueryExpr::Field {
+                    field,
+                    value: self.string_(value),
+                    prefix,
+                })?;
+                Ok(Some(index))
+            }
+        }
+    }
+}
+
+/// 拆出前缀匹配标记；未加引号的词尾 `*` 也按前缀处理。
+fn split_prefix_<'a>(
+    literal: &'a tantivy_query_grammar::UserInputLiteral,
+) -> (&'a str, bool) {
+    if literal.prefix {
+        return (literal.phrase.as_str(), true);
+    }
+    if literal.delimiter == Delimiter::None
+        && let Some(stripped) = literal.phrase.strip_suffix('*')
+        && !stripped.is_empty()
+    {
+        return (stripped, true);
+    }
+    (literal.phrase.as_str(), false)
+}
+
+/// 校验目标版本写法。
+fn is_valid_revision_(value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    if let Some(number) = value.strip_prefix('v') {
+        return !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit());
+    }
+    (4usize..=64usize).contains(&value.len())
+        && value.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests_ {
+    use cqb_core::indexing::{QueryExpr, QueryField};
+
+    use super::*;
+
+    /// 收集 QuerySpec 中所有 Field 叶子。
+    fn fields_of_(spec: &QuerySpec<Global>) -> Vec<(QueryField, String, bool)> {
+        let mut out = Vec::new();
+        for node in &spec.nodes {
+            if let QueryExpr::Field {
+                field,
+                value,
+                prefix,
+            } = node
+            {
+                out.push((*field, value.as_str().to_string(), *prefix));
+            }
+        }
+        out
+    }
+
+    /// 测试目标：结构化字段、布尔运算、关系字段与 rev 能映射为 QuerySpec。
+    /// Test goal: structured fields, boolean operators, relation fields and rev map into
+    /// QuerySpec.
+    ///
+    /// - 手段：解析 `kind:fn name:show`、`domain -display`、`(a OR b) AND c`、
+    ///   `referenced-by:"foo::Bar"`、`tag:"@domain label"` 与 `rev:<hex>` 等查询。
+    /// - 判定：字段归一化、AND/OR/NOT 节点、关系字段与目标版本均符合预期。
+    /// - Method: parse queries such as `kind:fn name:show`, `domain -display`,
+    ///   `(a OR b) AND c`, `referenced-by:"foo::Bar"`, `tag:"@domain label"` and
+    ///   `rev:<hex>`.
+    /// - Verdict: field normalization, AND/OR/NOT nodes, relation fields and the target
+    ///   revision all match expectations.
+    #[test]
+    fn query_adapter_builds_spec_() {
+        let spec = parse_query("kind:fn name:show").expect("查询应解析成功");
+        assert!(spec.validate().is_ok());
+        let fields = fields_of_(&spec);
+        assert!(fields.iter().any(|(field, value, prefix)| {
+            *field == QueryField::Kind && value == "function" && !*prefix
+        }));
+        assert!(fields.iter().any(|(field, value, prefix)| {
+            *field == QueryField::Name && value == "show" && !*prefix
+        }));
+        assert!(matches!(
+            spec.root_expr(),
+            Some(QueryExpr::And {
+                children,
+            }) if children.len() == 2usize
+        ));
+
+        let spec = parse_query("domain -display").expect("查询应解析成功");
+        assert!(matches!(
+            spec.root_expr(),
+            Some(QueryExpr::And {
+                children,
+            }) if children.len() == 2usize
+        ));
+        assert!(spec
+            .nodes
+            .iter()
+            .any(|node| matches!(node, QueryExpr::Not { .. })));
+
+        let spec = parse_query("(a OR b) AND c").expect("查询应解析成功");
+        assert!(matches!(
+            spec.root_expr(),
+            Some(QueryExpr::And {
+                children,
+            }) if children.len() == 2usize
+        ));
+
+        let spec =
+            parse_query("referenced-by:\"foo::Bar\"").expect("关系查询应解析成功");
+        assert!(spec.has_relation());
+        let fields = fields_of_(&spec);
+        assert!(fields.iter().any(|(field, value, _)| {
+            *field == QueryField::ReferencedBy && value == "foo::Bar"
+        }));
+
+        let spec = parse_query("tag:\"@domain label\"").expect("标签查询应解析成功");
+        let fields = fields_of_(&spec);
+        assert!(fields.iter().any(|(field, value, _)| {
+            *field == QueryField::Tag && value == "@arch::domain label"
+        }));
+
+        let revision = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let spec = parse_query(&format!("kind:struct rev:{revision}")).expect("应解析成功");
+        assert_eq!(
+            spec.revision.as_ref().map(|value| value.as_str()),
+            Some(revision)
+        );
+        let fields = fields_of_(&spec);
+        assert_eq!(fields.len(), 1usize);
+    }
+
+    /// 测试目标：非法字段、非法取值与不支持的 Lucene 扩展给出明确错误。
+    /// Test goal: unknown fields, invalid values and unsupported Lucene extensions produce
+    /// clear errors.
+    ///
+    /// - 手段：分别解析 `unknown:x`、`kind:nope`、`tag:"@bad label"`、`foo~1`、
+    ///   `[a TO b]`、`name:` 与仅包含 `rev` 的查询。
+    /// - 判定：全部返回 Err，非法字段错误包含候选字段，语法错误带位置信息。
+    /// - Method: parse `unknown:x`, `kind:nope`, `tag:"@bad label"`, `foo~1`,
+    ///   `[a TO b]`, `name:` and a rev-only query separately.
+    /// - Verdict: all return Err; unknown-field errors list candidates and syntax errors
+    ///   carry position information.
+    #[test]
+    fn query_adapter_reports_errors_() {
+        let error = parse_query("unknown:x").expect_err("未知字段应失败");
+        assert!(error.message.contains("未知查询字段"));
+        assert!(error.candidates.iter().any(|name| name == "kind"));
+
+        let error = parse_query("kind:nope").expect_err("未知种类应失败");
+        assert!(error.candidates.iter().any(|name| name == "function"));
+
+        let error = parse_query("tag:\"@bad label\"").expect_err("非法标签应失败");
+        assert!(error.message.contains("非法标签"));
+
+        assert!(
+            parse_query("\"foo bar\"~2").is_err(),
+            "slop 应被拒绝"
+        );
+        assert!(parse_query("[a TO b]").is_err(), "range 应被拒绝");
+        assert!(parse_query("name:").is_err(), "缺少取值应失败");
+        assert!(parse_query("rev:abcdef").is_err(), "仅 rev 应失败");
+
+        let error = parse_query("name:\"unterminated").expect_err("语法错误应失败");
+        assert!(
+            error.position.is_some() || error.candidates.iter().any(|c| c.contains("delimiter")),
+            "语法错误应带位置或提示：{error}"
+        );
+    }
+}

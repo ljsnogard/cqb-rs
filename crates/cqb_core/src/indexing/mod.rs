@@ -6,10 +6,23 @@
 
 mod diff;
 mod model;
+pub mod query;
+mod symbol;
 
 pub use diff::{changes_to_ops, diff_declarations};
 pub use model::{
     DeclChange, DeclId, DeclKind, DeclSnapshot, ErrorResponse, HealthResponse, IndexOp,
     IndexUpdate, IndexUpdateResponse, QueryRequest, QueryResponse, ScanRange, ScanScope, SearchHit,
     SourcePos, SourceSpan, TagKind, TagOccurrence, TextRange,
+};
+pub use query::{
+    HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField, QueryResult, QuerySpec,
+    RelationDirection, RelationHit, RelationQuery, SymbolHistoryEntry, SymbolHit, TagFilter,
+    parse_tag_filter,
+};
+pub use symbol::{
+    CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,
+    RelationChange, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, Snapshot,
+    SymbolChange, SymbolId, SymbolSnapshot, VersionInfo, VersionMeta, Visibility, delta_from_snapshots,
+    diff_relations, diff_symbols, symbol_from_decl,
 };

@@ -19,9 +19,10 @@ use bumplist_alloc::TrBumpListAlloc;
 use gen_mcf2::gen_may_cancel_future;
 
 use crate::{
+    context::file_context_,
     error::ScanError,
     model::{FileFingerprint, FileOutline, FileUpdate, LabelHit, ScanDelta},
-    rust::parse_source_,
+    parse::parse_source_,
     span::SourcePath,
 };
 
@@ -227,7 +228,8 @@ where
             path: relative.clone(),
             error,
         })?;
-        let outline = parse_source_(relative, source, fingerprint, &alloc)?;
+        let context = file_context_(root.as_str(), relative.as_str());
+        let outline = parse_source_(relative, source, fingerprint, &context, &alloc)?;
         me.files_.insert(relative.clone(), outline);
         if !existed {
             delta.added.push(relative.clone());
@@ -348,7 +350,8 @@ impl<A: TrBumpListAlloc + AllocatorClone> Scanner<A> {
             modified_nanos: None,
             content_hash: hash,
         };
-        let outline = parse_source_(&relative, source, fingerprint, &alloc)?;
+        let context = file_context_(self.root_.as_str(), relative.as_str());
+        let outline = parse_source_(&relative, source, fingerprint, &context, &alloc)?;
         self.files_.insert(relative, outline);
         Ok(if existed {
             FileUpdate::Modified

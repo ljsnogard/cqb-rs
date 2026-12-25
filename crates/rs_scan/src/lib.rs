@@ -73,16 +73,23 @@
 
 extern crate alloc;
 
-mod doc;
+mod comments;
+mod context;
 mod error;
+pub mod incremental;
 mod model;
+mod parse;
 mod project;
 pub mod protocol;
-mod rust;
+mod syntax;
 mod span;
 
 pub use cqb_core::{indexing::TagKind, labels::MetaLabel};
 pub use error::ScanError;
+pub use incremental::{
+    CheckRun, GitInfo, git_changed_files, git_info, git_repo_root, git_show_file,
+    parse_cargo_check_output, run_cargo_check,
+};
 pub use model::{
     DeclKind, DeclTarget, DiagnosticKind, DocBlock, FileFingerprint, FileOutline, FileUpdate,
     LabelHit, OutlineItem, ScanDelta, ScanDiagnostic, Tag,

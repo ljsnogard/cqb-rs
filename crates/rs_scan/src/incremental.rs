@@ -1,0 +1,449 @@
+//! 增量扫描辅助：git 脏文件/版本信息与 `cargo check` 诊断收集。
+//!
+//! 这里的函数都是同步的，CLI 在 compio 运行时中通过 `spawn_blocking` 调用。
+
+use alloc::{alloc::Global, vec::Vec};
+use core::alloc::Allocator;
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use abs_str::String as AbsString;
+use cqb_core::indexing::{
+    CheckDiagnostic, CheckStatus, DiagnosticLevel, SourcePos, SourceSpan, TextRange,
+};
+use serde::Deserialize;
+
+/// 当前 git 版本信息。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GitInfo {
+    /// HEAD 提交号。
+    pub commit: Option<String>,
+    /// 当前分支名。
+    pub branch: String,
+    /// 父提交号。
+    pub parent: Option<String>,
+    /// 工作区是否存在未提交修改。
+    pub dirty: bool,
+}
+
+/// 一次 `cargo check` 的结果。
+pub struct CheckRun<A: Allocator = Global> {
+    /// 检查状态。
+    pub status: CheckStatus,
+    /// 收集到的错误/警告诊断。
+    pub diagnostics: Vec<CheckDiagnostic<A>, A>,
+}
+
+/// 执行 git 命令并返回是否成功与 stdout 文本。
+fn run_git_(dir: &Path, args: &[&str]) -> Result<(bool, String), String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|error| format!("执行 git 失败：{error}"))?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+    ))
+}
+
+/// 取得仓库根目录。
+pub fn git_repo_root(root: &Path) -> Result<PathBuf, String> {
+    let (ok, text) = run_git_(root, &["rev-parse", "--show-toplevel"])?;
+    if !ok {
+        return Err(format!("{} 不是 git 仓库", root.display()));
+    }
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        return Err("git 未返回仓库根目录".to_string());
+    }
+    Ok(PathBuf::from(line))
+}
+
+/// 读取当前分支、提交与工作区状态。
+pub fn git_info(root: &Path) -> Result<GitInfo, String> {
+    let repo = git_repo_root(root)?;
+    let (_, commit) = run_git_(&repo, &["rev-parse", "HEAD"])?;
+    let (_, branch) = run_git_(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let (parent_ok, parent) = run_git_(&repo, &["rev-parse", "HEAD^"])?;
+    let (_, status) = run_git_(&repo, &["status", "--porcelain"])?;
+    Ok(GitInfo {
+        commit: {
+            let text = commit.trim().to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        },
+        branch: branch.trim().to_string(),
+        parent: if parent_ok {
+            let text = parent.trim().to_string();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        } else {
+            None
+        },
+        dirty: !status.trim().is_empty(),
+    })
+}
+
+/// 把仓库相对路径转换为扫描根相对路径。
+fn root_relative_(repo_root: &Path, root: &Path, repo_relative: &str) -> Option<String> {
+    let root_abs = fs::canonicalize(root).ok()?;
+    let repo_abs = fs::canonicalize(repo_root).ok()?;
+    let full = repo_abs.join(repo_relative);
+    let relative = full.strip_prefix(&root_abs).ok()?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        parts.push(component.as_os_str().to_str()?.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+/// 列出相对 base（缺省为 HEAD）修改/删除的已跟踪文件，以及未跟踪文件。
+///
+/// 路径相对 `root`，并按字典序去重。
+pub fn git_changed_files(root: &Path, base: Option<&str>) -> Result<Vec<String>, String> {
+    let repo = git_repo_root(root)?;
+    let base = base.unwrap_or("HEAD");
+    let mut changed = BTreeSet::new();
+    let (ok, diff) = run_git_(
+        &repo,
+        &["diff", "--name-only", "--no-renames", base, "--"],
+    )?;
+    if !ok {
+        return Err(format!("git diff 失败（base={base}）"));
+    }
+    for line in diff.lines() {
+        if let Some(path) = root_relative_(&repo, root, line.trim()) {
+            changed.insert(path);
+        }
+    }
+    let (ok, untracked) = run_git_(
+        &repo,
+        &["ls-files", "--others", "--exclude-standard"],
+    )?;
+    if !ok {
+        return Err("git ls-files 失败".to_string());
+    }
+    for line in untracked.lines() {
+        if let Some(path) = root_relative_(&repo, root, line.trim()) {
+            changed.insert(path);
+        }
+    }
+    Ok(changed.into_iter().collect())
+}
+
+/// 读取某个版本中的文件内容；文件在该版本不存在时返回 `None`。
+pub fn git_show_file(
+    root: &Path,
+    revision: &str,
+    path: &str,
+) -> Result<Option<String>, String> {
+    let repo = git_repo_root(root)?;
+    let repo_relative = {
+        let root_abs = fs::canonicalize(root)
+            .map_err(|error| format!("规范化扫描根失败：{error}"))?;
+        let repo_abs = fs::canonicalize(&repo)
+            .map_err(|error| format!("规范化仓库根失败：{error}"))?;
+        let relative = root_abs
+            .strip_prefix(&repo_abs)
+            .map_err(|_| "扫描根不在 git 仓库内".to_string())?;
+        let mut parts = Vec::new();
+        for component in relative.components() {
+            parts.push(component.as_os_str().to_string_lossy().to_string());
+        }
+        if parts.is_empty() {
+            path.to_string()
+        } else {
+            format!("{}/{}", parts.join("/"), path)
+        }
+    };
+    let spec = format!("{revision}:{repo_relative}");
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .arg("show")
+        .arg(&spec)
+        .output()
+        .map_err(|error| format!("执行 git show 失败：{error}"))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    String::from_utf8(output.stdout)
+        .map(Some)
+        .map_err(|error| format!("版本文件不是有效 UTF-8：{error}"))
+}
+
+/// `cargo check` JSON 输出的顶层行。
+#[derive(Deserialize)]
+struct CargoLine_ {
+    /// 行类型。
+    #[serde(rename = "reason")]
+    reason_: Option<String>,
+    /// 编译器消息。
+    #[serde(rename = "message")]
+    message_: Option<CompilerMessage_>,
+}
+
+/// 编译器消息。
+#[derive(Deserialize)]
+struct CompilerMessage_ {
+    /// 级别。
+    #[serde(rename = "level")]
+    level_: String,
+    /// 文本。
+    #[serde(rename = "message")]
+    message_: String,
+    /// 位置列表。
+    #[serde(rename = "spans", default)]
+    spans_: Vec<MessageSpan_>,
+}
+
+/// 编译器消息的位置。
+#[derive(Deserialize)]
+struct MessageSpan_ {
+    /// 文件路径（相对 workspace 根）。
+    #[serde(rename = "file_name")]
+    file_name_: String,
+    /// 起始行（1-based）。
+    #[serde(rename = "line_start")]
+    line_start_: u32,
+    /// 结束行（1-based）。
+    #[serde(rename = "line_end")]
+    line_end_: u32,
+    /// 起始列（1-based）。
+    #[serde(rename = "column_start")]
+    column_start_: u32,
+    /// 结束列（1-based）。
+    #[serde(rename = "column_end")]
+    column_end_: u32,
+    /// 是否为主位置。
+    #[serde(rename = "is_primary", default)]
+    is_primary_: bool,
+}
+
+/// 解析 `cargo check --message-format=json` 的输出。
+pub fn parse_cargo_check_output<A: Allocator + Clone>(
+    stdout: &[u8],
+    exit_success: bool,
+    alloc: &A,
+) -> CheckRun<A> {
+    let mut diagnostics = Vec::new_in(A::clone(alloc));
+    let text = String::from_utf8_lossy(stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<CargoLine_>(line) else {
+            continue;
+        };
+        if parsed.reason_.as_deref() != Some("compiler-message") {
+            continue;
+        }
+        let Some(message) = parsed.message_ else {
+            continue;
+        };
+        let level = match message.level_.as_str() {
+            "error" => DiagnosticLevel::Error,
+            "warning" => DiagnosticLevel::Warning,
+            _ => continue,
+        };
+        let span = message
+            .spans_
+            .iter()
+            .find(|span| span.is_primary_)
+            .or_else(|| message.spans_.first())
+            .map(|span| SourceSpan {
+                file: AbsString::from_str_in(&span.file_name_, A::clone(alloc)),
+                range: TextRange { start: 0, end: 0 },
+                start: SourcePos {
+                    line: span.line_start_,
+                    column: span.column_start_,
+                },
+                end: SourcePos {
+                    line: span.line_end_,
+                    column: span.column_end_,
+                },
+            });
+        diagnostics.push(CheckDiagnostic {
+            level,
+            message: AbsString::from_str_in(&message.message_, A::clone(alloc)),
+            span,
+        });
+    }
+    let has_error = diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.level == DiagnosticLevel::Error);
+    let status = if exit_success && !has_error {
+        CheckStatus::Passed
+    } else {
+        CheckStatus::Failed
+    };
+    CheckRun {
+        status,
+        diagnostics,
+    }
+}
+
+/// 在给定 Cargo 清单目录运行 `cargo check --workspace --message-format=json`。
+///
+/// 目录下不存在 `Cargo.toml` 时返回 [`CheckStatus::Skipped`]。
+pub fn run_cargo_check<A: Allocator + Clone>(
+    manifest_dir: &Path,
+    alloc: &A,
+) -> Result<CheckRun<A>, String> {
+    let manifest = manifest_dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Ok(CheckRun {
+            status: CheckStatus::Skipped,
+            diagnostics: Vec::new_in(A::clone(alloc)),
+        });
+    }
+    let output = Command::new("cargo")
+        .arg("check")
+        .arg("--workspace")
+        .arg("--message-format=json")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .map_err(|error| format!("执行 cargo check 失败：{error}"))?;
+    Ok(parse_cargo_check_output(
+        &output.stdout,
+        output.status.success(),
+        alloc,
+    ))
+}
+
+#[cfg(test)]
+mod tests_ {
+    use alloc::alloc::Global;
+    use std::{
+        sync::atomic::{AtomicU64, Ordering},
+        time::UNIX_EPOCH,
+    };
+
+    use super::*;
+
+    /// 创建唯一临时目录。
+    fn temp_dir_() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "cqb_scan_inc_test_{}_{}_{}",
+            std::process::id(),
+            id,
+            stamp
+        ));
+        fs::create_dir_all(&path).expect("创建临时目录应成功");
+        path
+    }
+
+    /// 测试目标：git 脏文件列表包含已修改与未跟踪文件，并能读取 base 版本内容。
+    /// Test goal: the git dirty-file list includes modified and untracked files and base
+    /// content can be read.
+    ///
+    /// - 手段：在临时目录初始化 git 仓库，提交 `src/a.rs`，修改它并增加未跟踪文件
+    ///   `src/b.rs`，再调用 `git_changed_files` 与 `git_show_file`。
+    /// - 判定：脏文件列表包含两个文件；`git_show_file("HEAD", "src/a.rs")` 返回旧内容，
+    ///   不存在的文件返回 `None`。
+    /// - Method: initialize a git repo in a temp dir, commit `src/a.rs`, modify it, add
+    ///   untracked `src/b.rs`, then call `git_changed_files` and `git_show_file`.
+    /// - Verdict: the dirty list contains both files; `git_show_file("HEAD", "src/a.rs")`
+    ///   returns old content and a missing file returns `None`.
+    #[test]
+    fn git_changed_files_and_show_() {
+        let root = temp_dir_();
+        fs::create_dir_all(root.join("src")).expect("创建 src 应成功");
+        fs::write(root.join("src/a.rs"), "pub fn a() {}\n").expect("写文件应成功");
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .expect("git 应可执行");
+            assert!(status.success(), "git {args:?} 应成功");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "src/a.rs"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        fs::write(root.join("src/a.rs"), "pub fn a() { 1; }\n").expect("写文件应成功");
+        fs::write(root.join("src/b.rs"), "pub fn b() {}\n").expect("写文件应成功");
+
+        let changed = git_changed_files(&root, None).expect("读取脏文件应成功");
+        assert_eq!(changed, vec!["src/a.rs".to_string(), "src/b.rs".to_string()]);
+        let old = git_show_file(&root, "HEAD", "src/a.rs")
+            .expect("读取旧版本应成功")
+            .expect("旧文件应存在");
+        assert_eq!(old, "pub fn a() {}\n");
+        assert!(
+            git_show_file(&root, "HEAD", "src/b.rs")
+                .expect("读取不存在文件应成功")
+                .is_none()
+        );
+        let info = git_info(&root).expect("读取版本信息应成功");
+        assert!(info.commit.is_some());
+        assert!(info.dirty);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 测试目标：cargo JSON 输出解析为错误/警告诊断与检查状态。
+    /// Test goal: cargo JSON output parses into error/warning diagnostics and check status.
+    ///
+    /// - 手段：构造包含一条 warning 与一条 error 诊断的 JSON 行，分别按成功与失败
+    ///   退出状态调用 `parse_cargo_check_output`。
+    /// - 判定：诊断数量、级别、消息与起始行列正确；有 error 或退出失败时为 Failed。
+    /// - Method: build JSON lines with one warning and one error, then call
+    ///   `parse_cargo_check_output` with success and failure exit states.
+    /// - Verdict: diagnostic counts, levels, messages and positions are correct; status is
+    ///   Failed when an error exists or the process failed.
+    #[test]
+    fn parse_cargo_json_diagnostics_() {
+        let warning = r#"{"reason":"compiler-message","message":{"level":"warning","message":"unused","spans":[{"file_name":"src/lib.rs","line_start":3,"line_end":3,"column_start":5,"column_end":9,"is_primary":true}]}}"#;
+        let error = r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatch","spans":[{"file_name":"src/lib.rs","line_start":7,"line_end":7,"column_start":1,"column_end":4,"is_primary":true}]}}"#;
+        let text = format!("{warning}\n{error}\n");
+        let run = parse_cargo_check_output(text.as_bytes(), false, &Global);
+        assert_eq!(run.status, CheckStatus::Failed);
+        assert_eq!(run.diagnostics.len(), 2usize);
+        assert_eq!(run.diagnostics[0].level, DiagnosticLevel::Warning);
+        assert_eq!(run.diagnostics[0].message.as_str(), "unused");
+        let span = run.diagnostics[1].span.as_ref().expect("error 应有位置");
+        assert_eq!(span.start.line, 7);
+        assert_eq!(span.start.column, 1);
+
+        let run = parse_cargo_check_output(
+            format!("{warning}\n").as_bytes(),
+            true,
+            &Global,
+        );
+        assert_eq!(run.status, CheckStatus::Passed);
+    }
+}

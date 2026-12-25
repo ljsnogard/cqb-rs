@@ -9,7 +9,10 @@ use core::{alloc::Allocator, fmt};
 use abs_str::String as AbsString;
 
 pub use cqb_core::indexing::{DeclKind, TagKind};
-use cqb_core::labels::MetaLabel;
+use cqb_core::{
+    indexing::{RelationSnapshot, SymbolSnapshot},
+    labels::MetaLabel,
+};
 
 use crate::span::{SourcePath, SourceSpan};
 
@@ -252,6 +255,10 @@ pub struct FileOutline<A: Allocator = Global> {
     pub hits: Vec<LabelHit<A>, A>,
     /// 解析过程中产生的诊断。
     pub diagnostics: Vec<ScanDiagnostic<A>, A>,
+    /// 该文件解析出的版本化符号（含根模块符号）。
+    pub symbols: Vec<SymbolSnapshot<A>, A>,
+    /// 该文件解析出的符号关系。
+    pub relations: Vec<RelationSnapshot<A>, A>,
 }
 
 impl<A: Allocator + Clone> Clone for FileOutline<A> {
@@ -264,6 +271,8 @@ impl<A: Allocator + Clone> Clone for FileOutline<A> {
             orphans: self.orphans.clone(),
             hits: self.hits.clone(),
             diagnostics: self.diagnostics.clone(),
+            symbols: self.symbols.clone(),
+            relations: self.relations.clone(),
         }
     }
 }
@@ -278,6 +287,8 @@ impl<A: Allocator> fmt::Debug for FileOutline<A> {
             .field("orphans", &self.orphans)
             .field("hits", &self.hits)
             .field("diagnostics", &self.diagnostics)
+            .field("symbols", &self.symbols.len())
+            .field("relations", &self.relations.len())
             .finish()
     }
 }

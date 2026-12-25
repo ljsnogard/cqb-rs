@@ -2,13 +2,17 @@
 
 use alloc::vec::Vec;
 use core::{alloc::Allocator, hash::Hash};
-use std::hash::{DefaultHasher, Hasher};
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hasher},
+};
 
 use abs_str::String as AbsString;
 use cqb_core::indexing::{
-    DeclChange, DeclId, DeclSnapshot, IndexOp, ScanRange, SourcePos as WirePos,
-    SourceSpan as WireSpan, TagOccurrence as WireTag, TextRange as WireRange, changes_to_ops,
-    diff_declarations,
+    CheckDiagnostic, DeclChange, DeclId, DeclSnapshot, IndexOp, RelationKind, RelationResolution,
+    RelationSnapshot, RelationTarget, ScanRange, Snapshot, SourcePos as WirePos,
+    SourceSpan as WireSpan, SymbolId, SymbolSnapshot, TagOccurrence as WireTag,
+    TextRange as WireRange, VersionMeta, changes_to_ops, diff_declarations,
 };
 
 use crate::{
@@ -114,6 +118,185 @@ pub fn snapshots_of_outline<A: Allocator + Clone>(
         push_snapshots_(item, outline.path.as_str(), alloc, &mut out);
     }
     out
+}
+
+/// 复制一份文件轮廓中的符号。
+pub fn symbols_of_outline<A: Allocator + Clone>(
+    outline: &FileOutline<A>,
+    alloc: &A,
+) -> Vec<SymbolSnapshot<A>, A> {
+    let mut out = Vec::new_in(A::clone(alloc));
+    for symbol in &outline.symbols {
+        out.push(symbol.clone());
+    }
+    out
+}
+
+/// 复制一份文件轮廓中的关系。
+pub fn relations_of_outline<A: Allocator + Clone>(
+    outline: &FileOutline<A>,
+    alloc: &A,
+) -> Vec<RelationSnapshot<A>, A> {
+    let mut out = Vec::new_in(A::clone(alloc));
+    for relation in &outline.relations {
+        out.push(relation.clone());
+    }
+    out
+}
+
+/// 比较两个符号身份是否相同。
+fn symbol_id_eq_<A: Allocator>(left: &SymbolId<A>, right: &SymbolId<A>) -> bool {
+    left.eq_id(right)
+}
+
+/// 解析快照中的外部目标并补充跨文件模块包含关系。
+fn resolve_snapshot_<A: Allocator + Clone>(snapshot: &mut Snapshot<A>, alloc: &A) {
+    let mut by_full_path: BTreeMap<String, Vec<SymbolId<A>>> = BTreeMap::new();
+    let mut by_name: BTreeMap<String, Vec<SymbolId<A>>> = BTreeMap::new();
+    for symbol in &snapshot.symbols {
+        by_full_path
+            .entry(symbol.full_path.as_str().to_string())
+            .or_default()
+            .push(symbol.id.clone());
+        by_name
+            .entry(symbol.name.as_str().to_string())
+            .or_default()
+            .push(symbol.id.clone());
+    }
+    for relation in &mut snapshot.relations {
+        let RelationTarget::External(path) = &relation.target else {
+            continue;
+        };
+        let path_text = path.as_str().to_string();
+        let mut candidates = by_full_path
+            .get(&path_text)
+            .cloned()
+            .unwrap_or_default();
+        if candidates.is_empty() {
+            let last = path_text.rsplit("::").next().unwrap_or(path_text.as_str());
+            if let Some(found) = by_name.get(last) {
+                candidates = found.clone();
+            }
+        }
+        if candidates.len() == 1usize
+            && let Some(id) = candidates.into_iter().next()
+        {
+            relation.target = RelationTarget::Symbol(id);
+            relation.resolution = RelationResolution::Resolved;
+        }
+    }
+    let mut extra = Vec::new_in(A::clone(alloc));
+    for module_symbol in &snapshot.symbols {
+        if module_symbol.id.kind != crate::model::DeclKind::Module
+            || module_symbol.id.path.is_empty()
+        {
+            continue;
+        }
+        let mut combined = Vec::new_in(A::clone(alloc));
+        for part in &module_symbol.module_path {
+            combined.push(part.as_str().to_string());
+        }
+        for part in &module_symbol.id.path {
+            combined.push(part.as_str().to_string());
+        }
+        for target in &snapshot.symbols {
+            if target.id.kind != crate::model::DeclKind::Module
+                || !target.id.path.is_empty()
+                || target.id.file.as_str() == module_symbol.id.file.as_str()
+            {
+                continue;
+            }
+            if target.module_path.len() != combined.len()
+                || !target
+                    .module_path
+                    .iter()
+                    .zip(combined.iter())
+                    .all(|(left, right)| left.as_str() == right.as_str())
+            {
+                continue;
+            }
+            let exists = snapshot.relations.iter().any(|relation| {
+                relation.kind == RelationKind::Contains
+                    && symbol_id_eq_(&relation.source, &module_symbol.id)
+                    && matches!(
+                        &relation.target,
+                        RelationTarget::Symbol(id) if symbol_id_eq_(id, &target.id)
+                    )
+            });
+            if exists {
+                continue;
+            }
+            extra.push(RelationSnapshot {
+                source: module_symbol.id.clone(),
+                target: RelationTarget::Symbol(target.id.clone()),
+                kind: RelationKind::Contains,
+                resolution: RelationResolution::Resolved,
+                span: target.span.clone(),
+            });
+        }
+    }
+    for relation in extra {
+        snapshot.relations.push(relation);
+    }
+}
+
+/// 由文件轮廓集合构建当前版本的完整快照。
+///
+/// 会解析跨文件的符号路径目标，并补充 `mod foo;` 到 `foo.rs` 根模块的跨文件
+/// `contains` 关系。
+pub fn snapshot_of_outlines<A: Allocator + Clone>(
+    outlines: impl Iterator<Item = FileOutline<A>>,
+    meta: VersionMeta<A>,
+    diagnostics: Vec<CheckDiagnostic<A>, A>,
+    alloc: &A,
+) -> Snapshot<A> {
+    let mut symbols = Vec::new_in(A::clone(alloc));
+    let mut relations = Vec::new_in(A::clone(alloc));
+    for outline in outlines {
+        for symbol in outline.symbols {
+            symbols.push(symbol);
+        }
+        for relation in outline.relations {
+            relations.push(relation);
+        }
+    }
+    let mut snapshot = Snapshot {
+        meta,
+        symbols,
+        relations,
+        diagnostics,
+    };
+    resolve_snapshot_(&mut snapshot, alloc);
+    snapshot
+}
+
+/// 由文件轮廓引用集合构建当前版本的完整快照。
+///
+/// 与 [`snapshot_of_outlines`] 相同，但只复制符号与关系，不移动整个轮廓。
+pub fn snapshot_of_outlines_ref<'o, A: Allocator + Clone + 'o>(
+    outlines: impl Iterator<Item = &'o FileOutline<A>>,
+    meta: VersionMeta<A>,
+    diagnostics: Vec<CheckDiagnostic<A>, A>,
+    alloc: &A,
+) -> Snapshot<A> {
+    let mut symbols = Vec::new_in(A::clone(alloc));
+    let mut relations = Vec::new_in(A::clone(alloc));
+    for outline in outlines {
+        for symbol in &outline.symbols {
+            symbols.push(symbol.clone());
+        }
+        for relation in &outline.relations {
+            relations.push(relation.clone());
+        }
+    }
+    let mut snapshot = Snapshot {
+        meta,
+        symbols,
+        relations,
+        diagnostics,
+    };
+    resolve_snapshot_(&mut snapshot, alloc);
+    snapshot
 }
 
 /// 判断协议位置是否与扫描范围相交。

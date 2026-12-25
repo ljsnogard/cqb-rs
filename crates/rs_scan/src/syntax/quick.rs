@@ -1,4 +1,4 @@
-//! 基于 tree-sitter 的 Rust 源码解析：提取声明轮廓并关联 doc comment。
+//! tree-sitter 快速解析：声明轮廓与原始注释 token。
 
 use alloc::vec::Vec;
 use core::alloc::Allocator;
@@ -7,14 +7,44 @@ use abs_str::String as AbsString;
 use tree_sitter::{Node, Parser};
 
 use crate::{
-    doc::{DocKind, RawDoc, build_doc_block_},
     error::ScanError,
-    model::{
-        DeclKind, DeclTarget, DiagnosticKind, DocBlock, FileFingerprint, FileOutline, LabelHit,
-        OutlineItem, ScanDiagnostic,
-    },
+    model::{DeclKind, DiagnosticKind, ScanDiagnostic},
     span::{LineIndex, SourcePath, SourceSpan, TextRange},
 };
+
+use super::token::{CommentKind, CommentToken};
+
+/// 一个带源码位置与注释 token 的声明轮廓条目。
+pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
+    /// 声明种类。
+    pub(crate) kind_: DeclKind,
+    /// 声明名；impl 块取被实现的类型基名。
+    pub(crate) name_: Option<AbsString<A>>,
+    /// 文件内语法路径。
+    pub(crate) path_: Vec<AbsString<A>, A>,
+    /// 声明在源码中的位置。
+    pub(crate) span_: SourceSpan<A>,
+    /// 折叠空白后的签名头部。
+    pub(crate) header_: AbsString<A>,
+    /// 挂在该声明前的外置注释 token。
+    pub(crate) outer_comments_: Vec<CommentToken>,
+    /// 挂在该声明内部的内置注释 token。
+    pub(crate) inner_comments_: Vec<CommentToken>,
+    /// 嵌套条目。
+    pub(crate) children_: Vec<SyntaxItem<A>, A>,
+}
+
+/// 一个文件的快速解析结果。
+pub(crate) struct SyntaxFile<A: Allocator = alloc::alloc::Global> {
+    /// 文件级内置注释 token。
+    pub(crate) file_comments_: Vec<CommentToken>,
+    /// 顶层条目。
+    pub(crate) items_: Vec<SyntaxItem<A>, A>,
+    /// 未关联到声明的外置注释组。
+    pub(crate) orphan_groups_: Vec<Vec<CommentToken>>,
+    /// 语法诊断。
+    pub(crate) diagnostics_: Vec<ScanDiagnostic<A>, A>,
+}
 
 /// 把 tree-sitter 节点种类映射为声明种类；非声明节点返回 `None`。
 ///
@@ -38,41 +68,20 @@ fn item_kind_(kind: &str) -> Option<DeclKind> {
     }
 }
 
-/// 把注释节点转换为文档原始范围；不是 doc comment 时返回 `None`。
-fn raw_doc_(node: Node<'_>) -> Option<RawDoc> {
-    let node_kind = node.kind();
-    if node_kind != "line_comment" && node_kind != "block_comment" {
-        return None;
-    }
-    let outer = node.child_by_field_name("outer").is_some();
-    let inner = node.child_by_field_name("inner").is_some();
-    if outer == inner {
-        // 既不是外置文档也不是内置文档：普通注释（或两个标记都不存在）。
-        return None;
-    }
-    let kind_ = match (node_kind, outer) {
-        ("line_comment", true) => DocKind::OuterLine,
-        ("line_comment", false) => DocKind::InnerLine,
-        (_, true) => DocKind::OuterBlock,
-        _ => DocKind::InnerBlock,
+/// 把注释节点转换为通用注释 token；不是注释时返回 `None`。
+fn comment_token_(node: Node<'_>) -> Option<CommentToken> {
+    let kind_ = match node.kind() {
+        "line_comment" => CommentKind::Line,
+        "block_comment" => CommentKind::Block,
+        _ => return None,
     };
-    let content_range_ = match node.child_by_field_name("doc") {
-        Some(doc) => TextRange {
-            start: doc.start_byte(),
-            end: doc.end_byte(),
-        },
-        None => {
-            let at = node.end_byte();
-            TextRange { start: at, end: at }
-        }
-    };
-    Some(RawDoc {
+    Some(CommentToken {
         kind_,
         node_range_: TextRange {
             start: node.start_byte(),
             end: node.end_byte(),
         },
-        content_range_,
+        inner_: node.child_by_field_name("inner").is_some(),
     })
 }
 
@@ -110,9 +119,8 @@ fn impl_type_name_<A: Allocator + Clone>(node: Node<'_>, source: &str, alloc: &A
 
 /// 本次文件解析的收集状态。
 struct Parsed<A: Allocator> {
-    file_doc_: Option<DocBlock<A>>,
-    items_: Vec<OutlineItem<A>, A>,
-    orphans_: Vec<DocBlock<A>, A>,
+    items_: Vec<SyntaxItem<A>, A>,
+    orphan_groups_: Vec<Vec<CommentToken>>,
     diagnostics_: Vec<ScanDiagnostic<A>, A>,
 }
 
@@ -127,29 +135,16 @@ struct Ctx<'a, A: Allocator> {
 
 /// 一个作用域（文件顶层或声明列表）的解析结果。
 struct ScopeResult<A: Allocator> {
-    inner_doc_: Option<DocBlock<A>>,
-    items_: Vec<OutlineItem<A>, A>,
+    inner_comments_: Vec<CommentToken>,
+    items_: Vec<SyntaxItem<A>, A>,
 }
 
-/// 把挂起的外置文档作为游离文档保存；没有标签的文档直接丢弃。
-fn flush_orphan_<A: Allocator + Clone>(pending: &mut Vec<RawDoc>, ctx: &mut Ctx<'_, A>) {
+/// 把挂起的外置注释组作为游离注释保存。
+fn flush_orphan_<A: Allocator>(pending: &mut Vec<CommentToken>, ctx: &mut Ctx<'_, A>) {
     if pending.is_empty() {
         return;
     }
-    let doc = build_doc_block_(
-        pending,
-        ctx.source_,
-        ctx.file_,
-        ctx.line_index_,
-        ctx.alloc_,
-        &mut ctx.parsed_.diagnostics_,
-    );
-    pending.clear();
-    if let Some(doc) = doc
-        && !doc.tags.is_empty()
-    {
-        ctx.parsed_.orphans_.push(doc);
-    }
+    ctx.parsed_.orphan_groups_.push(core::mem::take(pending));
 }
 
 /// 读取一个声明节点的名字。
@@ -180,9 +175,9 @@ fn build_item_<A: Allocator + Clone>(
     node: Node<'_>,
     kind: DeclKind,
     parent_path: &[AbsString<A>],
-    outer_doc: Option<DocBlock<A>>,
+    outer_comments: Vec<CommentToken>,
     ctx: &mut Ctx<'_, A>,
-) -> OutlineItem<A> {
+) -> SyntaxItem<A> {
     let file_ = ctx.file_;
     let source_ = ctx.source_;
     let line_index_ = ctx.line_index_;
@@ -216,32 +211,25 @@ fn build_item_<A: Allocator + Clone>(
         .map(|body| body.start_byte())
         .unwrap_or_else(|| node.end_byte());
     let header = collapse_ws_(source_, node.start_byte(), header_end, alloc_);
-    let decl = DeclTarget {
-        kind,
-        name,
-        path,
-        span,
-        header,
-    };
 
-    let mut docs = Vec::new_in(A::clone(alloc_));
-    if let Some(outer_doc) = outer_doc {
-        docs.push(outer_doc);
-    }
+    let mut inner_comments = Vec::new();
     let mut children = Vec::new_in(A::clone(alloc_));
     if matches!(kind, DeclKind::Module | DeclKind::Trait | DeclKind::Impl)
         && let Some(body) = body
     {
-        let scope = collect_scope_(body, &decl.path, ctx);
+        let scope = collect_scope_(body, &path, ctx);
         children = scope.items_;
-        if let Some(inner_doc) = scope.inner_doc_ {
-            docs.push(inner_doc);
-        }
+        inner_comments = scope.inner_comments_;
     }
-    OutlineItem {
-        decl,
-        docs,
-        children,
+    SyntaxItem {
+        kind_: kind,
+        name_: name,
+        path_: path,
+        span_: span,
+        header_: header,
+        outer_comments_: outer_comments,
+        inner_comments_: inner_comments,
+        children_: children,
     }
 }
 
@@ -252,18 +240,18 @@ fn collect_scope_<A: Allocator + Clone>(
     ctx: &mut Ctx<'_, A>,
 ) -> ScopeResult<A> {
     let mut items = Vec::new_in(A::clone(ctx.alloc_));
-    let mut outer_pending: Vec<RawDoc> = Vec::new();
-    let mut inner_pending: Vec<RawDoc> = Vec::new();
+    let mut outer_pending: Vec<CommentToken> = Vec::new();
+    let mut inner_pending: Vec<CommentToken> = Vec::new();
     let mut child_index = 0u32;
     while let Some(child) = scope.child(child_index) {
         child_index += 1;
         let child_kind = child.kind();
         if child_kind == "line_comment" || child_kind == "block_comment" {
-            if let Some(raw) = raw_doc_(child) {
-                if raw.kind_.is_inner_() {
-                    inner_pending.push(raw);
+            if let Some(token) = comment_token_(child) {
+                if token.inner_ {
+                    inner_pending.push(token);
                 } else {
-                    outer_pending.push(raw);
+                    outer_pending.push(token);
                 }
             }
             continue;
@@ -275,79 +263,27 @@ fn collect_scope_<A: Allocator + Clone>(
             continue;
         }
         if let Some(kind) = item_kind_(child_kind) {
-            let outer_doc = build_doc_block_(
-                &outer_pending,
-                ctx.source_,
-                ctx.file_,
-                ctx.line_index_,
-                ctx.alloc_,
-                &mut ctx.parsed_.diagnostics_,
-            );
-            outer_pending.clear();
-            let item = build_item_(child, kind, parent_path, outer_doc, ctx);
+            let outer_comments = core::mem::take(&mut outer_pending);
+            let item = build_item_(child, kind, parent_path, outer_comments, ctx);
             items.push(item);
             continue;
         }
-        // 其他具名节点（例如 use 声明、宏调用）不是本版建模的声明，
-        // 它前面的外置文档作为游离文档保留标签，但不关联到后面的声明。
         flush_orphan_(&mut outer_pending, ctx);
     }
-
-    let inner_doc = build_doc_block_(
-        &inner_pending,
-        ctx.source_,
-        ctx.file_,
-        ctx.line_index_,
-        ctx.alloc_,
-        &mut ctx.parsed_.diagnostics_,
-    );
     flush_orphan_(&mut outer_pending, ctx);
     ScopeResult {
-        inner_doc_: inner_doc,
+        inner_comments_: inner_pending,
         items_: items,
     }
 }
 
-/// 为一份文档中的每个标签生成 [`LabelHit`]。
-fn push_doc_hits_<A: Allocator + Clone>(
-    doc: &DocBlock<A>,
-    target: Option<&DeclTarget<A>>,
-    file: &SourcePath<A>,
-    hits: &mut Vec<LabelHit<A>, A>,
-) {
-    for tag in &doc.tags {
-        hits.push(LabelHit {
-            file: file.clone(),
-            tag: tag.clone(),
-            doc: doc.clone(),
-            target: target.cloned(),
-        });
-    }
-}
-
-/// 递归为轮廓树中的文档生成标签命中。
-fn push_item_hits_<A: Allocator + Clone>(
-    items: &[OutlineItem<A>],
-    file: &SourcePath<A>,
-    hits: &mut Vec<LabelHit<A>, A>,
-) {
-    for item in items {
-        for doc in &item.docs {
-            push_doc_hits_(doc, Some(&item.decl), file, hits);
-        }
-        push_item_hits_(&item.children, file, hits);
-    }
-}
-
-/// 解析一份 Rust 源码，建立代码轮廓与标签命中。
-///
-/// `file` 是相对于扫描根的路径，`fingerprint` 由调用方计算后记录到结果中。
-pub(crate) fn parse_source_<A: Allocator + Clone>(
+/// 解析一份 Rust 源码，建立代码轮廓与注释 token。
+pub(crate) fn parse_quick_<A: Allocator + Clone>(
     file: &SourcePath<A>,
     source: &str,
-    fingerprint: FileFingerprint,
+    line_index: &LineIndex<A>,
     alloc: &A,
-) -> Result<FileOutline<A>, ScanError<A>> {
+) -> Result<SyntaxFile<A>, ScanError<A>> {
     let mut parser = Parser::new();
     let language = tree_sitter_rust::LANGUAGE.into();
     parser
@@ -356,25 +292,24 @@ pub(crate) fn parse_source_<A: Allocator + Clone>(
     let Some(tree) = parser.parse(source, None) else {
         return Err(ScanError::ParseFailed { path: file.clone() });
     };
-    let line_index = LineIndex::new_(source, alloc);
     let root = tree.root_node();
     let mut parsed = Parsed {
-        file_doc_: None,
         items_: Vec::new_in(A::clone(alloc)),
-        orphans_: Vec::new_in(A::clone(alloc)),
+        orphan_groups_: Vec::new(),
         diagnostics_: Vec::new_in(A::clone(alloc)),
     };
+    let file_comments;
     {
         let mut ctx = Ctx {
             file_: file,
             source_: source,
-            line_index_: &line_index,
+            line_index_: line_index,
             alloc_: alloc,
             parsed_: &mut parsed,
         };
         let scope = collect_scope_(root, &[], &mut ctx);
-        ctx.parsed_.file_doc_ = scope.inner_doc_;
-        ctx.parsed_.items_ = scope.items_;
+        file_comments = scope.inner_comments_;
+        parsed.items_ = scope.items_;
     }
     if root.has_error() {
         parsed.diagnostics_.push(ScanDiagnostic {
@@ -387,27 +322,14 @@ pub(crate) fn parse_source_<A: Allocator + Clone>(
                     end: source.len(),
                 },
                 source,
-                &line_index,
+                line_index,
             ),
         });
     }
-
-    let mut hits = Vec::new_in(A::clone(alloc));
-    if let Some(doc) = &parsed.file_doc_ {
-        push_doc_hits_(doc, None, file, &mut hits);
-    }
-    push_item_hits_(&parsed.items_, file, &mut hits);
-    for doc in &parsed.orphans_ {
-        push_doc_hits_(doc, None, file, &mut hits);
-    }
-
-    Ok(FileOutline {
-        path: file.clone(),
-        fingerprint,
-        doc: parsed.file_doc_,
-        items: parsed.items_,
-        orphans: parsed.orphans_,
-        hits,
-        diagnostics: parsed.diagnostics_,
+    Ok(SyntaxFile {
+        file_comments_: file_comments,
+        items_: parsed.items_,
+        orphan_groups_: parsed.orphan_groups_,
+        diagnostics_: parsed.diagnostics_,
     })
 }

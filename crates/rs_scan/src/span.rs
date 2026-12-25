@@ -15,7 +15,7 @@ use abs_str::String as AbsString;
 /// UTF-8 文件内的字节范围，左闭右开。
 ///
 /// @ability scan
-/// @domain rs_scan_scan_position
+/// @domain source
 /// @layer rs_scan_scan_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TextRange {
@@ -29,7 +29,7 @@ pub struct TextRange {
 ///
 /// @role::define
 /// @ability scan
-/// @domain rs_scan_scan_position, rs_scan_scan_line
+/// @domain source
 /// @layer rs_scan_scan_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourcePos {
@@ -46,7 +46,7 @@ pub struct SourcePos {
 ///
 /// @role::define
 /// @ability scan
-/// @domain rs_scan_scan_path, rs_scan_scan_file
+/// @domain source
 /// @layer rs_scan_scan_layer
 pub struct SourcePath<A: Allocator = Global> {
     inner_: AbsString<A>,
@@ -121,7 +121,7 @@ impl<A: Allocator> Hash for SourcePath<A> {
 /// 源码中的一段位置：文件、字节范围与起止行列。
 ///
 /// @ability scan
-/// @domain rs_scan_scan_position, rs_scan_scan_source
+/// @domain source
 /// @layer rs_scan_scan_layer
 pub struct SourceSpan<A: Allocator = Global> {
     /// 所属源文件。
@@ -187,7 +187,7 @@ impl<A: Allocator + Clone> SourceSpan<A> {
 /// 行首字节偏移表，用于把字节偏移换算为 1-based 行列号。
 ///
 /// @ability scan
-/// @domain rs_scan_scan_source, rs_scan_scan_line, rs_scan_scan_position
+/// @domain source
 /// @layer rs_scan_scan_layer
 pub(crate) struct LineIndex<A: Allocator> {
     starts_: Vec<usize, A>,

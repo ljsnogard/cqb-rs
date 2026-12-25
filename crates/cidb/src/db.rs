@@ -18,15 +18,15 @@ use crate::{
 
 /// 发往 worker 的命令。
 ///
-/// @ability index
-/// @domain cidb_index_store
+/// @ability indexing
+/// @domain index
 /// @layer cidb_index_layer
 type Command_ = Box<dyn FnOnce(&mut WorkerState_) + Send + 'static>;
 
 /// 共享句柄内部状态。
 ///
-/// @ability index
-/// @domain cidb_index_store
+/// @ability indexing
+/// @domain index
 /// @layer cidb_index_layer
 struct Inner_ {
     /// 命令发送端。
@@ -39,8 +39,8 @@ struct Inner_ {
 /// 后返回。这样 SQL、表与 Turso 类型都留在 cidb 内部，异步调用方（如 cqb_svr）可以
 /// 用 `spawn_blocking` 调用而不必在异步任务中持有数据库锁。
 ///
-/// @ability index
-/// @domain cidb_index_store, cidb_index_query
+/// @ability indexing
+/// @domain index
 /// @layer cidb_index_layer
 #[derive(Clone)]
 pub struct IndexDb {

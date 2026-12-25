@@ -71,7 +71,7 @@ pub fn parse_query_with<A: Allocator + Clone>(
 /// 解析过程中的表达式构建器。
 ///
 /// @ability search
-/// @domain cqb_query_search_grammar
+/// @domain query
 /// @layer cqb_query_search_layer
 struct Adapter_<A: Allocator> {
     /// 已构建的节点表。

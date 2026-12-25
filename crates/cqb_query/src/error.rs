@@ -5,7 +5,7 @@ use core::fmt;
 /// 查询语法或字段校验错误。
 ///
 /// @ability search
-/// @domain cqb_query_search_grammar, cqb_query_search_diagnostic
+/// @domain diagnostic
 /// @layer cqb_query_search_layer
 #[derive(Debug)]
 pub struct QueryError {

@@ -23,7 +23,7 @@ const K_MAX_LIMIT: u64 = 1000u64;
 /// SQL 参数收集器。
 ///
 /// @ability search
-/// @domain cidb_search_query
+/// @domain query
 /// @layer cidb_search_layer
 struct Params_ {
     /// 按占位符出现顺序排列的参数。

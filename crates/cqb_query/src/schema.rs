@@ -3,7 +3,7 @@
 /// 一个查询字段的说明。
 ///
 /// @ability search
-/// @domain cqb_query_search_schema
+/// @domain query
 /// @layer cqb_query_search_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldSpec {

@@ -27,7 +27,7 @@ use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 /// 子命令。
 ///
 /// @ability search
-/// @domain cqb_cli_search_command
+/// @domain command
 /// @layer cqb_cli_search_layer
 enum Command_ {
     /// 通用查询。
@@ -57,7 +57,7 @@ enum Command_ {
 /// 解析后的命令行参数。
 ///
 /// @ability search
-/// @domain cqb_cli_search_command
+/// @domain command
 /// @layer cqb_cli_search_layer
 struct Args {
     /// 子命令。
@@ -79,7 +79,7 @@ struct Args {
 /// 解析结果。
 ///
 /// @ability search
-/// @domain cqb_cli_search_command
+/// @domain command
 /// @layer cqb_cli_search_layer
 enum Cli_ {
     /// 打印总帮助。

@@ -4,8 +4,8 @@ use core::fmt;
 
 /// cidb 操作错误。
 ///
-/// @ability index
-/// @domain cidb_index_diagnostic
+/// @ability indexing
+/// @domain diagnostic
 /// @layer cidb_index_layer
 #[derive(Debug)]
 pub enum DbError {

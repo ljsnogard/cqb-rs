@@ -14,7 +14,7 @@ use crate::{
 ///
 /// @role::[define]
 /// @ability model
-/// @domain core_model_label
+/// @domain label
 /// @layer core_layer
 pub trait TrLabel {
     fn meta(&self) -> MetaLabel;
@@ -25,7 +25,7 @@ pub trait TrLabel {
 /// 用户自定义的建模标签
 ///
 /// @ability model
-/// @domain core_model_label
+/// @domain label
 /// @layer core_layer
 pub trait TrUserLabel
 where
@@ -38,7 +38,7 @@ where
 ///
 /// @role::[define, integrate]
 /// @ability model
-/// @domain core_model_label
+/// @domain label
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum MetaLabel {
@@ -50,7 +50,7 @@ pub enum MetaLabel {
 ///
 /// @role::define
 /// @ability model
-/// @domain core_model_label
+/// @domain label
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RoleLabel {
@@ -66,7 +66,7 @@ pub enum RoleLabel {
 ///
 /// @role::define
 /// @ability model
-/// @domain core_model_label
+/// @domain label
 /// @layer core_layer
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ArchLabel {

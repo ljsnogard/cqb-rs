@@ -65,6 +65,20 @@ pub fn git_repo_root(root: &Path) -> Result<PathBuf, String> {
     Ok(PathBuf::from(line))
 }
 
+/// 把分支名、标签或短提交号解析为完整提交号。
+pub fn git_rev_parse(root: &Path, revision: &str) -> Result<String, String> {
+    let repo = git_repo_root(root)?;
+    let (ok, text) = run_git_(&repo, &["rev-parse", revision])?;
+    if !ok {
+        return Err(format!("无法解析 git 版本：{revision}"));
+    }
+    let value = text.trim().to_string();
+    if value.is_empty() {
+        return Err(format!("git 版本为空：{revision}"));
+    }
+    Ok(value)
+}
+
 /// 读取当前分支、提交与工作区状态。
 pub fn git_info(root: &Path) -> Result<GitInfo, String> {
     let repo = git_repo_root(root)?;

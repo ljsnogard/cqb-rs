@@ -13,11 +13,8 @@ use compio::{
     io::{AsyncRead, AsyncWriteExt},
     net::UnixStream,
 };
-use cqb_core::indexing::{IndexOp, IndexUpdate, IndexUpdateResponse};
+use cqb_core::indexing::{IndexRequest, IndexResponse};
 use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
-
-/// 单次 HTTP 请求最多携带的索引操作数。
-const K_INDEX_BATCH: usize = 256usize;
 
 /// 用 json_denco 把一个协议值编码为 JSON 字节。
 fn encode_json_<T: TrEncode>(value: &T) -> Result<Vec<u8>, String> {
@@ -139,23 +136,12 @@ async fn post_http_(socket: &Path, path: &str, body: &[u8]) -> Result<Vec<u8>, S
     Ok(response_body)
 }
 
-/// 把索引操作分批通过 HTTP 提交给 cqb_svr。
-pub(crate) async fn send_index_update_<A: Allocator + Clone>(
+/// 把完整快照或增量请求通过 HTTP 提交给 cqb_svr。
+pub(crate) async fn send_index_request_<A: Allocator + Clone>(
     socket: &Path,
-    ops: &[IndexOp<A>],
-    alloc: &A,
-) -> Result<IndexUpdateResponse, String> {
-    let mut applied = 0u64;
-    for chunk in ops.chunks(K_INDEX_BATCH) {
-        let mut batch = Vec::new_in(A::clone(alloc));
-        for op in chunk {
-            batch.push(op.clone());
-        }
-        let update = IndexUpdate { ops: batch };
-        let body = encode_json_(&update)?;
-        let response_body = post_http_(socket, "/index", &body).await?;
-        let response: IndexUpdateResponse = decode_json_(&response_body, Global)?;
-        applied += response.applied;
-    }
-    Ok(IndexUpdateResponse { applied })
+    request: &IndexRequest<A>,
+) -> Result<IndexResponse<Global>, String> {
+    let body = encode_json_(request)?;
+    let response_body = post_http_(socket, "/index", &body).await?;
+    decode_json_(&response_body, Global)
 }

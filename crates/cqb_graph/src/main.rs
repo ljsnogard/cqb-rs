@@ -22,6 +22,7 @@ mod layout;
 mod options;
 mod params;
 mod render;
+mod render_arch;
 
 use algorithms::collect_git_cochange_commits_;
 use analysis::{analyze_graph_, sarif_report_};
@@ -30,7 +31,8 @@ use contract::{load_contract_, load_params_};
 use graph_build::build_graph_;
 use architecture_layout::layout_architecture_;
 use layout::layout_radial_;
-use render::{render_architecture_svg_, render_svg_};
+use render::render_svg_;
+use render_arch::render_architecture_svg_;
 use options::{
     LayoutMode_, Options_, ReportFormat_, find_repo_root_, parse_options_,
 };

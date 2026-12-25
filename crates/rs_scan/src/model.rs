@@ -224,9 +224,9 @@ pub struct FileFingerprint {
 
 /// 诊断信息的类别。
 ///
-/// @ability analyze
+/// @ability scan
 /// @domain diagnostic
-/// @layer semantic_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DiagnosticKind {
     /// doc comment 中出现了不符合标签语法的 `@` 行。
@@ -237,9 +237,9 @@ pub enum DiagnosticKind {
 
 /// 一条扫描诊断。
 ///
-/// @ability analyze
+/// @ability scan
 /// @domain diagnostic
-/// @layer semantic_layer
+/// @layer acquisition_layer
 pub struct ScanDiagnostic<A: Allocator = Global> {
     /// 诊断类别。
     pub kind: DiagnosticKind,

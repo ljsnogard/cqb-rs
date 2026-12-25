@@ -27,7 +27,7 @@ const K_MAX_LIMIT: u64 = 1000u64;
 ///
 /// @ability search
 /// @domain query
-/// @layer query_layer
+/// @layer persistence_layer
 struct Params_ {
     /// 按占位符出现顺序排列的参数。
     values_: Vec<SqlValue>,
@@ -73,6 +73,10 @@ fn like_prefix_(value: &str) -> String {
 }
 
 /// `/deps` 邻接节点。
+///
+/// @ability search
+/// @domain query
+/// @layer persistence_layer
 enum DepsNode_ {
     /// 项目符号（存储键与全路径）。
     Symbol {
@@ -117,6 +121,10 @@ impl DepsNode_ {
 }
 
 /// `/deps` 邻接边。
+///
+/// @ability search
+/// @domain query
+/// @layer persistence_layer
 struct DepsEdge_ {
     /// 下一节点。
     target_: DepsNode_,

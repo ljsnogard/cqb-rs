@@ -112,6 +112,10 @@ pub(crate) fn generic_names_(generics: &syn::Generics, out: &mut Vec<String>) {
 }
 
 /// 未解析目标的分类结果。
+///
+/// @ability analyze
+/// @domain relation
+/// @layer semantic_layer
 pub(crate) enum TargetClass_ {
     /// 已确认属于外部 crate，值为归一化后的 crate 根名。
     External(String),

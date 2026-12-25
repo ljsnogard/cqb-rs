@@ -30,9 +30,18 @@ use cqb_core::{
 use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 use serde_json::{Value, json};
 
+/// 分析/抓取流程的简化结果类型。
+///
+/// @ability analyze
+/// @domain query
+/// @layer analysis_layer
 type Result_<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// 节点着色维度。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ColorBy_ {
     Kind,
@@ -41,6 +50,10 @@ enum ColorBy_ {
 }
 
 /// 报告输出格式。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReportFormat_ {
     Json,
@@ -49,6 +62,10 @@ enum ReportFormat_ {
 }
 
 /// 簇/聚类算法。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ClusterBy_ {
     Scc,
@@ -58,6 +75,10 @@ enum ClusterBy_ {
 }
 
 /// 命令行选项。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 struct Options_ {
     socket_: PathBuf,
     output_: PathBuf,
@@ -73,6 +94,10 @@ struct Options_ {
 }
 
 /// 架构分析的算法参数。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Clone, Debug)]
 struct AnalysisParams_ {
     /// 聚类算法。
@@ -292,6 +317,10 @@ fn params_value_(params_: &AnalysisParams_) -> Value {
 }
 
 /// 一个类型节点。
+///
+/// @ability analyze
+/// @domain symbol
+/// @layer analysis_layer
 struct TypeNode_ {
     full_path_: String,
     name_: String,
@@ -307,6 +336,10 @@ struct TypeNode_ {
 }
 
 /// 一条聚合后的类型级有向边。
+///
+/// @ability analyze
+/// @domain relation
+/// @layer analysis_layer
 struct EdgeData_ {
     src_: usize,
     dst_: usize,
@@ -318,6 +351,10 @@ struct EdgeData_ {
 }
 
 /// 关系抓取与投影统计。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Default)]
 struct GraphStats_ {
     total_symbols_: usize,
@@ -345,6 +382,10 @@ struct GraphStats_ {
 }
 
 /// 径向布局结果。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 struct Layout_ {
     positions_: Vec<(f64, f64)>,
     virtual_root_: bool,
@@ -413,6 +454,10 @@ fn parse_response_(raw_: &[u8]) -> std::result::Result<(u16, Vec<u8>), String> {
 }
 
 /// 同步 Unix socket HTTP 客户端。
+///
+/// @ability analyze
+/// @domain query
+/// @layer analysis_layer
 struct Client_ {
     socket_: PathBuf,
     revision_: Option<String>,
@@ -1929,6 +1974,14 @@ fn is_analysis_kind_(kind_: RelationKind) -> bool {
     )
 }
 
+/// 判断关系种类是否用于层级/领域契约检查。
+///
+/// 方法调用 `Calls` 当前来自语法级方法名启发式，可能把 `x.as_str()` / `Vec::new()` 等同名
+/// 方法误配到其它类型；在解析器升级前，契约检查只采用类型/签名/实现等高置信关系。
+fn is_contract_kind_(kind_: RelationKind) -> bool {
+    is_analysis_kind_(kind_) && kind_ != RelationKind::Calls
+}
+
 /// 判断关系种类是否属于签名依赖（用于层方向与垂直流）。
 fn is_signature_kind_(kind_: RelationKind) -> bool {
     matches!(
@@ -1938,6 +1991,10 @@ fn is_signature_kind_(kind_: RelationKind) -> bool {
 }
 
 /// 架构契约：显式声明允许的层间/领域间依赖。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Clone, Debug)]
 struct ArchContract_ {
     /// 层 -> 允许依赖的层集合。
@@ -1947,6 +2004,10 @@ struct ArchContract_ {
 }
 
 /// 契约违规条目。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 #[derive(Clone, Debug)]
 struct Violation_ {
     rule_id_: String,
@@ -1961,18 +2022,27 @@ struct Violation_ {
 }
 
 /// 分析结果。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 struct Analysis_ {
     report_: Value,
     violations_: Vec<Violation_>,
 }
 
 /// 外部 crate 聚合信息（计数、来源类型、关系种类计数）。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
 type ExternalDepsAgg_ = BTreeMap<String, (u64, BTreeSet<String>, BTreeMap<String, u64>)>;
 
-/// 内置默认契约：dev-notes 中的 8 层依赖方向。
+/// 内置默认契约：dev-notes 中的 9 层依赖方向（含 analysis_layer）。
 fn default_contract_() -> ArchContract_ {
-    let table: [(&str, &[&str]); 8] = [
+    let table: [(&str, &[&str]); 9] = [
         ("model_layer", &[]),
+        ("analysis_layer", &["model_layer"]),
         ("acquisition_layer", &["model_layer"]),
         ("semantic_layer", &["model_layer", "acquisition_layer"]),
         ("reporting_layer", &["model_layer", "semantic_layer"]),
@@ -3638,7 +3708,7 @@ fn analyze_graph_(
         violations.push(violation);
     };
     for edge in edges_ {
-        if !is_analysis_kind_(edge.kind_) {
+        if !is_contract_kind_(edge.kind_) {
             continue;
         }
         if nodes_[edge.src_].external_ || nodes_[edge.dst_].external_ {
@@ -3710,7 +3780,7 @@ fn analyze_graph_(
     let mut layer_names: BTreeSet<String> = BTreeSet::new();
     let mut layer_edges_all: Vec<(String, String, &EdgeData_)> = Vec::new();
     for edge in edges_ {
-        if !is_analysis_kind_(edge.kind_)
+        if !is_contract_kind_(edge.kind_)
             || nodes_[edge.src_].external_
             || nodes_[edge.dst_].external_
         {

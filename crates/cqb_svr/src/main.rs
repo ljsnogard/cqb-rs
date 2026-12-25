@@ -121,6 +121,10 @@ fn fnv1a_(bytes_: &[u8]) -> String {
 }
 
 /// 异步分析任务状态。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
 #[derive(Clone)]
 struct JobState_ {
     job_id_: String,
@@ -141,6 +145,10 @@ struct JobState_ {
 }
 
 /// 发往分析 worker 的任务。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
 struct JobTask_ {
     job_id_: String,
     version_id_: u64,
@@ -154,12 +162,20 @@ struct JobTask_ {
 }
 
 /// 分析任务管理器。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
 #[derive(Clone)]
 struct AnalysisJobs_ {
     inner_: Arc<AnalysisJobsInner_>,
 }
 
 /// 分析任务管理器共享状态。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
 struct AnalysisJobsInner_ {
     jobs_: Arc<Mutex<BTreeMap<String, JobState_>>>,
     next_id_: AtomicU64,
@@ -917,6 +933,10 @@ fn spawn_rs_scan_(root: &Path, socket: &Path, explicit: Option<&Path>) -> Result
 }
 
 /// 命令行参数。
+///
+/// @ability serve
+/// @domain command
+/// @layer service_layer
 struct ServerArgs_ {
     /// 显式 rs_scan 路径。
     rs_scan_: Option<PathBuf>,

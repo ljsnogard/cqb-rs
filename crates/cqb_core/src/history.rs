@@ -3,7 +3,7 @@
 /// @role::define
 /// @ability model, indexing
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 pub trait IntoCommit {
     type Date: Clone + Eq + Ord;
     type Id: Clone + PartialEq;
@@ -16,7 +16,7 @@ pub trait IntoCommit {
 /// @role::define
 /// @ability model, indexing
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 pub trait TrVersioned {
     type Commit: IntoCommit;
 
@@ -29,7 +29,7 @@ pub trait TrVersioned {
 /// @role::define
 /// @ability model, indexing
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 pub struct CommitKey<TyDt, TyId>
 where
     TyDt: Clone + Eq + Ord,

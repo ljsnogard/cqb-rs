@@ -28,7 +28,7 @@ use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 ///
 /// @ability search
 /// @domain command
-/// @layer cqb_cli_search_layer
+/// @layer client_layer
 enum Command_ {
     /// 通用查询。
     Query {
@@ -58,7 +58,7 @@ enum Command_ {
 ///
 /// @ability search
 /// @domain command
-/// @layer cqb_cli_search_layer
+/// @layer client_layer
 struct Args {
     /// 子命令。
     command_: Command_,
@@ -80,7 +80,7 @@ struct Args {
 ///
 /// @ability search
 /// @domain command
-/// @layer cqb_cli_search_layer
+/// @layer client_layer
 enum Cli_ {
     /// 打印总帮助。
     Help,

@@ -4,7 +4,7 @@
 ///
 /// @ability search
 /// @domain query
-/// @layer cqb_query_search_layer
+/// @layer query_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FieldSpec {
     /// 字段名。

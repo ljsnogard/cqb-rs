@@ -18,7 +18,7 @@ use super::token::{CommentKind, CommentToken};
 ///
 /// @ability scan
 /// @domain syntax
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
     /// 声明种类。
     pub(crate) kind_: DeclKind,
@@ -42,7 +42,7 @@ pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
 ///
 /// @ability scan
 /// @domain syntax
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub(crate) struct SyntaxFile<A: Allocator = alloc::alloc::Global> {
     /// 文件级内置注释 token。
     pub(crate) file_comments_: Vec<CommentToken>,
@@ -127,7 +127,7 @@ fn impl_type_name_<A: Allocator + Clone>(node: Node<'_>, source: &str, alloc: &A
 ///
 /// @ability scan
 /// @domain syntax
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 struct Parsed<A: Allocator> {
     items_: Vec<SyntaxItem<A>, A>,
     orphan_groups_: Vec<Vec<CommentToken>>,
@@ -138,7 +138,7 @@ struct Parsed<A: Allocator> {
 ///
 /// @ability scan
 /// @domain syntax
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 struct Ctx<'a, A: Allocator> {
     file_: &'a SourcePath<A>,
     source_: &'a str,
@@ -151,7 +151,7 @@ struct Ctx<'a, A: Allocator> {
 ///
 /// @ability scan
 /// @domain syntax
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 struct ScopeResult<A: Allocator> {
     inner_comments_: Vec<CommentToken>,
     items_: Vec<SyntaxItem<A>, A>,

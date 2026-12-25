@@ -21,7 +21,7 @@ use super::{
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum QueryField {
     /// 符号种类。
@@ -91,7 +91,7 @@ impl QueryField {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum QueryExpr<A: Allocator = Global> {
     /// 裸词全文搜索。
@@ -133,7 +133,7 @@ pub enum QueryExpr<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct QuerySpec<A: Allocator = Global> {
     /// 表达式节点表，按后序排列。
@@ -255,7 +255,7 @@ impl<A: Allocator> QuerySpec<A> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct QueryRequest<A: Allocator = Global> {
     /// 文本查询表达式；与 `spec` 二者必须且只能提供一个。
@@ -274,7 +274,7 @@ pub struct QueryRequest<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RelationDirection {
     /// 以给定符号为源。
@@ -292,7 +292,7 @@ impl_wire_string_enum_!(RelationDirection, {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct RelationQuery<A: Allocator = Global> {
     /// 作为查询主体的符号名或全路径。
@@ -313,7 +313,7 @@ pub struct RelationQuery<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SymbolHit<A: Allocator = Global> {
     /// 命中的符号。
@@ -326,7 +326,7 @@ pub struct SymbolHit<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct RelationHit<A: Allocator = Global> {
     /// 关系边本身。
@@ -343,7 +343,7 @@ pub struct RelationHit<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 #[allow(clippy::large_enum_variant)]
 pub enum QueryResult<A: Allocator = Global> {
@@ -357,7 +357,7 @@ pub enum QueryResult<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct QueryResponse<A: Allocator = Global> {
     /// 原始文本查询；类型化查询时为 `None`。
@@ -374,7 +374,7 @@ pub struct QueryResponse<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HistoryChange {
     /// 新增。
@@ -404,7 +404,7 @@ impl_wire_string_enum_!(HistoryChange, {
 ///
 /// @ability search
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SymbolHistoryEntry<A: Allocator = Global> {
     /// 版本信息。
@@ -419,7 +419,7 @@ pub struct SymbolHistoryEntry<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct HistoryRequest<A: Allocator = Global> {
     /// 符号名或全路径。
@@ -432,7 +432,7 @@ pub struct HistoryRequest<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain history
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct HistoryResponse<A: Allocator = Global> {
     /// 查询的符号。
@@ -449,7 +449,7 @@ pub struct HistoryResponse<A: Allocator = Global> {
 ///
 /// @ability indexing, search
 /// @domain index
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct HealthResponse<A: Allocator = Global> {
     /// 是否已经索引过至少一个版本。
@@ -470,7 +470,7 @@ pub struct HealthResponse<A: Allocator = Global> {
 ///
 /// @ability search
 /// @domain query
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TagFilter<'a> {
     /// 标签类别（元标签或用户标签）。

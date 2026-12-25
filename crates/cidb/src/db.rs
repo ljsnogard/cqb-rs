@@ -20,14 +20,14 @@ use crate::{
 ///
 /// @ability indexing
 /// @domain index
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 type Command_ = Box<dyn FnOnce(&mut WorkerState_) + Send + 'static>;
 
 /// 共享句柄内部状态。
 ///
 /// @ability indexing
 /// @domain index
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 struct Inner_ {
     /// 命令发送端。
     sender_: mpsc::Sender<Command_>,
@@ -41,7 +41,7 @@ struct Inner_ {
 ///
 /// @ability indexing
 /// @domain index
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 #[derive(Clone)]
 pub struct IndexDb {
     /// 共享 worker 句柄。

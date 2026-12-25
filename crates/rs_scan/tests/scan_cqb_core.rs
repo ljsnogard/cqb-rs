@@ -89,7 +89,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("indexing")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("history")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
             ],
         ),
         (
@@ -101,7 +101,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("indexing")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("history")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
             ],
         ),
         (
@@ -113,7 +113,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("indexing")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("history")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
             ],
         ),
         (
@@ -124,7 +124,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
             ],
         ),
         (
@@ -134,7 +134,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             vec![
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
             ],
         ),
         (
@@ -145,7 +145,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
                 (Meta, MetaLabel::Role(RoleLabel::Integrate), None),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
             ],
         ),
@@ -156,7 +156,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
             ],
         ),
@@ -167,7 +167,7 @@ fn expected_cqb_core_() -> Vec<ExpectedDecl> {
             vec![
                 (Meta, MetaLabel::Role(RoleLabel::Define), None),
                 (User, MetaLabel::Arch(ArchLabel::Ability), Some("model")),
-                (User, MetaLabel::Arch(ArchLabel::Layer), Some("core_layer")),
+                (User, MetaLabel::Arch(ArchLabel::Layer), Some("model_layer")),
                 (User, MetaLabel::Arch(ArchLabel::Domain), Some("label")),
             ],
         ),

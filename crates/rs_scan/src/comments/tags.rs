@@ -11,7 +11,7 @@ use cqb_core::{indexing::TagKind, labels::MetaLabel};
 /// @role::operate
 /// @ability analyze
 /// @domain diagnostic
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 #[derive(Debug)]
 pub(crate) struct TagError {
     /// 相对于标签行的字节偏移。
@@ -66,14 +66,14 @@ fn parse_ident_(line: &str, pos: usize) -> Result<usize, TagError> {
 ///
 /// @ability analyze
 /// @domain tag
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 type ParsedTag<A> = (TagKind, MetaLabel, Option<AbsString<A>>);
 
 /// 解析出的标签展开项列表。
 ///
 /// @ability analyze
 /// @domain tag
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 type ParsedTags<A> = Vec<ParsedTag<A>, A>;
 
 /// 解析一行标签文本（已去掉行首空白与行尾空白）。

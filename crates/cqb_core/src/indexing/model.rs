@@ -17,7 +17,7 @@ use crate::{
 ///
 /// @ability model
 /// @domain symbol
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum DeclKind {
     /// 函数、方法或 trait 中的函数签名。
@@ -48,7 +48,7 @@ pub enum DeclKind {
 ///
 /// @ability model
 /// @domain tag
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TagKind {
     /// `@meta::value` 形式的元标签。
@@ -220,7 +220,7 @@ impl TrDecode for TagKind {
 ///
 /// @ability model
 /// @domain source
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TextRange {
     /// 起始字节偏移。
@@ -233,7 +233,7 @@ pub struct TextRange {
 ///
 /// @ability model
 /// @domain source
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SourcePos {
     /// 行号，从 1 开始。
@@ -246,7 +246,7 @@ pub struct SourcePos {
 ///
 /// @ability model
 /// @domain source
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct SourceSpan<A: Allocator = Global> {
     /// 相对扫描根或调用方传入的文件路径。
@@ -266,7 +266,7 @@ pub struct SourceSpan<A: Allocator = Global> {
 ///
 /// @ability model
 /// @domain tag
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct TagOccurrence<A: Allocator = Global> {
     /// 标签类别。
@@ -283,7 +283,7 @@ pub struct TagOccurrence<A: Allocator = Global> {
 ///
 /// @ability model
 /// @domain symbol
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct DeclId<A: Allocator = Global> {
     /// 源文件路径。
@@ -298,7 +298,7 @@ pub struct DeclId<A: Allocator = Global> {
 ///
 /// @ability model
 /// @domain symbol
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct DeclSnapshot<A: Allocator = Global> {
     /// 稳定身份。
@@ -317,7 +317,7 @@ pub struct DeclSnapshot<A: Allocator = Global> {
 ///
 /// @ability model
 /// @domain symbol
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum DeclChange<A: Allocator = Global> {
     /// 新增声明。
@@ -351,7 +351,7 @@ pub enum DeclChange<A: Allocator = Global> {
 ///
 /// @ability report, indexing
 /// @domain index
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum IndexOp<A: Allocator = Global> {
     /// 新增或替换同身份声明。
@@ -366,7 +366,7 @@ pub enum IndexOp<A: Allocator = Global> {
 ///
 /// @ability report, indexing
 /// @domain index
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct IndexUpdate<A: Allocator = Global> {
     /// 要应用的索引操作。
@@ -377,7 +377,7 @@ pub struct IndexUpdate<A: Allocator = Global> {
 ///
 /// @ability report, indexing
 /// @domain index
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub struct IndexUpdateResponse {
     /// 本次应用的操作数。
@@ -388,7 +388,7 @@ pub struct IndexUpdateResponse {
 ///
 /// @ability model
 /// @domain diagnostic
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct ErrorResponse<A: Allocator = Global> {
     /// 面向调用方的错误说明。
@@ -399,7 +399,7 @@ pub struct ErrorResponse<A: Allocator = Global> {
 ///
 /// @ability scan
 /// @domain project
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Copy, Debug, Decode, Encode, Eq, PartialEq)]
 pub enum ScanRange {
     /// 整个文件。
@@ -424,7 +424,7 @@ pub enum ScanRange {
 ///
 /// @ability scan
 /// @domain project
-/// @layer core_layer
+/// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub enum ScanScope<A: Allocator = Global> {
     /// 根据 Cargo.toml 决定要扫描的目录。

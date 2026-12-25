@@ -6,7 +6,7 @@ use core::fmt;
 ///
 /// @ability indexing
 /// @domain diagnostic
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 #[derive(Debug)]
 pub enum DbError {
     /// 底层数据库或 SQL 执行错误。

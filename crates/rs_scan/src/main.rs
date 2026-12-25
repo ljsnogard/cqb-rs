@@ -37,14 +37,14 @@ use cqb_rs_scan::{
 ///
 /// @ability scan
 /// @domain allocator
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 type ScanAlloc = BumpListAlloc<BigPage>;
 
 /// 命令行参数。
 ///
 /// @ability report
 /// @domain command
-/// @layer rs_scan_report_layer
+/// @layer reporting_layer
 struct Args {
     /// 扫描根（绝对路径）。
     root_: PathBuf,

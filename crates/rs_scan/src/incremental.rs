@@ -21,7 +21,7 @@ use serde::Deserialize;
 ///
 /// @ability report
 /// @domain git
-/// @layer rs_scan_report_layer
+/// @layer reporting_layer
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitInfo {
     /// HEAD 提交号。
@@ -38,7 +38,7 @@ pub struct GitInfo {
 ///
 /// @ability report
 /// @domain cargo
-/// @layer rs_scan_report_layer
+/// @layer reporting_layer
 pub struct CheckRun<A: Allocator = Global> {
     /// 检查状态。
     pub status: CheckStatus,
@@ -229,7 +229,7 @@ pub fn git_show_file(
 ///
 /// @ability report
 /// @domain cargo
-/// @layer rs_scan_report_layer
+/// @layer reporting_layer
 #[derive(Deserialize)]
 struct CargoLine_ {
     /// 行类型。
@@ -244,7 +244,7 @@ struct CargoLine_ {
 ///
 /// @ability report
 /// @domain cargo
-/// @layer rs_scan_report_layer
+/// @layer reporting_layer
 #[derive(Deserialize)]
 struct CompilerMessage_ {
     /// 级别。
@@ -262,7 +262,7 @@ struct CompilerMessage_ {
 ///
 /// @ability report
 /// @domain cargo
-/// @layer rs_scan_report_layer
+/// @layer reporting_layer
 #[derive(Deserialize)]
 struct MessageSpan_ {
     /// 文件路径（相对 workspace 根）。

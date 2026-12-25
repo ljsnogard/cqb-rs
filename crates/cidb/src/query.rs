@@ -24,7 +24,7 @@ const K_MAX_LIMIT: u64 = 1000u64;
 ///
 /// @ability search
 /// @domain query
-/// @layer cidb_search_layer
+/// @layer query_layer
 struct Params_ {
     /// 按占位符出现顺序排列的参数。
     values_: Vec<SqlValue>,

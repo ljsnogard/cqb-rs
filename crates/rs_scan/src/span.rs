@@ -16,7 +16,7 @@ use abs_str::String as AbsString;
 ///
 /// @ability scan
 /// @domain source
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TextRange {
     /// 起始字节偏移（包含）。
@@ -30,7 +30,7 @@ pub struct TextRange {
 /// @role::define
 /// @ability scan
 /// @domain source
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourcePos {
     /// 行号，从 1 开始。
@@ -47,7 +47,7 @@ pub struct SourcePos {
 /// @role::define
 /// @ability scan
 /// @domain source
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub struct SourcePath<A: Allocator = Global> {
     inner_: AbsString<A>,
 }
@@ -122,7 +122,7 @@ impl<A: Allocator> Hash for SourcePath<A> {
 ///
 /// @ability scan
 /// @domain source
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub struct SourceSpan<A: Allocator = Global> {
     /// 所属源文件。
     pub file: SourcePath<A>,
@@ -188,7 +188,7 @@ impl<A: Allocator + Clone> SourceSpan<A> {
 ///
 /// @ability scan
 /// @domain source
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub(crate) struct LineIndex<A: Allocator> {
     starts_: Vec<usize, A>,
 }

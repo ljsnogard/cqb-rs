@@ -15,7 +15,7 @@ use crate::span::SourcePath;
 /// @role::define
 /// @ability scan
 /// @domain diagnostic
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub enum ScanError<A: Allocator = Global> {
     /// 读取目录、文件或元数据失败。
     Io {

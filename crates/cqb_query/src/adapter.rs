@@ -72,7 +72,7 @@ pub fn parse_query_with<A: Allocator + Clone>(
 ///
 /// @ability search
 /// @domain query
-/// @layer cqb_query_search_layer
+/// @layer query_layer
 struct Adapter_<A: Allocator> {
     /// 已构建的节点表。
     nodes_: Vec<QueryExpr<A>, A>,

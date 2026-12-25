@@ -20,7 +20,7 @@ use crate::{error::DbError, tables::SCHEMA_SQL};
 ///
 /// @ability indexing
 /// @domain index
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 pub(crate) struct WorkerState_ {
     /// 保持数据库句柄存活。
     pub(crate) _db_: Database,
@@ -32,14 +32,14 @@ pub(crate) struct WorkerState_ {
 ///
 /// @ability indexing
 /// @domain query
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 pub(crate) type SqlParams_ = Vec<SqlValue>;
 
 /// 版本行。
 ///
 /// @ability indexing
 /// @domain index
-/// @layer cidb_index_layer
+/// @layer persistence_layer
 pub(crate) struct VersionRow_ {
     /// 版本号。
     pub(crate) id_: i64,

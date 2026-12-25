@@ -11,7 +11,7 @@ use abs_denco::message::{
 ///
 /// @ability model
 /// @domain protocol
-/// @layer core_layer
+/// @layer model_layer
 pub(crate) trait TrWireName: Sized {
     /// 返回枚举值的线上字符串名。
     fn wire_name_(&self) -> &'static str;
@@ -24,7 +24,7 @@ pub(crate) trait TrWireName: Sized {
 ///
 /// @ability model
 /// @domain protocol
-/// @layer core_layer
+/// @layer model_layer
 pub(crate) struct WireStringEncoder_<T: TrWireName> {
     /// 待写出的字符串。
     value_: &'static str,
@@ -72,7 +72,7 @@ impl<'v, T: TrWireName> TrMessageEncoder<'v> for WireStringEncoder_<T> {
 ///
 /// @ability model
 /// @domain protocol
-/// @layer core_layer
+/// @layer model_layer
 pub(crate) struct WireStringDecoder_<T: TrWireName> {
     /// 已解析出的值。
     got_: Option<T>,

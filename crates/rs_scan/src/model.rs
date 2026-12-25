@@ -25,7 +25,7 @@ use crate::span::{SourcePath, SourceSpan};
 /// @role::define
 /// @ability analyze
 /// @domain tag
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct Tag<A: Allocator = Global> {
     /// 标签类别。
     pub kind: TagKind,
@@ -63,7 +63,7 @@ impl<A: Allocator> fmt::Debug for Tag<A> {
 ///
 /// @ability analyze
 /// @domain document
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct DocBlock<A: Allocator = Global> {
     /// 整段文档在源码中的位置。
     pub span: SourceSpan<A>,
@@ -97,7 +97,7 @@ impl<A: Allocator> fmt::Debug for DocBlock<A> {
 ///
 /// @ability analyze
 /// @domain symbol
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct DeclTarget<A: Allocator = Global> {
     /// 声明种类。
     pub kind: DeclKind,
@@ -139,7 +139,7 @@ impl<A: Allocator> fmt::Debug for DeclTarget<A> {
 ///
 /// @ability analyze
 /// @domain symbol
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct OutlineItem<A: Allocator = Global> {
     /// 该条目的声明信息。
     pub decl: DeclTarget<A>,
@@ -173,7 +173,7 @@ impl<A: Allocator> fmt::Debug for OutlineItem<A> {
 ///
 /// @ability analyze
 /// @domain tag
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct LabelHit<A: Allocator = Global> {
     /// 标签所在的源文件。
     pub file: SourcePath<A>,
@@ -211,7 +211,7 @@ impl<A: Allocator> fmt::Debug for LabelHit<A> {
 ///
 /// @ability scan
 /// @domain file
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FileFingerprint {
     /// 文件字节数。
@@ -226,7 +226,7 @@ pub struct FileFingerprint {
 ///
 /// @ability analyze
 /// @domain diagnostic
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum DiagnosticKind {
     /// doc comment 中出现了不符合标签语法的 `@` 行。
@@ -239,7 +239,7 @@ pub enum DiagnosticKind {
 ///
 /// @ability analyze
 /// @domain diagnostic
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct ScanDiagnostic<A: Allocator = Global> {
     /// 诊断类别。
     pub kind: DiagnosticKind,
@@ -273,7 +273,7 @@ impl<A: Allocator> fmt::Debug for ScanDiagnostic<A> {
 ///
 /// @ability analyze
 /// @domain file
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub struct FileOutline<A: Allocator = Global> {
     /// 源文件路径。
     pub path: SourcePath<A>,
@@ -331,7 +331,7 @@ impl<A: Allocator> fmt::Debug for FileOutline<A> {
 ///
 /// @ability scan
 /// @domain file
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub struct ScanDelta<A: Allocator = Global> {
     /// 新增的文件。
     pub added: Vec<SourcePath<A>, A>,
@@ -369,7 +369,7 @@ impl<A: Allocator> fmt::Debug for ScanDelta<A> {
 ///
 /// @ability scan
 /// @domain file
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileUpdate {
     /// 该路径此前不在索引中。

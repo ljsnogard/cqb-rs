@@ -13,7 +13,7 @@ use serde::Deserialize;
 ///
 /// @ability scan
 /// @domain project
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Deserialize)]
 struct CargoManifest_ {
     /// `[package]` 是否存在。
@@ -28,7 +28,7 @@ struct CargoManifest_ {
 ///
 /// @ability scan
 /// @domain project
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Deserialize)]
 struct Workspace_ {
     /// workspace 成员路径或 glob。
@@ -43,7 +43,7 @@ struct Workspace_ {
 ///
 /// @ability scan
 /// @domain project
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub(crate) struct ResolvedScope_ {
     /// 要扫描的 `.rs` 文件（绝对路径）。
     pub(crate) files_: Vec<PathBuf>,

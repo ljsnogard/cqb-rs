@@ -6,7 +6,7 @@ use core::fmt;
 ///
 /// @ability search
 /// @domain diagnostic
-/// @layer cqb_query_search_layer
+/// @layer query_layer
 #[derive(Debug)]
 pub struct QueryError {
     /// 面向调用方的错误说明。

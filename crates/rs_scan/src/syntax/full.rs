@@ -28,7 +28,7 @@ use super::quick::{SyntaxFile, SyntaxItem};
 ///
 /// @ability analyze
 /// @domain syntax
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub(crate) struct FileContext {
     /// crate 名；无法判断时为 `None`。
     pub(crate) crate_name_: Option<String>,
@@ -40,7 +40,7 @@ pub(crate) struct FileContext {
 ///
 /// @ability analyze
 /// @domain syntax
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 pub(crate) struct FullParse<A: Allocator = Global> {
     /// 符号。
     pub(crate) symbols_: Vec<SymbolSnapshot<A>, A>,
@@ -274,7 +274,7 @@ fn find_syntax_<'a, A: Allocator>(
 ///
 /// @ability analyze
 /// @domain symbol
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 struct TypeCollector_<'a, A: Allocator> {
     /// 收集到的类型路径与位置。
     paths_: Vec<(AbsString<A>, TextRange), A>,
@@ -299,7 +299,7 @@ impl<'ast, A: Allocator + Clone> Visit<'ast> for TypeCollector_<'_, A> {
 ///
 /// @ability analyze
 /// @domain relation
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 struct CallCollector_<'a, A: Allocator> {
     /// 调用目标与位置。
     calls_: Vec<(AbsString<A>, TextRange), A>,
@@ -334,7 +334,7 @@ impl<'ast, A: Allocator + Clone> Visit<'ast> for CallCollector_<'_, A> {
 ///
 /// @ability analyze
 /// @domain symbol
-/// @layer rs_scan_analyze_layer
+/// @layer semantic_layer
 struct Builder_<'a, A: Allocator + Clone> {
     /// 源文件路径。
     file_: &'a SourcePath<A>,

@@ -9,7 +9,7 @@ use crate::span::TextRange;
 ///
 /// @ability scan
 /// @domain comment
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommentKind {
     /// 行注释 `//...`。
@@ -22,7 +22,7 @@ pub(crate) enum CommentKind {
 ///
 /// @ability scan
 /// @domain comment
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CommentToken {
     /// 注释种类。

@@ -97,7 +97,7 @@ fn unwrap_io_<A: TrBumpListAlloc + AllocatorClone, T, E>(
 ///
 /// @ability scan
 /// @domain project
-/// @layer rs_scan_scan_layer
+/// @layer acquisition_layer
 pub struct Scanner<A: TrBumpListAlloc + AllocatorClone> {
     root_: AbsString<A>,
     files_: BTreeMap<SourcePath<A>, FileOutline<A>, A>,

@@ -267,7 +267,6 @@ pub(super) fn layout_radial_(nodes_: &[TypeNode_], edges_: &[EdgeData_], stats_:
         }
     }
     let max_radius = previous.max(isolated_radius);
-    stats_.layout_root_ = virtual_root;
     stats_.max_depth_ = max_depth;
     Layout_ {
         positions_: positions,

@@ -67,7 +67,6 @@ pub(super) struct GraphStats_ {
     pub(super) self_edges_: usize,
     pub(super) components_: usize,
     pub(super) isolated_nodes_: usize,
-    pub(super) layout_root_: bool,
     pub(super) max_depth_: usize,
     pub(super) mapped_relations_: u64,
     pub(super) source_skip_kinds_: BTreeMap<String, usize>,

@@ -9,8 +9,9 @@ use std::{
 use cqb_core::indexing::{DeclKind, RelationKind};
 
 use crate::{
+    architecture_layout::ArchitectureLayout_,
     graph::{EdgeData_, GraphStats_, TypeNode_},
-    layout::{ArchitectureLayout_, Layout_},
+    layout::Layout_,
     options::ColorBy_,
 };
 

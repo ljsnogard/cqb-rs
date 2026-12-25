@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod algorithms;
 mod analysis;
+mod architecture_layout;
 mod client;
 mod community;
 mod contract;
@@ -27,7 +28,8 @@ use analysis::{analyze_graph_, sarif_report_};
 use client::{Client_, fetch_relations_, fetch_symbols_};
 use contract::{load_contract_, load_params_};
 use graph_build::build_graph_;
-use layout::{layout_architecture_, layout_radial_};
+use architecture_layout::layout_architecture_;
+use layout::layout_radial_;
 use render::{render_architecture_svg_, render_svg_};
 use options::{
     LayoutMode_, Options_, ReportFormat_, find_repo_root_, parse_options_,
@@ -366,8 +368,8 @@ mod tests_ {
         client::quote_relation_value_,
         contract::default_contract_,
         graph::{EdgeData_, GraphStats_, TypeNode_},
+        architecture_layout::layer_depths_,
         graph_build::choose_primary_ability_,
-        layout::layer_depths_,
         options::ColorBy_,
         params::{ClusterBy_, parse_params_},
         render::{relation_style_, xml_escape_},

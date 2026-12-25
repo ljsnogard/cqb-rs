@@ -15,6 +15,7 @@ mod analysis;
 mod client;
 mod contract;
 mod graph;
+mod graph_build;
 mod layout;
 mod options;
 mod params;
@@ -24,7 +25,7 @@ use algorithms::collect_git_cochange_commits_;
 use analysis::{analyze_graph_, sarif_report_};
 use client::{Client_, fetch_relations_, fetch_symbols_};
 use contract::{load_contract_, load_params_};
-use graph::build_graph_;
+use graph_build::build_graph_;
 use layout::{layout_architecture_, layout_radial_};
 use render::{render_architecture_svg_, render_svg_};
 use options::{
@@ -363,7 +364,8 @@ mod tests_ {
     use crate::{
         client::quote_relation_value_,
         contract::default_contract_,
-        graph::{EdgeData_, GraphStats_, TypeNode_, choose_primary_ability_},
+        graph::{EdgeData_, GraphStats_, TypeNode_},
+        graph_build::choose_primary_ability_,
         layout::layer_depths_,
         options::ColorBy_,
         params::{ClusterBy_, parse_params_},

@@ -56,6 +56,8 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 ./target/debug/cqb_graph --output docs/type-graph.svg \
   --report architecture.json --format json --cluster scc
 ./target/debug/cqb_graph --report architecture.sarif --format sarif
+# 重型分析推荐走异步任务并由 cqb_graph 驱动（HTTP 接口公开但不推荐直接调用）
+./target/debug/cqb_graph --report architecture.json --async --cluster leiden
 ```
 
 服务 socket 位于 `<repo>/.cqb/cqb_svr.http.uds`，Turso 数据库位于 `.cqb/cidb.db`。

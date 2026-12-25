@@ -9,7 +9,9 @@
 
 ```bash
 cargo run -p cqb_graph -- [--socket <uds>] [--output <svg>] [--color-by kind|layer|domain] \
-  [--report <path>] [--format json|sarif] [--cluster scc|component] [--contract <json>]
+  [--report <path>] [--format json|sarif|both] \
+  [--cluster scc|component|louvain|leiden] [--contract <json>] [--params <json>] \
+  [--rev <rev>] [--no-svg] [--async]
 ```
 
 - 节点 = `struct` / `enum` / `union` / `trait` / `type_alias`；
@@ -44,14 +46,70 @@ cargo run -p cqb_graph -- [--socket <uds>] [--output <svg>] [--color-by kind|lay
 ## 架构分析报告（Phase 4）
 
 `--report <path>` 会在生成 SVG 的同时输出机器可读分析报告，`--format json`（默认）为
-`cqb-architecture-report/v1` JSON，`--format sarif` 为 SARIF 2.1.0（把契约违规写入
-`runs[0].results`）。`--cluster scc`（默认）按强连通分量聚类，`--cluster component`
-按弱连通分量聚类。
+`cqb-architecture-report/v2` JSON，`--format sarif` 为 SARIF 2.1.0（把契约违规写入
+`runs[0].results`），`--format both` 同时写 JSON 与同名 `.sarif`。`--cluster` 支持
+`scc`（默认强连通分量）、`component`（弱连通分量）、`louvain` 与 `leiden`（加权社区
+发现，连通细化）；`--params <json>` 提供权重、seed、模块度分辨率、入口与共变参数；
+报告记录 `algorithm_version`、`revision`、`params`、`seed` 与 `generated_at`。
+
+### 异步任务与缓存（推荐路径）
+
+重型分析不要用同步 HTTP 请求直接调用；推荐通过 `cqb_graph` 驱动 `cqb_svr` 的异步任务
+接口：
+
+```bash
+cqb_graph --report report.json --async --cluster leiden --params analysis-params.json
+```
+
+`--async` 会向 `cqb_svr` 提交 `POST /analysis/jobs`、轮询 `GET /analysis/jobs/{id}`、完成后
+读取 `/analysis/jobs/{id}/result?format=json|sarif` 并写入 `--report`；不带 `--async` 时在
+本进程抓取并分析（适合离线/CI）。`cqb_svr` 的 `/analysis/*` HTTP 接口公开但**不推荐
+Agent 直接调用**，其任务由独立 worker 线程运行 `cqb_graph`，不占用 cidb 查询 worker。
+
+缓存键为 `(version_id, algorithm_version, 规范化 params/contract 哈希)`：同一 cidb 版本与
+参数直接复用 `.cqb/analysis/` 下的报告（响应 `cached:true`）；只有索引产生新版本才重新
+计算。缓存只按版本号判断，不做源码/全量内容扫描，避免状态检测本身成为重成本。
+
+`--params <json>` 的默认/可覆盖字段示例：
+
+```json
+{
+  "cluster": "leiden",
+  "seed": 42,
+  "resolution": 1.0,
+  "min_cluster_size": 1,
+  "hub_threshold": 20.0,
+  "weights": {"type_contains": 4.0, "signature_depends": 3.5, "calls": 2.0},
+  "similarity_top_n": 20,
+  "entry_symbols": [],
+  "max_paths": 200,
+  "max_path_length": 8,
+  "cochange_commits": 100,
+  "cochange_weight": 0.5
+}
+```
+
+`cluster` 可用 `scc`/`component`/`louvain`/`leiden`；`louvain`/`leiden` 在加权无向图上
+运行（关系种类权重 × 出现次数，再对高加权度 hub 乘以 `hub_threshold/degree` 降权），
+`leiden` 在每轮局部移动后做连通细化；`min_cluster_size` 会把小社区合并到连接最强的
+相邻社区。`similarity_top_n` 控制 Jaccard/Adamic-Adar 输出数量（图超过 2000 个类型时
+跳过全对相似度计算以控制成本）。
 
 JSON 报告顶层包含：
 
 - `summary`：符号/类型/外部 crate/边与映射关系统计；
 - `clusters`、`domain_candidates`：簇成员、层/domain/ability 标签与内部关系计数；
+- `community`：聚类算法、模块度、seed、resolution、最小簇大小、hub 阈值、关系权重与
+  加权边数；
+- `similarity`：Jaccard + Adamic-Adar top 对；
+- `condensation`：SCC 凝聚 DAG、拓扑/最长路径 rank、`layer_hints` 与环内 `feedback_edges`；
+- `edge_betweenness`：有向图边介数 top 列表；
+- `entry_exit_flows`、`entry_exit_ability_candidates`：从入口（默认入度为 0 的公开类型，
+  可用 `entry_symbols` 覆盖）到出口的路径与按入口/出口聚合的 ability 候选；
+- `cochange`：Git 历史共变对（`cochange_commits` 默认 100，0 关闭；Jaccard 作为聚类弱
+  权重修正）；
+- `cluster_drift`、`suggested_domain`：只读的标签漂移证据与未标注类型的 domain 建议
+  （Top-3 邻居证据；不覆盖人工标签）；
 - `sccs`：强连通分量与是否成环；
 - `dsm`（类型级稀疏矩阵）与 `dsm_clusters`（簇级矩阵）；
 - `fan_in_out`、`external_dependencies`；
@@ -83,17 +141,18 @@ JSON 报告顶层包含：
 `domain_dependencies` 为空/缺省时只检查层规则，非空时按来源 domain 列出允许依赖的目标
 domain。所有检查只报告证据，不自动改写源码中的标签。
 
-## 当前实现与实测（Issue #1 后）
+## 当前实现与实测（Issue #2 后）
 
-当前 `.cqb` 索引（版本 6，源码提交 `b8f3d1b`）上：896 个符号、13825 条关系；实跑：
+当前 `.cqb` 索引（版本 9，workspace 快照）上：949 个符号、15638 条关系；实跑
+`cqb_graph --async`（Leiden、seed 42、共变最近 20 提交）得到：
 
-- 类型节点 154 个、外部 crate 节点 22 个、聚合边 830 条（2038 条关系命中）；
-- 抓取关系 12637 条；跳过：unresolved 目标 920 条、源符号无类型归属 8094 条
-  （Function 7334、Module 758、Impl 1、Const 1）、目标无类型归属 117 条；
-- 因类型级投影产生 346 条自环关系；10 个连通分量、7 个孤立类型、最大 BFS 深度 5；
-- 架构报告（`--report --format json`）：150 个簇/domain 候选、5 组层方向（1 组双向
-  冲突）、8 条垂直流与 ability 候选、38 条标签冲突证据、27 条契约违规；同数量 SARIF
-  结果可由 `--format sarif` 导出。
+- 类型节点 160 个、外部 crate 节点 23 个、聚合边 866 条（2150 条关系命中）；
+- 抓取关系 14395 条；架构报告 `cqb-architecture-report/v2`：
+  - Leiden 18 个簇、modularity 0.0575；相似度 top 20；SCC 凝聚 ranks 156、反馈边 85；
+  - 入口到出口路径 37 条、按入口/出口聚合的 ability 候选 18 个；边介数 top 30；
+  - Git 共变 6 个提交/50 对；cluster_drift 96、suggested_domain 36；
+  - 层图垂直流 8 条、标签冲突证据 30 条、契约违规 27 条；
+- 同参数再次提交直接命中 `.cqb/analysis/` 缓存（`cached:true`，约 8ms）。
 
 这些数字说明：
 

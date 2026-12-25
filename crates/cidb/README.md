@@ -106,7 +106,8 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 - 生命周期：`IndexDb::open(path)`（自动建表/迁移）、`open_in_memory()`、`migrate()`；
 - 写入：`apply_snapshot(Snapshot)`、`apply_delta(Delta)`（校验 base 提交号，事务内应用）；
 - 查询：`search(QuerySpec)`、`relations(RelationQuery)`、`history(HistoryRequest)`、
-  `deps(DepsRequest)`、`diff(base, head)`、`health()`；
+  `deps(DepsRequest)`、`diff(base, head)`、`health()`、`version(revision)`（按提交号或
+  `v<编号>` 解析版本，供异步分析缓存键使用）；
 - 关系查询字段覆盖 `references`、`calls`、`implements`、`contains`（TypeContains）、
   `depends`（SignatureDepends+TypeDepends）、`nests`（Contains）、`external-depends`
   （ExternalDepends）及对应入向字段，并支持 `resolution`、`external`、`relation-kind`

@@ -8,9 +8,10 @@
   - 关联文档：`2026-12-25-1950-software-engineering-modeling.md`、
     `2026-12-25-2340-type-graph-crate.md`、`2026-12-26-0139-parser-evaluation.md`
 - **#2**：架构分析扩展：异构加权聚类、分层/能力提取、漂移建议与异步报告接口
-  - 状态：open（设计/待确认；算法扩展与异步 `/analysis/jobs` 协议见正文）
+  - 状态：实现完成（2026-12-26；异步 `/analysis/jobs`、算法扩展与缓存证据见注释）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/2
-  - 关联文档：本 note；`2026-12-26-0139-parser-evaluation.md`
+  - 关联文档：`2026-12-26-0235-architecture-analysis-extensions.md`、
+    `2026-12-26-0139-parser-evaluation.md`
 
 ## 计划摘要
 

@@ -63,6 +63,17 @@ socket 绑定到：
   终点，外部 crate 不继续展开）与 `revision`。响应 `DepsResponse` 回显方向/深度/外部参数，
   `entries` 每项含 `symbol`、`degree`（最短度数）、`path`（含起止点）、最后一条边的
   `kind` 与 `resolution`。unresolved 边不参与遍历；环与自环不会导致无限循环。
+- `POST /analysis/jobs`：提交异步架构分析任务，请求 `{revision, params, contract}`，返回
+  `job_id`、`status`、`version_id`、`params_hash`、`algorithm_version` 与 `cached`；
+  同一 `(version_id, algorithm_version, params/contract 哈希)` 直接复用缓存（`cached:true`）。
+  任务由独立 worker 线程运行 `cqb_graph`，不阻塞 `/query`、`/deps` 与 cidb 单 worker。
+- `GET /analysis/jobs/{job_id}`：查询任务状态/进度/错误；`DELETE /analysis/jobs/{job_id}`
+  请求取消；`GET /analysis/jobs/{job_id}/result?format=json|sarif` 读取已完成结果；
+  `GET /analysis/latest?revision=...` 读取该版本最近缓存报告。
+- `/analysis/*` HTTP 接口公开但**不推荐 Agent 直接调用**；推荐使用
+  `cqb_graph --report <path> --async --params <json> [--format json|sarif|both]`，由
+  `cqb_graph` 负责提交、轮询与落盘。启动服务时可用 `--cqb-graph <path>` 指定 worker 使用
+  的可执行文件（默认取同目录或 PATH 中的 `cqb_graph`）。
 - `GET /health`：返回当前版本、索引状态、符号数、关系数、版本数与检查状态。
 
 ### 查询语法

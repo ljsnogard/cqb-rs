@@ -331,9 +331,9 @@ impl<A: Allocator + Clone> Adapter_<A> {
 }
 
 /// 拆出前缀匹配标记；未加引号的词尾 `*` 也按前缀处理。
-fn split_prefix_<'a>(
-    literal: &'a tantivy_query_grammar::UserInputLiteral,
-) -> (&'a str, bool) {
+fn split_prefix_(
+    literal: &tantivy_query_grammar::UserInputLiteral,
+) -> (&str, bool) {
     if literal.prefix {
         return (literal.phrase.as_str(), true);
     }

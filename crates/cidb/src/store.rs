@@ -756,7 +756,12 @@ impl WorkerState_ {
         change: &SymbolChange,
     ) -> Result<(), DbError> {
         match change {
-            SymbolChange::Added(symbol) => self.insert_symbol_(version_id, symbol),
+            SymbolChange::Added(symbol) => {
+                // 增量基线可能是同一提交下的早期工作区版本；先删除同键行，
+                // 让增量在键级幂等。
+                self.delete_symbol_(version_id, &encode_symbol_key_(&symbol.id))?;
+                self.insert_symbol_(version_id, symbol)
+            }
             SymbolChange::Removed(symbol) => {
                 self.delete_symbol_(version_id, &encode_symbol_key_(&symbol.id))
             }
@@ -773,6 +778,7 @@ impl WorkerState_ {
                 new,
             } => {
                 self.delete_symbol_(version_id, &encode_symbol_key_(&old.id))?;
+                self.delete_symbol_(version_id, &encode_symbol_key_(&new.id))?;
                 self.insert_symbol_(version_id, new)
             }
         }
@@ -785,7 +791,10 @@ impl WorkerState_ {
         change: &RelationChange,
     ) -> Result<(), DbError> {
         match change {
-            RelationChange::Added(relation) => self.insert_relation_(version_id, relation),
+            RelationChange::Added(relation) => {
+                self.delete_relation_(version_id, &encode_relation_key_(relation))?;
+                self.insert_relation_(version_id, relation)
+            }
             RelationChange::Removed(relation) => {
                 self.delete_relation_(version_id, &encode_relation_key_(relation))
             }
@@ -802,6 +811,7 @@ impl WorkerState_ {
                 new,
             } => {
                 self.delete_relation_(version_id, &encode_relation_key_(old))?;
+                self.delete_relation_(version_id, &encode_relation_key_(new))?;
                 self.insert_relation_(version_id, new)
             }
         }

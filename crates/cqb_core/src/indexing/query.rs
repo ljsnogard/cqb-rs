@@ -309,6 +309,7 @@ pub struct RelationHit<A: Allocator = Global> {
 
 /// 查询结果项。
 #[derive(Clone, Debug, Decode, Encode)]
+#[allow(clippy::large_enum_variant)]
 pub enum QueryResult<A: Allocator = Global> {
     /// 符号结果。
     Symbol(SymbolHit<A>),

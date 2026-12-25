@@ -389,13 +389,13 @@ fn read_json_query_(path: &str) -> Result<QuerySpec<Global>, String> {
 async fn run_async_(args: Args) -> Result<(), String> {
     if let Command_::Schema {
         json_,
-        help_: _,
+        help_,
     } = &args.command_
     {
-        if *json_ {
-            println!("{}", cqb_query::schema_json_pretty());
-        } else {
+        if *help_ || !*json_ {
             println!("{}", cqb_query::schema_text());
+        } else {
+            println!("{}", cqb_query::schema_json_pretty());
         }
         return Ok(());
     }

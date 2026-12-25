@@ -28,7 +28,7 @@ pub(crate) enum DocKind {
     InnerLine,
     /// `/** */` 外置块文档。
     OuterBlock,
-    /// `/*! */` 内置行文档。
+    /// `/*! */` 内置块文档。
     InnerBlock,
 }
 
@@ -83,9 +83,7 @@ pub(crate) fn raw_doc_from_comment_(token: &CommentToken, source: &str) -> Optio
             if !raw.ends_with("*/") {
                 return None;
             }
-            let (kind_, marker_len) = if raw.starts_with("/**/") {
-                return None;
-            } else if raw.starts_with("/***") {
+            let (kind_, marker_len) = if raw.starts_with("/**/") || raw.starts_with("/***") {
                 return None;
             } else if raw.starts_with("/**") {
                 (DocKind::OuterBlock, 3usize)

@@ -106,8 +106,19 @@ pub fn git_info(root: &Path) -> Result<GitInfo, String> {
         } else {
             None
         },
-        dirty: !status.trim().is_empty(),
+        dirty: status.lines().any(|line| {
+            let path = line.get(3usize..).unwrap_or("");
+            !path.trim().is_empty() && !is_internal_path_(path.trim())
+        }),
     })
+}
+
+/// 判断路径是否属于 CQB 自身的工作目录。
+fn is_internal_path_(path: &str) -> bool {
+    path == ".cqb"
+        || path.starts_with(".cqb/")
+        || path == ".tmp"
+        || path.starts_with(".tmp/")
 }
 
 /// 把仓库相对路径转换为扫描根相对路径。
@@ -142,7 +153,9 @@ pub fn git_changed_files(root: &Path, base: Option<&str>) -> Result<Vec<String>,
         return Err(format!("git diff 失败（base={base}）"));
     }
     for line in diff.lines() {
-        if let Some(path) = root_relative_(&repo, root, line.trim()) {
+        if let Some(path) = root_relative_(&repo, root, line.trim())
+            && !is_internal_path_(&path)
+        {
             changed.insert(path);
         }
     }
@@ -154,7 +167,9 @@ pub fn git_changed_files(root: &Path, base: Option<&str>) -> Result<Vec<String>,
         return Err("git ls-files 失败".to_string());
     }
     for line in untracked.lines() {
-        if let Some(path) = root_relative_(&repo, root, line.trim()) {
+        if let Some(path) = root_relative_(&repo, root, line.trim())
+            && !is_internal_path_(&path)
+        {
             changed.insert(path);
         }
     }

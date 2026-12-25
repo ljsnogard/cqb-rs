@@ -109,11 +109,9 @@ fn lucene_quote_(value: &str) -> String {
 }
 
 /// 构造传给 Turso FTS 的查询字符串。
-fn fts_query_string_(value: &str, phrase: bool, prefix: bool) -> String {
+fn fts_query_string_(value: &str, _phrase: bool, prefix: bool) -> String {
     if prefix {
         format!("{}*", escape_lucene_word_(value))
-    } else if phrase {
-        lucene_quote_(value)
     } else {
         lucene_quote_(value)
     }
@@ -490,12 +488,11 @@ impl WorkerState_ {
             (RelationDirection::Outgoing, Some(_)) => QueryField::References,
             (RelationDirection::Incoming, Some(_)) => QueryField::ReferencedBy,
         };
-        let mut nodes = Vec::new();
-        nodes.push(QueryExpr::Field {
+        let nodes = vec![QueryExpr::Field {
             field,
             value: query.symbol.clone(),
             prefix: false,
-        });
+        }];
         let spec = QuerySpec {
             nodes,
             root: 0u32,

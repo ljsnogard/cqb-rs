@@ -1,0 +1,21 @@
+[package]
+edition = "2024"
+name = "cqb_graph"
+version = "0.1.0"
+
+description = "Render the cqb_svr code graph (types and relations) as an SVG"
+repository = "https://github.com/ljsnogard/cqb-rs"
+
+[dependencies]
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+    "driver-std",
+] }
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+] }
+cqb_core = { path = "../cqb_core" }
+json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+
+[[bin]]
+name = "cqb_graph"
+path = "src/main.rs"

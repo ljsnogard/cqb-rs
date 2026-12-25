@@ -745,6 +745,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cqb_graph"
+version = "0.1.0"
+dependencies = [
+ "abs_denco",
+ "abs_str",
+ "cqb_core",
+ "json_denco",
+]
+
+[[package]]
 name = "cqb_query"
 version = "0.1.0"
 dependencies = [

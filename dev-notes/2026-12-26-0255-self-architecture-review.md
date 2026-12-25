@@ -174,3 +174,33 @@ Issue #1/#2 新增代码：
    建议保留子域语义，另用 `cluster_id` 表示图社区。
 5. 解析器改进前，契约检查不把启发式 `Calls` 与类型关系混在一起计算，或在报告/SARIF
    中标注证据置信度；并继续按 Issue #1 的解析器评估接入 rust-analyzer/SCIP。
+
+## 定稿与实施（定稿于 #3，2026-12-26）
+
+- 新增 `analysis_layer` + `analysis` domain，`cqb_graph` 生产类型统一 `ability` =
+  `analyze`；domain 按图亲缘：`TypeNode_`→`symbol`、`EdgeData_`→`relation`、
+  `Client_`/`Result_`→`query`、其余分析配置/契约/报告编排类型→`analysis`。
+- `cidb::query` 的 `Params_`、`DepsNode_`、`DepsEdge_` 归 `persistence_layer`
+  （domain `query`、ability `search`）；`query_layer` 修订为查询前端（cqb_query）。
+- `Scanner` 改标 `semantic_layer/analyze`；`ScanDiagnostic`/`DiagnosticKind` 改标
+  `acquisition_layer/scan`。
+- 补齐 `cqb_svr` 异步任务类型（`serve/service/service_layer`）、`ServerArgs_`
+  （`serve/command/service_layer`）、`TargetClass_`（`analyze/relation/semantic_layer`）。
+- 内置契约加入 `analysis_layer -> model_layer`，共 9 层；README 与历史建模 note 已同步。
+- 暂不变更：单类型 domain `allocator`/`git`、横切 `diagnostic` 及细分子域名；启发式
+  `Calls` 已从契约检查（`layer-direction`/`domain-direction`/`layer-cycle`）中排除，
+  留待解析器升级/置信度标注后再纳入；不据此改标签。
+
+### 实施验证（2026-12-26，索引版本 13）
+
+- 重建索引（950 符号、15647 关系）后同一 Leiden 参数（resolution=3）复跑
+  `cqb_graph --async`：
+  - 层方向：`analysis -> model` 2、`persistence -> model` 84、`query -> model` 2、
+    `semantic -> acquisition` 6、`semantic -> model` 54；不再有 acquisition -> semantic
+    或 persistence -> query 边；
+  - 契约 `violations = 0`（`layer-direction`/`domain-direction`/`layer-cycle` 均清零；
+    `Calls` 已作为低置信启发式排除在契约证据之外）；
+  - 未标注生产类型为 0（剩余 13 个为测试辅助类型与关联类型项）；
+  - 33 个 Leiden 簇（modularity 0.2927）；标签冲突证据仍保留为只读审阅输入
+    （domain_split 16、domain_disconnected 16、cluster_mixes_domains 7、
+    ability_disconnected 6），不据此自动改标签。

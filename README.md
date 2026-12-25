@@ -112,7 +112,8 @@ domain/layer/ability 候选证据**，并让架构约束可以进入工程流程
   `cluster_mixes_domains`/`cluster_drift` 证据，由人决定改代码边界、改标签或保留理由。
 - `layer_directions.inferred` 给出层间主导方向；`condensation.feedback_edges` 是待拆环/
   架构违例候选；`violations` 是契约规则结果（当前解析器的方法调用启发式可能产生误报，
-  应结合 file/line 与 `references`/`depends` 证据复核）。
+  因此契约检查暂不纳入启发式 `Calls`，并应结合 file/line 与 `references`/`depends`
+  证据复核）。
 - `entry_exit_flows` 与 `entry_exit_ability_candidates` 给出从入口到出口的路径和共享层；
   用 `entry_symbols` 指定公共 API/CLI 入口后，这些路径就是 ability 候选的证据，不应仅凭
   自动聚类改名。

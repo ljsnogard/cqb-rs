@@ -738,3 +738,20 @@ ability。15 个历史类型原有的 `@role` 标签保留（13 个 `role::defin
 `uses` / `calls` 等）导出函数清单，把结果与判断写入本文件，再根据类型标签传播
 ability/domain/layer，并按函数意图标注 `role::operate` / `role::integrate`（可两者都有）。
 **当前不执行第三步。**
+
+## 九、2026-12-26 词表修订（定稿于 #3）
+
+- 新增 `analysis_layer`（问题阶段：消费索引事实生成架构分析/报告；编译依赖
+  `model_layer`，运行时通过服务接口取数）；`cqb_graph` 的生产类型使用
+  `analysis_layer` + ability `analyze`。
+- `query_layer` 修订为只包含 `cqb_query` 等查询前端；`cidb` 内的 SQL/查询实现与辅助
+  （`Params_`、`DepsNode_`、`DepsEdge_`）归入 `persistence_layer`，保持
+  persistence → model 的单向依赖。
+- `Scanner` 改标 `semantic_layer`/`analyze`；`ScanDiagnostic`/`DiagnosticKind` 改标
+  `acquisition_layer`/`scan`；消除 acquisition ↔ semantic 双向层依赖。
+- 新增 `analysis` domain 承载 cqb_graph 的分析配置/契约/报告编排；cqb_graph 的
+  `TypeNode_` 归 `symbol`、`EdgeData_` 归 `relation`、`Client_`/`Result_` 归 `query`。
+- 单类型 domain `allocator`、`git` 暂保留；`diagnostic` 作为横切主题保留；`source/file/
+  document/comment/tag/syntax` 与 `query/index/history/service` 保留细分子域，机器聚类
+  另由 `cluster_id` 表达。
+- 完整证据与待复核项见 `2026-12-26-0255-self-architecture-review.md` 与 Issue #3。

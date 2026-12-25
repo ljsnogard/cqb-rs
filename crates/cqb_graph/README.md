@@ -120,13 +120,18 @@ JSON 报告顶层包含：
   domain、环跨层、domain/ability 不连通、层方向冲突等；只输出证据，不覆盖标签）；
 - `violations`：契约违规（`layer-direction`、`layer-cycle`、`domain-direction`）。
 
-`--contract <json>` 指定显式契约，未指定时使用内置的 8 层依赖表（见 dev-notes 的分层
-词表）。格式示例：
+契约检查目前只采用 `TypeContains`/`SignatureDepends`/`TypeDepends`/`TypeRef`/`Uses`/`Impl`
+等高置信关系，暂不把语法级方法名启发式的 `Calls` 计入 `layer-direction`/`domain-direction`/
+`layer-cycle`；避免如 `x.as_str()`、`Vec::new()` 等同名方法把跨层依赖误配到其它类型。
+
+`--contract <json>` 指定显式契约，未指定时使用内置的 9 层依赖表（含 `analysis_layer`，
+见 dev-notes 的分层词表与 Issue #3 的标签复核）。格式示例：
 
 ```json
 {
   "layer_dependencies": {
     "model_layer": [],
+    "analysis_layer": ["model_layer"],
     "acquisition_layer": ["model_layer"],
     "semantic_layer": ["model_layer", "acquisition_layer"]
   },

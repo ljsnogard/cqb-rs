@@ -4,6 +4,7 @@ mod analyze;
 mod clusters;
 mod context;
 mod dsm;
+mod layers;
 mod prepare;
 mod sarif;
 

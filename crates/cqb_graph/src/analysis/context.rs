@@ -37,9 +37,4 @@ impl<'a> GraphView_<'a> {
     pub(super) fn node_path_(&self, dense_: usize) -> String {
         self.nodes_[self.project_nodes_[dense_]].full_path_.clone()
     }
-
-    /// 返回稠密节点对应的类型节点。
-    pub(super) fn project_node_(&self, dense_: usize) -> &TypeNode_ {
-        &self.nodes_[self.project_nodes_[dense_]]
-    }
 }

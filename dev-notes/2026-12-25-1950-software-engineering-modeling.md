@@ -189,7 +189,7 @@ domain 以所属 crate 前缀命名，避免不同 crate 的 domain 混在一起
 ./target/debug/cqb query 'kind:struct' --limit 0 --socket .cqb/cqb_svr.http.uds
 ./target/debug/cqb query 'tag:"@ability model"' --limit 0 --socket .cqb/cqb_svr.http.uds
 ./target/debug/cqb query 'tag:"@layer core_layer"' --limit 0 --socket .cqb/cqb_svr.http.uds
-# 同法查询其余 ability/layer 与旧标签
+# 同法查询其余 ability/layer/domain 与旧标签
 ```
 
 核验结果：
@@ -297,6 +297,135 @@ JSON，以下为服务端响应体；`--limit 0` 只保留总数）：
 
 ### cqb query 'tag:"@layer core_layer"' --limit 1
 {"query":"tag:\"@layer core_layer\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[["Symbol",{"symbol":{"id":{"file":"crates/cqb_core/src/history.rs","kind":"trait","path":["IntoCommit"]},"name":"IntoCommit","full_path":"cqb_core::history::IntoCommit","crate_name":"cqb_core","module_path":["history"],"visibility":["Public",null],"signature":"pub trait IntoCommit","doc":"所有可以表达出一个提交版本的内容\n\n@role::define\n@ability model, index\n@domain core_commit\n@layer core_layer","span":{"file":"crates/cqb_core/src/history.rs","range":{"start":147,"end":298},"start":{"line":7,"column":1},"end":{"line":12,"column":2}},"tags":[{"kind":"meta","meta":"role::define","span":{"file":"crates/cqb_core/src/history.rs","range":{"start":61,"end":74},"start":{"line":3,"column":5},"end":{"line":3,"column":18}}},{"kind":"user","meta":"arch::ability","label":"model","span":{"file":"crates/cqb_core/src/history.rs","range":{"start":79,"end":100},"start":{"line":4,"column":5},"end":{"line":4,"column":26}}},{"kind":"user","meta":"arch::ability","label":"index","span":{"file":"crates/cqb_core/src/history.rs","range":{"start":79,"end":100},"start":{"line":4,"column":5},"end":{"line":4,"column":26}}},{"kind":"user","meta":"arch::domain","label":"core_commit","span":{"file":"crates/cqb_core/src/history.rs","range":{"start":105,"end":124},"start":{"line":5,"column":5},"end":{"line":5,"column":24}}},{"kind":"user","meta":"arch::layer","label":"core_layer","span":{"file":"crates/cqb_core/src/history.rs","range":{"start":129,"end":146},"start":{"line":6,"column":5},"end":{"line":6,"column":22}}}],"fingerprint":18071712231553955725},"revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c"}]],"total":60}
+```
+
+### Domain 原始查询输出（按 crate 分组）
+
+以下为 41 个 crate 前缀 domain 的 cqb_svr 原始总数输出：
+
+```text
+### cqb query 'tag:"@domain cidb_diagnostic"' --limit 0
+{"query":"tag:\"@domain cidb_diagnostic\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain cidb_history"' --limit 0
+{"query":"tag:\"@domain cidb_history\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain cidb_index"' --limit 0
+{"query":"tag:\"@domain cidb_index\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":5}
+
+### cqb query 'tag:"@domain cidb_query"' --limit 0
+{"query":"tag:\"@domain cidb_query\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":3}
+
+### cqb query 'tag:"@domain cli_command"' --limit 0
+{"query":"tag:\"@domain cli_command\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":0}
+
+### cqb query 'tag:"@domain core_commit"' --limit 0
+{"query":"tag:\"@domain core_commit\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":3}
+
+### cqb query 'tag:"@domain core_diagnostic"' --limit 0
+{"query":"tag:\"@domain core_diagnostic\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":4}
+
+### cqb query 'tag:"@domain core_history"' --limit 0
+{"query":"tag:\"@domain core_history\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":4}
+
+### cqb query 'tag:"@domain core_index"' --limit 0
+{"query":"tag:\"@domain core_index\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":12}
+
+### cqb query 'tag:"@domain core_label"' --limit 0
+{"query":"tag:\"@domain core_label\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":5}
+
+### cqb query 'tag:"@domain core_position"' --limit 0
+{"query":"tag:\"@domain core_position\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":3}
+
+### cqb query 'tag:"@domain core_protocol"' --limit 0
+{"query":"tag:\"@domain core_protocol\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":3}
+
+### cqb query 'tag:"@domain core_query"' --limit 0
+{"query":"tag:\"@domain core_query\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":11}
+
+### cqb query 'tag:"@domain core_relation"' --limit 0
+{"query":"tag:\"@domain core_relation\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":8}
+
+### cqb query 'tag:"@domain core_scope"' --limit 0
+{"query":"tag:\"@domain core_scope\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":2}
+
+### cqb query 'tag:"@domain core_symbol"' --limit 0
+{"query":"tag:\"@domain core_symbol\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":10}
+
+### cqb query 'tag:"@domain core_tag"' --limit 0
+{"query":"tag:\"@domain core_tag\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":3}
+
+### cqb query 'tag:"@domain cqb_query_diagnostic"' --limit 0
+{"query":"tag:\"@domain cqb_query_diagnostic\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain cqb_query_grammar"' --limit 0
+{"query":"tag:\"@domain cqb_query_grammar\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":2}
+
+### cqb query 'tag:"@domain cqb_query_schema"' --limit 0
+{"query":"tag:\"@domain cqb_query_schema\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain rs_scan_allocator"' --limit 0
+{"query":"tag:\"@domain rs_scan_allocator\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain rs_scan_cargo"' --limit 0
+{"query":"tag:\"@domain rs_scan_cargo\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":6}
+
+### cqb query 'tag:"@domain rs_scan_command"' --limit 0
+{"query":"tag:\"@domain rs_scan_command\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain rs_scan_comment"' --limit 0
+{"query":"tag:\"@domain rs_scan_comment\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":4}
+
+### cqb query 'tag:"@domain rs_scan_diagnostic"' --limit 0
+{"query":"tag:\"@domain rs_scan_diagnostic\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":7}
+
+### cqb query 'tag:"@domain rs_scan_directory"' --limit 0
+{"query":"tag:\"@domain rs_scan_directory\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain rs_scan_document"' --limit 0
+{"query":"tag:\"@domain rs_scan_document\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":5}
+
+### cqb query 'tag:"@domain rs_scan_file"' --limit 0
+{"query":"tag:\"@domain rs_scan_file\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":7}
+
+### cqb query 'tag:"@domain rs_scan_git"' --limit 0
+{"query":"tag:\"@domain rs_scan_git\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain rs_scan_line"' --limit 0
+{"query":"tag:\"@domain rs_scan_line\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":2}
+
+### cqb query 'tag:"@domain rs_scan_path"' --limit 0
+{"query":"tag:\"@domain rs_scan_path\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":3}
+
+### cqb query 'tag:"@domain rs_scan_position"' --limit 0
+{"query":"tag:\"@domain rs_scan_position\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":4}
+
+### cqb query 'tag:"@domain rs_scan_project"' --limit 0
+{"query":"tag:\"@domain rs_scan_project\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":5}
+
+### cqb query 'tag:"@domain rs_scan_relation"' --limit 0
+{"query":"tag:\"@domain rs_scan_relation\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":4}
+
+### cqb query 'tag:"@domain rs_scan_source"' --limit 0
+{"query":"tag:\"@domain rs_scan_source\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":4}
+
+### cqb query 'tag:"@domain rs_scan_symbol"' --limit 0
+{"query":"tag:\"@domain rs_scan_symbol\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":8}
+
+### cqb query 'tag:"@domain rs_scan_syntax"' --limit 0
+{"query":"tag:\"@domain rs_scan_syntax\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":11}
+
+### cqb query 'tag:"@domain rs_scan_tag"' --limit 0
+{"query":"tag:\"@domain rs_scan_tag\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":6}
+
+### cqb query 'tag:"@domain rs_scan_text"' --limit 0
+{"query":"tag:\"@domain rs_scan_text\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain rs_scan_workspace"' --limit 0
+{"query":"tag:\"@domain rs_scan_workspace\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
+
+### cqb query 'tag:"@domain cqb_svr_state"' --limit 0
+{"query":"tag:\"@domain cqb_svr_state\"","revision":"d00c6111bb5d9beedd9a089ec93c049b7f3c59d3ae9e37395c2675d57207220c","results":[],"total":1}
 ```
 
 ## 六、类型标签清单

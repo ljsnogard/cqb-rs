@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::{alloc::Allocator, hash::Hash};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hasher},
 };
 
@@ -17,6 +17,7 @@ use cqb_core::indexing::{
 
 use crate::{
     model::{FileOutline, OutlineItem, Tag},
+    semantics::{classify_unresolved_target_, kind_allows_relation_, TargetClass_},
     span::SourceSpan as LocalSpan,
 };
 
@@ -149,10 +150,57 @@ fn symbol_id_eq_<A: Allocator>(left: &SymbolId<A>, right: &SymbolId<A>) -> bool 
     left.eq_id(right)
 }
 
+/// 构造关系在存储层的唯一键（与 cidb 的 `relation_key` 语义一致）。
+fn relation_dedup_key_<A: Allocator>(relation: &RelationSnapshot<A>) -> String {
+    let push_symbol = |key: &mut String, id: &SymbolId<A>| {
+        key.push_str(id.file.as_str());
+        key.push('\u{1e}');
+        key.push_str(id.kind.name());
+        key.push('\u{1e}');
+        for part in &id.path {
+            key.push_str(part.as_str());
+            key.push('\u{1f}');
+        }
+    };
+    let mut key = String::new();
+    push_symbol(&mut key, &relation.source);
+    key.push('\u{1d}');
+    key.push_str(relation.kind.name());
+    key.push('\u{1d}');
+    match &relation.target {
+        RelationTarget::Symbol(id) => {
+            key.push_str("symbol");
+            key.push('\u{1d}');
+            push_symbol(&mut key, id);
+        }
+        RelationTarget::External(path) => {
+            key.push_str("external");
+            key.push('\u{1d}');
+            key.push_str(path.as_str());
+        }
+    }
+    key.push('\u{1d}');
+    key.push_str(relation.span.file.as_str());
+    key.push('\u{1e}');
+    key.push_str(&relation.span.range.start.to_string());
+    key.push('\u{1e}');
+    key.push_str(&relation.span.range.end.to_string());
+    key.push('\u{1e}');
+    key.push_str(&relation.span.start.line.to_string());
+    key.push('\u{1e}');
+    key.push_str(&relation.span.start.column.to_string());
+    key.push('\u{1e}');
+    key.push_str(&relation.span.end.line.to_string());
+    key.push('\u{1e}');
+    key.push_str(&relation.span.end.column.to_string());
+    key
+}
+
 /// 解析快照中的外部目标并补充跨文件模块包含关系。
 fn resolve_snapshot_<A: Allocator + Clone>(snapshot: &mut Snapshot<A>, alloc: &A) {
     let mut by_full_path: BTreeMap<String, Vec<SymbolId<A>>> = BTreeMap::new();
     let mut by_name: BTreeMap<String, Vec<SymbolId<A>>> = BTreeMap::new();
+    let mut local_roots: BTreeSet<String> = BTreeSet::new();
     for symbol in &snapshot.symbols {
         by_full_path
             .entry(symbol.full_path.as_str().to_string())
@@ -162,27 +210,70 @@ fn resolve_snapshot_<A: Allocator + Clone>(snapshot: &mut Snapshot<A>, alloc: &A
             .entry(symbol.name.as_str().to_string())
             .or_default()
             .push(symbol.id.clone());
+        if symbol.id.kind != crate::model::DeclKind::Impl {
+            local_roots.insert(symbol.name.as_str().to_string());
+        }
+        if let Some(crate_name) = &symbol.crate_name {
+            local_roots.insert(crate_name.as_str().to_string());
+        }
+        for part in &symbol.module_path {
+            local_roots.insert(part.as_str().to_string());
+        }
     }
     for relation in &mut snapshot.relations {
         let RelationTarget::External(path) = &relation.target else {
             continue;
         };
         let path_text = path.as_str().to_string();
-        let mut candidates = by_full_path
-            .get(&path_text)
-            .cloned()
-            .unwrap_or_default();
-        if candidates.is_empty() {
-            let last = path_text.rsplit("::").next().unwrap_or(path_text.as_str());
-            if let Some(found) = by_name.get(last) {
-                candidates = found.clone();
+        let mut candidate: Option<SymbolId<A>> = None;
+        let mut count = 0usize;
+        for id in by_full_path.get(&path_text).into_iter().flatten() {
+            if kind_allows_relation_(relation.kind, id.kind) {
+                candidate = Some(id.clone());
+                count += 1usize;
             }
         }
-        if candidates.len() == 1usize
-            && let Some(id) = candidates.into_iter().next()
+        if count == 0usize {
+            let last = path_text.rsplit("::").next().unwrap_or(path_text.as_str());
+            if let Some(found) = by_name.get(last) {
+                for id in found {
+                    if kind_allows_relation_(relation.kind, id.kind) {
+                        candidate = Some(id.clone());
+                        count += 1usize;
+                    }
+                }
+            }
+        }
+        if count == 1usize
+            && let Some(id) = candidate
         {
             relation.target = RelationTarget::Symbol(id);
             relation.resolution = RelationResolution::Resolved;
+            continue;
+        }
+        match classify_unresolved_target_(&path_text, &local_roots) {
+            TargetClass_::External(crate_name) => {
+                relation.target = RelationTarget::External(
+                    AbsString::from_str_in(&crate_name, A::clone(alloc)),
+                );
+                relation.resolution = RelationResolution::External;
+            }
+            TargetClass_::Unresolved => {
+                relation.resolution = RelationResolution::Unresolved;
+            }
+        }
+    }
+    // 外部路径归一化后，同一 span 上的多条关系可能收敛到同一 crate 目标；
+    // 以存储唯一键去重，避免 cidb 插入时触发唯一约束。
+    let mut seen_keys = BTreeSet::new();
+    let old_relations = core::mem::replace(
+        &mut snapshot.relations,
+        Vec::new_in(A::clone(alloc)),
+    );
+    for relation in old_relations {
+        let key = relation_dedup_key_(&relation);
+        if seen_keys.insert(key) {
+            snapshot.relations.push(relation);
         }
     }
     let mut extra = Vec::new_in(A::clone(alloc));

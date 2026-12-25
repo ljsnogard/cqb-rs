@@ -179,12 +179,15 @@ impl_wire_string_enum_!(RelationKind, {
 pub enum RelationResolution {
     /// 已解析到当前快照中的符号。
     Resolved,
+    /// 目标已确认属于外部 crate，`RelationTarget::External` 中保存 crate 根名。
+    External,
     /// 未能解析；保留为显式外部路径节点。
     Unresolved,
 }
 
 impl_wire_string_enum_!(RelationResolution, {
     Resolved => "resolved",
+    External => "external",
     Unresolved => "unresolved",
 });
 

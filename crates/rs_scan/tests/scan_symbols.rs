@@ -339,3 +339,243 @@ impl Dup {\n\
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 测试目标：本地类型引用不会被同名 impl 符号干扰，始终解析到类型符号。
+/// Test goal: local type references are not shadowed by same-name impl symbols and
+/// always resolve to type symbols.
+///
+/// - 手段：构造含 `MetaLabel` 枚举（变体引用 `RoleLabel`/`ArchLabel`）、`SymbolId`
+///   结构体（字段引用 `DeclKind`）以及同名的 `impl RoleLabel`/`impl DeclKind` 的临时
+///   crate，扫描后构建版本快照。
+/// - 判定：从 `MetaLabel` 到 `RoleLabel`/`ArchLabel`、从 `SymbolId` 到 `DeclKind` 的
+///   `TypeRef` 均为 resolved 且目标为对应类型符号，而不是 unresolved External 或 impl。
+/// - Method: create a temp crate with a `MetaLabel` enum referencing `RoleLabel`/`ArchLabel`,
+///   a `SymbolId` struct referencing `DeclKind`, plus same-name `impl RoleLabel`/`impl
+///   DeclKind` blocks; scan and build a snapshot.
+/// - Verdict: the TypeRef edges from `MetaLabel` to `RoleLabel`/`ArchLabel` and from
+///   `SymbolId` to `DeclKind` are resolved to the matching type symbols, not unresolved
+///   externals or impls.
+#[compio::test]
+async fn local_type_refs_ignore_same_name_impls_() {
+    let root = test_dir_().await;
+    compio::fs::create_dir_all(root.join("src"))
+        .await
+        .expect("创建 src 应成功");
+    write_file_(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .await;
+    let source = "pub enum DeclKind { Struct }\n\
+pub struct SymbolId { pub kind: DeclKind }\n\
+pub enum RoleLabel { Define }\n\
+pub enum ArchLabel { Layer }\n\
+pub enum MetaLabel { Role(RoleLabel), Arch(ArchLabel) }\n\
+impl DeclKind { pub fn helper(&self) {} }\n\
+impl RoleLabel { pub fn helper(&self) {} }\n";
+    write_file_(&root.join("src/lib.rs"), source).await;
+    let files = vec![root.join("src/lib.rs")];
+    let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+    let mut scanner = Scanner::new_in_async(&root, alloc.clone())
+        .await
+        .expect("创建扫描器应成功");
+    scanner
+        .scan_all_async(&files)
+        .await
+        .expect("扫描应成功");
+    let snapshot = snapshot_of_outlines_ref(
+        scanner.outlines(),
+        meta_(&alloc),
+        AllocVec::new_in(alloc.clone()),
+        &alloc,
+    );
+    let meta_label = find_symbol_(&snapshot.symbols, DeclKind::Enum, &["MetaLabel"]);
+    let role_label = find_symbol_(&snapshot.symbols, DeclKind::Enum, &["RoleLabel"]);
+    let arch_label = find_symbol_(&snapshot.symbols, DeclKind::Enum, &["ArchLabel"]);
+    let symbol_id = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["SymbolId"]);
+    let decl_kind = find_symbol_(&snapshot.symbols, DeclKind::Enum, &["DeclKind"]);
+    assert!(
+        snapshot.relations.iter().any(|relation| {
+            relation.kind == RelationKind::TypeRef
+                && relation.source.eq_id(&meta_label.id)
+                && relation.resolution == RelationResolution::Resolved
+                && matches!(
+                    &relation.target,
+                    RelationTarget::Symbol(id) if id.eq_id(&role_label.id)
+                )
+        }),
+        "MetaLabel 应解析到 RoleLabel 枚举"
+    );
+    assert!(
+        snapshot.relations.iter().any(|relation| {
+            relation.kind == RelationKind::TypeRef
+                && relation.source.eq_id(&meta_label.id)
+                && relation.resolution == RelationResolution::Resolved
+                && matches!(
+                    &relation.target,
+                    RelationTarget::Symbol(id) if id.eq_id(&arch_label.id)
+                )
+        }),
+        "MetaLabel 应解析到 ArchLabel 枚举"
+    );
+    assert!(
+        snapshot.relations.iter().any(|relation| {
+            relation.kind == RelationKind::TypeRef
+                && relation.source.eq_id(&symbol_id.id)
+                && relation.resolution == RelationResolution::Resolved
+                && matches!(
+                    &relation.target,
+                    RelationTarget::Symbol(id) if id.eq_id(&decl_kind.id)
+                )
+        }),
+        "SymbolId 应解析到 DeclKind 枚举"
+    );
+    assert!(
+        !snapshot.relations.iter().any(|relation| {
+            (relation.source.eq_id(&meta_label.id)
+                || relation.source.eq_id(&symbol_id.id))
+                && matches!(
+                    &relation.target,
+                    RelationTarget::External(path)
+                        if matches!(path.as_str(), "RoleLabel" | "ArchLabel" | "DeclKind")
+                )
+        }),
+        "本地类型目标不应保留为 unresolved External"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 测试目标：泛型参数与原始类型不产生外部边，外部路径归一化为 crate 根，未知本地名称保持 unresolved。
+/// Test goal: generic parameters and primitives produce no external edges, external paths
+/// normalize to crate roots, and unknown local names stay unresolved.
+///
+/// - 手段：构造含泛型结构体（字段为 `T`、`u32`、`bool`、`String`、`Option<T>`、
+///   `std::path::PathBuf`、`serde::Serialize`、未知本地类型）与泛型函数的临时 crate，
+///   扫描后检查类型引用关系的目标与解析状态。
+/// - 判定：`T`/原始类型没有 TypeRef；`String` 归一到 `alloc`、`Option` 归一到 `core`、
+///   `std::...` 归一到 `std`、`serde::...` 归一到 `serde` 且状态为 External；未知本地名称
+///   保持 Unresolved 且仍使用原名称；所有 External 目标都是不含 `::` 的 crate 根。
+/// - Method: create a temp crate with a generic struct (fields `T`, `u32`, `bool`, `String`,
+///   `Option<T>`, `std::path::PathBuf`, `serde::Serialize`, an unknown local type) and a
+///   generic function, scan it and inspect TypeRef targets and resolutions.
+/// - Verdict: no TypeRef targets `T` or primitives; `String` maps to `alloc`, `Option` to
+///   `core`, `std::...` to `std`, `serde::...` to `serde` with External status; the unknown
+///   local name stays Unresolved with its original text; every External target is a crate
+///   root without `::`.
+#[compio::test]
+async fn generic_primitive_and_external_resolution_() {
+    let root = test_dir_().await;
+    compio::fs::create_dir_all(root.join("src"))
+        .await
+        .expect("创建 src 应成功");
+    write_file_(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .await;
+    let source = "pub struct Wrapper<T> {\n\
+    pub inner: T,\n\
+    pub count: u32,\n\
+    pub flag: bool,\n\
+    pub text: String,\n\
+    pub maybe: Option<T>,\n\
+    pub path: std::path::PathBuf,\n\
+    pub ext: serde::Serialize,\n\
+    pub unknown: MissingType,\n\
+}\n\
+pub fn convert<T>(input: T, n: u32) -> Result<T, core::fmt::Error> { todo!() }\n";
+    write_file_(&root.join("src/lib.rs"), source).await;
+    let files = vec![root.join("src/lib.rs")];
+    let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+    let mut scanner = Scanner::new_in_async(&root, alloc.clone())
+        .await
+        .expect("创建扫描器应成功");
+    scanner
+        .scan_all_async(&files)
+        .await
+        .expect("扫描应成功");
+    let snapshot = snapshot_of_outlines_ref(
+        scanner.outlines(),
+        meta_(&alloc),
+        AllocVec::new_in(alloc.clone()),
+        &alloc,
+    );
+    let wrapper = find_symbol_(&snapshot.symbols, DeclKind::Struct, &["Wrapper"]);
+    let wrapper_refs: Vec<_> = snapshot
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.kind == RelationKind::TypeRef
+                && relation.source.eq_id(&wrapper.id)
+        })
+        .collect();
+    assert!(
+        wrapper_refs.iter().all(|relation| !matches!(
+            &relation.target,
+            RelationTarget::External(path)
+                if matches!(path.as_str(), "T" | "u32" | "bool")
+        )),
+        "泛型参数与原始类型不应产生关系边"
+    );
+    for crate_name in ["alloc", "core", "std", "serde"] {
+        assert!(
+            wrapper_refs.iter().any(|relation| {
+                relation.resolution == RelationResolution::External
+                    && matches!(
+                        &relation.target,
+                        RelationTarget::External(path) if path.as_str() == crate_name
+                    )
+            }),
+            "Wrapper 应产生指向 {crate_name} 的外部边"
+        );
+    }
+    assert!(
+        wrapper_refs.iter().any(|relation| {
+            relation.resolution == RelationResolution::Unresolved
+                && matches!(
+                    &relation.target,
+                    RelationTarget::External(path) if path.as_str() == "MissingType"
+                )
+        }),
+        "未知本地名称应保持 unresolved 原路径"
+    );
+    assert!(
+        wrapper_refs
+            .iter()
+            .filter(|relation| relation.resolution == RelationResolution::External)
+            .all(|relation| matches!(
+                &relation.target,
+                RelationTarget::External(path) if !path.as_str().contains("::")
+            )),
+        "External 目标只能是 crate 根名"
+    );
+    let convert = find_symbol_(&snapshot.symbols, DeclKind::Function, &["convert"]);
+    let convert_refs: Vec<_> = snapshot
+        .relations
+        .iter()
+        .filter(|relation| {
+            relation.kind == RelationKind::TypeRef
+                && relation.source.eq_id(&convert.id)
+        })
+        .collect();
+    assert!(
+        convert_refs
+            .iter()
+            .all(|relation| !matches!(
+                &relation.target,
+                RelationTarget::External(path) if matches!(path.as_str(), "T" | "u32")
+            )),
+        "函数签名中的泛型参数与原始类型不应产生关系边"
+    );
+    assert!(
+        convert_refs.iter().any(|relation| {
+            relation.resolution == RelationResolution::External
+                && matches!(
+                    &relation.target,
+                    RelationTarget::External(path) if path.as_str() == "core"
+                )
+        }),
+        "convert 的返回类型应归一到 core"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

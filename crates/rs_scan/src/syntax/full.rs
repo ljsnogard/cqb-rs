@@ -19,6 +19,9 @@ use syn::{
 
 use crate::{
     model::{DiagnosticKind, ScanDiagnostic},
+    semantics::{
+        generic_names_, is_excluded_call_path_, is_excluded_type_path_, kind_allows_relation_,
+    },
     span::{LineIndex, SourcePath, TextRange},
 };
 
@@ -592,7 +595,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
     }
 
     /// 收集一个类型中的全部 type_ref 关系。
-    fn add_type_refs_(&mut self, source: &SymbolId<A>, ty: &Type) {
+    fn add_type_refs_(&mut self, source: &SymbolId<A>, ty: &Type, generics: &[String]) {
         let paths = {
             let mut collector = TypeCollector_ {
                 paths_: Vec::new_in(A::clone(self.alloc_)),
@@ -602,24 +605,32 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             collector.paths_
         };
         for (path, range) in paths {
+            if is_excluded_type_path_(path.as_str(), generics) {
+                continue;
+            }
             self.push_path_relation_(source, RelationKind::TypeRef, path.as_str(), range);
         }
     }
 
     /// 收集函数签名中的 type_ref 关系。
-    fn add_sig_type_refs_(&mut self, source: &SymbolId<A>, sig: &syn::Signature) {
+    fn add_sig_type_refs_(
+        &mut self,
+        source: &SymbolId<A>,
+        sig: &syn::Signature,
+        generics: &[String],
+    ) {
         for input in &sig.inputs {
             if let FnArg::Typed(typed) = input {
-                self.add_type_refs_(source, &typed.ty);
+                self.add_type_refs_(source, &typed.ty, generics);
             }
         }
         if let ReturnType::Type(_, ty) = &sig.output {
-            self.add_type_refs_(source, ty);
+            self.add_type_refs_(source, ty, generics);
         }
     }
 
     /// 收集函数体中的调用关系。
-    fn add_calls_(&mut self, source: &SymbolId<A>, block: &syn::Block) {
+    fn add_calls_(&mut self, source: &SymbolId<A>, block: &syn::Block, generics: &[String]) {
         let calls = {
             let mut collector = CallCollector_ {
                 calls_: Vec::new_in(A::clone(self.alloc_)),
@@ -629,6 +640,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             collector.calls_
         };
         for (path, range) in calls {
+            if is_excluded_call_path_(path.as_str(), generics) {
+                continue;
+            }
             self.push_path_relation_(source, RelationKind::Calls, path.as_str(), range);
         }
     }
@@ -673,7 +687,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                     visibility,
                 );
                 self.push_contains_(parent_id, &id, span);
-                self.add_type_refs_(&id, &item_const.ty);
+                let mut generics = Vec::new();
+                generic_names_(&item_const.generics, &mut generics);
+                self.add_type_refs_(&id, &item_const.ty, &generics);
             }
             Item::Static(item_static) => {
                 let name = item_static.ident.to_string();
@@ -687,7 +703,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                     visibility,
                 );
                 self.push_contains_(parent_id, &id, span);
-                self.add_type_refs_(&id, &item_static.ty);
+                self.add_type_refs_(&id, &item_static.ty, &[]);
             }
             Item::Macro(item_macro) => self.walk_macro_(item_macro, parent_path, parent_id),
             _ => {}
@@ -742,8 +758,10 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
+        let mut generics = Vec::new();
+        generic_names_(&item_struct.generics, &mut generics);
         for field in &item_struct.fields {
-            self.add_type_refs_(&id, &field.ty);
+            self.add_type_refs_(&id, &field.ty, &generics);
         }
     }
 
@@ -765,9 +783,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
+        let mut generics = Vec::new();
+        generic_names_(&item_enum.generics, &mut generics);
         for variant in &item_enum.variants {
             for field in &variant.fields {
-                self.add_type_refs_(&id, &field.ty);
+                self.add_type_refs_(&id, &field.ty, &generics);
             }
         }
     }
@@ -790,8 +810,10 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
+        let mut generics = Vec::new();
+        generic_names_(&item_union.generics, &mut generics);
         for field in &item_union.fields.named {
-            self.add_type_refs_(&id, &field.ty);
+            self.add_type_refs_(&id, &field.ty, &generics);
         }
     }
 
@@ -813,10 +835,12 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
+        let mut generics = Vec::new();
+        generic_names_(&item_trait.generics, &mut generics);
         for bound in &item_trait.supertraits {
             if let syn::TypeParamBound::Trait(bound) = bound {
                 let text = path_string_(&bound.path);
-                if !text.is_empty() {
+                if !text.is_empty() && !is_excluded_type_path_(&text, &generics) {
                     self.push_path_relation_(
                         &id,
                         RelationKind::TypeRef,
@@ -826,7 +850,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                 }
             }
         }
-        self.walk_trait_items_(&item_trait.items, &path, &id);
+        self.walk_trait_items_(&item_trait.items, &path, &id, &generics);
     }
 
     /// 处理函数声明。
@@ -842,8 +866,10 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        self.add_sig_type_refs_(&id, &item_fn.sig);
-        self.add_calls_(&id, &item_fn.block);
+        let mut generics = Vec::new();
+        generic_names_(&item_fn.sig.generics, &mut generics);
+        self.add_sig_type_refs_(&id, &item_fn.sig, &generics);
+        self.add_calls_(&id, &item_fn.block, &generics);
     }
 
     /// 处理 impl 块及其关联项。
@@ -867,9 +893,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             Visibility::Private,
         );
         self.push_contains_(parent_id, &id, span);
+        let mut generics = Vec::new();
+        generic_names_(&item_impl.generics, &mut generics);
         if let Some((_, trait_path_node, _)) = &item_impl.trait_ {
             let text = path_string_(trait_path_node);
-            if !text.is_empty() {
+            if !text.is_empty() && !is_excluded_type_path_(&text, &generics) {
                 self.push_path_relation_(
                     &id,
                     RelationKind::Impl,
@@ -879,11 +907,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                 self.add_type_refs_(&id, &Type::Path(syn::TypePath {
                     qself: None,
                     path: trait_path_node.clone(),
-                }));
+                }), &generics);
             }
         }
-        self.add_type_refs_(&id, &item_impl.self_ty);
-        self.walk_impl_items_(&item_impl.items, &path, &id);
+        self.add_type_refs_(&id, &item_impl.self_ty, &generics);
+        self.walk_impl_items_(&item_impl.items, &path, &id, &generics);
     }
 
     /// 处理类型别名。
@@ -904,7 +932,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        self.add_type_refs_(&id, &item_type.ty);
+        let mut generics = Vec::new();
+        generic_names_(&item_type.generics, &mut generics);
+        self.add_type_refs_(&id, &item_type.ty, &generics);
     }
 
     /// 处理 macro_rules! 定义。
@@ -938,6 +968,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         items: &[TraitItem],
         parent_path: &[AbsString<A>],
         parent_id: &SymbolId<A>,
+        outer_generics: &[String],
     ) {
         for item in items {
             match item {
@@ -952,9 +983,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         Visibility::Private,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    self.add_sig_type_refs_(&id, &item_fn.sig);
+                    let mut generics = outer_generics.to_vec();
+                    generic_names_(&item_fn.sig.generics, &mut generics);
+                    self.add_sig_type_refs_(&id, &item_fn.sig, &generics);
                     if let Some(block) = &item_fn.default {
-                        self.add_calls_(&id, block);
+                        self.add_calls_(&id, block, &generics);
                     }
                 }
                 TraitItem::Const(item_const) => {
@@ -968,7 +1001,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         Visibility::Private,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    self.add_type_refs_(&id, &item_const.ty);
+                    let mut generics = outer_generics.to_vec();
+                    generic_names_(&item_const.generics, &mut generics);
+                    self.add_type_refs_(&id, &item_const.ty, &generics);
                 }
                 TraitItem::Type(item_type) => {
                     let name = item_type.ident.to_string();
@@ -982,7 +1017,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                     );
                     self.push_contains_(parent_id, &id, span);
                     if let Some((_, ty)) = &item_type.default {
-                        self.add_type_refs_(&id, ty);
+                        let mut generics = outer_generics.to_vec();
+                        generic_names_(&item_type.generics, &mut generics);
+                        self.add_type_refs_(&id, ty, &generics);
                     }
                 }
                 _ => {}
@@ -996,6 +1033,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         items: &[ImplItem],
         parent_path: &[AbsString<A>],
         parent_id: &SymbolId<A>,
+        outer_generics: &[String],
     ) {
         for item in items {
             match item {
@@ -1011,8 +1049,10 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         visibility,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    self.add_sig_type_refs_(&id, &item_fn.sig);
-                    self.add_calls_(&id, &item_fn.block);
+                    let mut generics = outer_generics.to_vec();
+                    generic_names_(&item_fn.sig.generics, &mut generics);
+                    self.add_sig_type_refs_(&id, &item_fn.sig, &generics);
+                    self.add_calls_(&id, &item_fn.block, &generics);
                 }
                 ImplItem::Const(item_const) => {
                     let name = item_const.ident.to_string();
@@ -1026,7 +1066,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         visibility,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    self.add_type_refs_(&id, &item_const.ty);
+                    let mut generics = outer_generics.to_vec();
+                    generic_names_(&item_const.generics, &mut generics);
+                    self.add_type_refs_(&id, &item_const.ty, &generics);
                 }
                 ImplItem::Type(item_type) => {
                     let name = item_type.ident.to_string();
@@ -1040,7 +1082,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         visibility,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    self.add_type_refs_(&id, &item_type.ty);
+                    let mut generics = outer_generics.to_vec();
+                    generic_names_(&item_type.generics, &mut generics);
+                    self.add_type_refs_(&id, &item_type.ty, &generics);
                 }
                 _ => {}
             }
@@ -1084,7 +1128,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             let mut candidate: Option<SymbolId<A>> = None;
             let mut count = 0usize;
             for (full_path, id) in &by_full_path {
-                if full_path.as_str() == path_text.as_str() {
+                if kind_allows_relation_(relation.kind, id.kind)
+                    && full_path.as_str() == path_text.as_str()
+                {
                     candidate = Some(id.clone());
                     count += 1usize;
                 }
@@ -1092,7 +1138,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             if count == 0usize {
                 for prefixed in &prefix_candidates {
                     for (full_path, id) in &by_full_path {
-                        if full_path.as_str() == prefixed.as_str() {
+                        if kind_allows_relation_(relation.kind, id.kind)
+                            && full_path.as_str() == prefixed.as_str()
+                        {
                             candidate = Some(id.clone());
                             count += 1usize;
                         }
@@ -1105,7 +1153,9 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             if count == 0usize {
                 let last = path_text.rsplit("::").next().unwrap_or(path_text.as_str());
                 for (name, id) in &by_name {
-                    if name.as_str() == last {
+                    if kind_allows_relation_(relation.kind, id.kind)
+                        && name.as_str() == last
+                    {
                         candidate = Some(id.clone());
                         count += 1usize;
                     }

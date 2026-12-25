@@ -81,6 +81,7 @@ mod model;
 mod parse;
 mod project;
 pub mod protocol;
+mod semantics;
 mod syntax;
 mod span;
 

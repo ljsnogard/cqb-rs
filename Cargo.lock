@@ -820,6 +820,7 @@ dependencies = [
  "abs_denco",
  "abs_str",
  "axum",
+ "bumplist_alloc",
  "cidb",
  "compio",
  "cqb_core",

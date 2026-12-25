@@ -1,37 +1,56 @@
 //! cqb_svr 在独立线程中执行 cqb_graph 分析任务。
 
+use core::alloc::AllocatorClone;
 use std::{
-    collections::BTreeMap,
     fs,
     process::{Command, Stdio},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::atomic::Ordering,
     thread,
     time::Duration,
 };
 
+use abs_str::String as AbsString;
+
 use crate::{
-    jobs::{JobState_, JobTask_, update_job_},
+    jobs::{JobTask_, JobsMap_, update_job_},
     util::now_secs_,
 };
 
-/// 执行一个异步分析任务（在独立 worker 线程中运行 cqb_graph）。
-pub(super) fn run_analysis_task_(
-    task_: &JobTask_,
-    jobs_: &Arc<Mutex<BTreeMap<String, JobState_>>>,
+/// 删除任务临时参数与契约文件。
+fn cleanup_task_<A: AllocatorClone>(task_: &JobTask_<A>) {
+    let _ = fs::remove_file(&task_.params_path_);
+    if let Some(path) = &task_.contract_path_ {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// 把任务标记为取消并写入结束时间。
+fn mark_cancelled_<A: AllocatorClone>(
+    task_: &JobTask_<A>,
+    jobs_: &JobsMap_<A>,
+    alloc_: &A,
 ) {
+    update_job_(jobs_, task_.job_id_.as_str(), |state| {
+        state.status_ = AbsString::from_str_in("cancelled", A::clone(alloc_));
+        state.finished_at_ = Some(now_secs_());
+    });
+}
+
+/// 执行一个异步分析任务（在独立 worker 线程中运行 cqb_graph）。
+pub(super) fn run_analysis_task_<A>(
+    task_: &JobTask_<A>,
+    jobs_: &JobsMap_<A>,
+    alloc_: &A,
+) where
+    A: AllocatorClone,
+{
     if task_.cancel_.load(Ordering::Relaxed) {
-        update_job_(jobs_, &task_.job_id_, |state| {
-            state.status_ = "cancelled".to_string();
-            state.finished_at_ = Some(now_secs_());
-        });
-        let _ = fs::remove_file(&task_.params_path_);
-        if let Some(path) = &task_.contract_path_ {
-            let _ = fs::remove_file(path);
-        }
+        mark_cancelled_(task_, jobs_, alloc_);
+        cleanup_task_(task_);
         return;
     }
-    update_job_(jobs_, &task_.job_id_, |state| {
-        state.status_ = "running".to_string();
+    update_job_(jobs_, task_.job_id_.as_str(), |state| {
+        state.status_ = AbsString::from_str_in("running", A::clone(alloc_));
         state.progress_ = 5u8;
         state.started_at_ = Some(now_secs_());
     });
@@ -55,18 +74,18 @@ pub(super) fn run_analysis_task_(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            update_job_(jobs_, &task_.job_id_, |state| {
-                state.status_ = "failed".to_string();
-                state.error_ = Some(format!(
-                    "无法启动 cqb_graph {}：{error}",
-                    task_.cqb_graph_.display()
+            update_job_(jobs_, task_.job_id_.as_str(), |state| {
+                state.status_ = AbsString::from_str_in("failed", A::clone(alloc_));
+                state.error_ = Some(AbsString::from_str_in(
+                    &format!(
+                        "无法启动 cqb_graph {}：{error}",
+                        task_.cqb_graph_.display()
+                    ),
+                    A::clone(alloc_),
                 ));
                 state.finished_at_ = Some(now_secs_());
             });
-            let _ = fs::remove_file(&task_.params_path_);
-            if let Some(path) = &task_.contract_path_ {
-                let _ = fs::remove_file(path);
-            }
+            cleanup_task_(task_);
             return;
         }
     };
@@ -74,14 +93,8 @@ pub(super) fn run_analysis_task_(
         if task_.cancel_.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            update_job_(jobs_, &task_.job_id_, |state| {
-                state.status_ = "cancelled".to_string();
-                state.finished_at_ = Some(now_secs_());
-            });
-            let _ = fs::remove_file(&task_.params_path_);
-            if let Some(path) = &task_.contract_path_ {
-                let _ = fs::remove_file(path);
-            }
+            mark_cancelled_(task_, jobs_, alloc_);
+            cleanup_task_(task_);
             return;
         }
         match child.try_wait() {
@@ -90,45 +103,39 @@ pub(super) fn run_analysis_task_(
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                update_job_(jobs_, &task_.job_id_, |state| {
-                    state.status_ = "failed".to_string();
-                    state.error_ = Some(format!("等待 cqb_graph 失败：{error}"));
+                update_job_(jobs_, task_.job_id_.as_str(), |state| {
+                    state.status_ = AbsString::from_str_in("failed", A::clone(alloc_));
+                    state.error_ = Some(AbsString::from_str_in(
+                        &format!("等待 cqb_graph 失败：{error}"),
+                        A::clone(alloc_),
+                    ));
                     state.finished_at_ = Some(now_secs_());
                 });
-                let _ = fs::remove_file(&task_.params_path_);
-                if let Some(path) = &task_.contract_path_ {
-                    let _ = fs::remove_file(path);
-                }
+                cleanup_task_(task_);
                 return;
             }
         }
     };
-    let _ = fs::remove_file(&task_.params_path_);
-    if let Some(path) = &task_.contract_path_ {
-        let _ = fs::remove_file(path);
-    }
+    cleanup_task_(task_);
     if task_.cancel_.load(Ordering::Relaxed) {
-        update_job_(jobs_, &task_.job_id_, |state| {
-            state.status_ = "cancelled".to_string();
-            state.finished_at_ = Some(now_secs_());
-        });
+        mark_cancelled_(task_, jobs_, alloc_);
         return;
     }
     if exit_status.success()
         && task_.json_path_.exists()
         && task_.sarif_path_.exists()
     {
-        update_job_(jobs_, &task_.job_id_, |state| {
-            state.status_ = "succeeded".to_string();
+        update_job_(jobs_, task_.job_id_.as_str(), |state| {
+            state.status_ = AbsString::from_str_in("succeeded", A::clone(alloc_));
             state.progress_ = 100u8;
             state.finished_at_ = Some(now_secs_());
         });
     } else {
-        update_job_(jobs_, &task_.job_id_, |state| {
-            state.status_ = "failed".to_string();
-            state.error_ = Some(format!(
-                "cqb_graph 退出码 {:?}",
-                exit_status.code()
+        update_job_(jobs_, task_.job_id_.as_str(), |state| {
+            state.status_ = AbsString::from_str_in("failed", A::clone(alloc_));
+            state.error_ = Some(AbsString::from_str_in(
+                &format!("cqb_graph 退出码 {:?}", exit_status.code()),
+                A::clone(alloc_),
             ));
             state.finished_at_ = Some(now_secs_());
         });

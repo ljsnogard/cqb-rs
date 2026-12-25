@@ -1,5 +1,6 @@
 //! cqb_svr 的索引、查询、历史、依赖与健康检查处理器及路由。
 
+use core::alloc::AllocatorClone;
 use std::alloc::Global;
 
 use axum::{
@@ -26,7 +27,10 @@ use crate::{
 };
 
 /// `POST /index`：应用 rs_scan 提交的快照或增量。
-async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response {
+async fn handle_index_<A>(State(state): State<AppState_<A>>, body: Bytes) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let request: IndexRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -49,7 +53,10 @@ async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response 
 }
 
 /// `POST /query`：解析文本查询或直接接收 `QuerySpec`，返回当前/历史版本结果。
-async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response {
+async fn handle_query_<A>(State(state): State<AppState_<A>>, body: Bytes) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let request: QueryRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -100,7 +107,10 @@ async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response 
 }
 
 /// `POST /history`：查询一个符号跨版本的历史。
-async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Response {
+async fn handle_history_<A>(State(state): State<AppState_<A>>, body: Bytes) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let request: HistoryRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -115,7 +125,10 @@ async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Respons
 }
 
 /// `POST /deps`：查询任意度数的依赖路径（最短度数 BFS，支持方向、种类、深度与外部 crate）。
-async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
+async fn handle_deps_<A>(State(state): State<AppState_<A>>, body: Bytes) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let request: DepsRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
         Ok(request) => request,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
@@ -130,7 +143,10 @@ async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
 }
 
 /// `GET /health`：返回当前版本、索引状态与符号/关系数。
-async fn handle_health_(State(state): State<AppState_>) -> Response {
+async fn handle_health_<A>(State(state): State<AppState_<A>>) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     match blocking_db_(state.db_.clone(), move |db| db.health()).await {
         Ok(response) => match cqb_http::wire::encode_json(&response) {
             Ok(body) => json_response(StatusCode::OK, body),
@@ -141,27 +157,30 @@ async fn handle_health_(State(state): State<AppState_>) -> Response {
 }
 
 /// 构造路由。
-pub(super) fn build_router_(db: IndexDb, jobs: AnalysisJobs_) -> Router {
+pub(super) fn build_router_<A>(db: IndexDb, jobs: AnalysisJobs_<A>) -> Router
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let state = AppState_ {
         db_: db,
         jobs_: jobs,
     };
     Router::new()
-        .route("/index", post(handle_index_))
-        .route("/query", post(handle_query_))
-        .route("/history", post(handle_history_))
-        .route("/deps", post(handle_deps_))
-        .route("/analysis/jobs", post(handle_analysis_job_create_))
+        .route("/index", post(handle_index_::<A>))
+        .route("/query", post(handle_query_::<A>))
+        .route("/history", post(handle_history_::<A>))
+        .route("/deps", post(handle_deps_::<A>))
+        .route("/analysis/jobs", post(handle_analysis_job_create_::<A>))
         .route(
             "/analysis/jobs/{job_id}",
-            get(handle_analysis_job_status_).delete(handle_analysis_job_cancel_),
+            get(handle_analysis_job_status_::<A>).delete(handle_analysis_job_cancel_::<A>),
         )
         .route(
             "/analysis/jobs/{job_id}/result",
-            get(handle_analysis_job_result_),
+            get(handle_analysis_job_result_::<A>),
         )
-        .route("/analysis/latest", get(handle_analysis_latest_))
-        .route("/health", get(handle_health_))
+        .route("/analysis/latest", get(handle_analysis_latest_::<A>))
+        .route("/health", get(handle_health_::<A>))
         .layer(DefaultBodyLimit::max(K_MAX_BODY_BYTES))
         .with_state(state)
 }

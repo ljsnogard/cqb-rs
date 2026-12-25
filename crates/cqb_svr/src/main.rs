@@ -3,6 +3,8 @@
 //! 数据访问全部经过 `cidb` 的类型化 API；本服务只处理 HTTP、查询语法解析、协议编解码
 //! 与 rs_scan 子进程生命周期，不直接接触 Turso、表或 SQL。
 
+#![feature(allocator_ext, btreemap_alloc)]
+
 mod analysis_create;
 mod analysis_handlers;
 mod analysis_task;
@@ -11,12 +13,16 @@ mod http;
 mod jobs;
 mod util;
 
+use core::alloc::AllocatorClone;
 use std::{
+    alloc::Global,
     fs,
     path::{Path, PathBuf},
     process::{Child, Command},
 };
 
+use abs_str::String as AbsString;
+use bumplist_alloc::{BigPage, BumpListAlloc, MostFullFirst, PageSize};
 use cidb::IndexDb;
 use compio::{net::UnixListener, runtime::spawn_blocking};
 
@@ -28,17 +34,20 @@ const K_DB_FILE: &str = "cidb.db";
 /// 分析算法与报告版本。
 const K_ALGORITHM_VERSION: &str = "cqb-analysis/1";
 
+/// cqb_svr 常驻状态使用的 arena 分配器：大页承接超页请求，free-list 采用最满页优先。
+type ServerAlloc = BumpListAlloc<BigPage<MostFullFirst>>;
+
 /// HTTP 服务状态。
 ///
 /// @ability serve
 /// @domain service
 /// @layer service_layer
 #[derive(Clone)]
-struct AppState_ {
+struct AppState_<A: AllocatorClone = Global> {
     /// cidb 数据库句柄。
     db_: IndexDb,
     /// 异步分析任务管理器。
-    jobs_: AnalysisJobs_,
+    jobs_: AnalysisJobs_<A>,
 }
 
 /// 查找 rs_scan 可执行文件：优先使用显式路径，其次当前可执行文件同目录，最后交给 PATH。
@@ -94,15 +103,15 @@ fn spawn_rs_scan_(root: &Path, socket: &Path, explicit: Option<&Path>) -> Result
 /// @ability serve
 /// @domain command
 /// @layer service_layer
-struct ServerArgs_ {
+struct ServerArgs_<A: AllocatorClone = Global> {
     /// 显式 rs_scan 路径。
-    rs_scan_: Option<PathBuf>,
+    rs_scan_: Option<AbsString<A>>,
     /// 显式 cqb_graph 路径。
-    cqb_graph_: Option<PathBuf>,
+    cqb_graph_: Option<AbsString<A>>,
 }
 
 /// 解析命令行参数。
-fn parse_args_() -> Result<ServerArgs_, String> {
+fn parse_args_<A: AllocatorClone>(alloc_: &A) -> Result<ServerArgs_<A>, String> {
     let mut iter = std::env::args().skip(1usize);
     let mut rs_scan = None;
     let mut cqb_graph = None;
@@ -112,13 +121,13 @@ fn parse_args_() -> Result<ServerArgs_, String> {
                 let value = iter
                     .next()
                     .ok_or_else(|| "选项 --rs-scan 缺少参数".to_string())?;
-                rs_scan = Some(PathBuf::from(value));
+                rs_scan = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
             }
             "--cqb-graph" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| "选项 --cqb-graph 缺少参数".to_string())?;
-                cqb_graph = Some(PathBuf::from(value));
+                cqb_graph = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
             }
             "--help" | "-h" => {
                 return Err(
@@ -135,7 +144,10 @@ fn parse_args_() -> Result<ServerArgs_, String> {
 }
 
 /// 服务主流程。
-async fn run_async_(args: ServerArgs_) -> Result<(), String> {
+async fn run_async_<A>(args: ServerArgs_<A>, alloc: A) -> Result<(), String>
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let root = cqb_http::path::find_repo_root()
         .await
         .map_err(|error| error.to_string())?;
@@ -176,12 +188,21 @@ async fn run_async_(args: ServerArgs_) -> Result<(), String> {
             analysis_dir.display()
         ));
     }
+    let cqb_graph_explicit = args
+        .cqb_graph_
+        .as_ref()
+        .map(|path| Path::new(path.as_str()));
     let jobs = AnalysisJobs_::new_(
         analysis_dir,
         socket.clone(),
-        locate_cqb_graph_(args.cqb_graph_.as_deref()),
+        locate_cqb_graph_(cqb_graph_explicit),
+        A::clone(&alloc),
     );
-    let child = match spawn_rs_scan_(&root, &socket, args.rs_scan_.as_deref()) {
+    let rs_scan_explicit = args
+        .rs_scan_
+        .as_ref()
+        .map(|path| Path::new(path.as_str()));
+    let child = match spawn_rs_scan_(&root, &socket, rs_scan_explicit) {
         Ok(child) => Some(child),
         Err(error) => {
             eprintln!("cqb_svr: 警告：{error}");
@@ -203,7 +224,15 @@ async fn run_async_(args: ServerArgs_) -> Result<(), String> {
 
 /// 程序入口。
 fn main() -> std::process::ExitCode {
-    let args = match parse_args_() {
+    let alloc: ServerAlloc =
+        match BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, PageSize::P64K) {
+            Ok(alloc) => alloc,
+            Err(error) => {
+                eprintln!("cqb_svr: 创建 BumpListAlloc 失败：{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+    let args = match parse_args_(&alloc) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("cqb_svr: {error}");
@@ -217,7 +246,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run_async_(args)) {
+    match runtime.block_on(run_async_(args, alloc)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("cqb_svr: {error}");

@@ -1,5 +1,6 @@
 //! cqb_svr 的异步分析任务 HTTP 处理器。
 
+use core::alloc::AllocatorClone;
 use std::{
     fs,
     path::PathBuf,
@@ -7,6 +8,7 @@ use std::{
     time::SystemTime,
 };
 
+use abs_str::String as AbsString;
 use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
@@ -23,10 +25,13 @@ use crate::{
 };
 
 /// `GET /analysis/jobs/{job_id}`：查询任务状态。
-pub(super) async fn handle_analysis_job_status_(
-    State(state): State<AppState_>,
+pub(super) async fn handle_analysis_job_status_<A>(
+    State(state): State<AppState_<A>>,
     AxumPath(job_id): AxumPath<String>,
-) -> Response {
+) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let map = match state.jobs_.inner_.jobs_.lock() {
         Ok(map) => map,
         Err(_) => {
@@ -36,19 +41,22 @@ pub(super) async fn handle_analysis_job_status_(
             );
         }
     };
-    match map.get(&job_id) {
+    match map.get(job_id.as_str()) {
         Some(job) => job_response_(StatusCode::OK, job),
         None => error_response(StatusCode::NOT_FOUND, "找不到分析任务"),
     }
 }
 
 /// `GET /analysis/jobs/{job_id}/result`：读取已完成任务的 JSON/SARIF 结果。
-pub(super) async fn handle_analysis_job_result_(
-    State(state): State<AppState_>,
+pub(super) async fn handle_analysis_job_result_<A>(
+    State(state): State<AppState_<A>>,
     AxumPath(job_id): AxumPath<String>,
     uri: axum::http::Uri,
-) -> Response {
-    let query = query_params(uri.query());
+) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    let query = query_params(uri.query(), A::clone(&state.jobs_.inner_.alloc_));
     let format = query
         .get("format")
         .map(|value| value.as_str())
@@ -69,10 +77,10 @@ pub(super) async fn handle_analysis_job_result_(
                 );
             }
         };
-        let Some(job) = map.get(&job_id) else {
+        let Some(job) = map.get(job_id.as_str()) else {
             return error_response(StatusCode::NOT_FOUND, "找不到分析任务");
         };
-        if job.status_ != "succeeded" {
+        if job.status_.as_str() != "succeeded" {
             return error_response(StatusCode::CONFLICT, "分析任务尚未完成");
         }
         if format == "sarif" {
@@ -81,7 +89,7 @@ pub(super) async fn handle_analysis_job_result_(
             job.json_path_.clone()
         }
     };
-    match fs::read(&path) {
+    match fs::read(PathBuf::from(path.as_str())) {
         Ok(bytes) => json_response(StatusCode::OK, bytes),
         Err(error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -91,10 +99,13 @@ pub(super) async fn handle_analysis_job_result_(
 }
 
 /// `DELETE /analysis/jobs/{job_id}`：请求取消任务。
-pub(super) async fn handle_analysis_job_cancel_(
-    State(state): State<AppState_>,
+pub(super) async fn handle_analysis_job_cancel_<A>(
+    State(state): State<AppState_<A>>,
     AxumPath(job_id): AxumPath<String>,
-) -> Response {
+) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let snapshot = {
         let mut map = match state.jobs_.inner_.jobs_.lock() {
             Ok(map) => map,
@@ -105,12 +116,15 @@ pub(super) async fn handle_analysis_job_cancel_(
                 );
             }
         };
-        let Some(job) = map.get_mut(&job_id) else {
+        let Some(job) = map.get_mut(job_id.as_str()) else {
             return error_response(StatusCode::NOT_FOUND, "找不到分析任务");
         };
         job.cancel_.store(true, Ordering::Relaxed);
         if matches!(job.status_.as_str(), "queued" | "running") {
-            job.status_ = "cancelled".to_string();
+            job.status_ = AbsString::from_str_in(
+                "cancelled",
+                A::clone(&state.jobs_.inner_.alloc_),
+            );
             job.finished_at_ = Some(now_secs_());
         }
         job.clone()
@@ -119,12 +133,17 @@ pub(super) async fn handle_analysis_job_cancel_(
 }
 
 /// `GET /analysis/latest`：读取某版本最近缓存的分析 JSON。
-pub(super) async fn handle_analysis_latest_(
-    State(state): State<AppState_>,
+pub(super) async fn handle_analysis_latest_<A>(
+    State(state): State<AppState_<A>>,
     uri: axum::http::Uri,
-) -> Response {
-    let query = query_params(uri.query());
-    let revision = query.get("revision").cloned();
+) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    let query = query_params(uri.query(), A::clone(&state.jobs_.inner_.alloc_));
+    let revision = query
+        .get("revision")
+        .map(|value| value.as_str().to_string());
     let version = match blocking_db_(state.db_.clone(), move |db| {
         db.version(revision.as_deref())
     })

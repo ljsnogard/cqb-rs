@@ -1,5 +1,6 @@
 //! cqb_svr 的异步分析任务创建处理器。
 
+use core::alloc::AllocatorClone;
 use std::{
     fs,
     sync::{
@@ -8,6 +9,7 @@ use std::{
     },
 };
 
+use abs_str::String as AbsString;
 use axum::{
     body::Bytes,
     extract::State,
@@ -26,7 +28,13 @@ use crate::{
 };
 
 /// `POST /analysis/jobs`：提交或复用异步架构分析任务。
-pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, body: Bytes) -> Response {
+pub(super) async fn handle_analysis_job_create_<A>(
+    State(state): State<AppState_<A>>,
+    body: Bytes,
+) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
     let value: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(error) => {
@@ -71,8 +79,10 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
         .as_ref()
         .and_then(|value| serde_json::to_string(value).ok())
         .unwrap_or_else(|| "null".to_string());
+    let alloc = A::clone(&state.jobs_.inner_.alloc_);
     let params_hash = fnv1a_(
         format!("{K_ALGORITHM_VERSION}|{params_text}|{contract_text}").as_bytes(),
+        &alloc,
     );
     let revision_for_db = revision.clone();
     let version = match blocking_db_(state.db_.clone(), move |db| {
@@ -91,20 +101,20 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
             &format!("创建分析缓存目录失败：{error}"),
         );
     }
-    let base = format!("v{version_id}-{params_hash}");
+    let base = format!("v{version_id}-{}", params_hash.as_str());
     let json_path = analysis_dir.join(format!("{base}.json"));
     let sarif_path = analysis_dir.join(format!("{base}.sarif"));
     let cached = json_path.exists() && sarif_path.exists();
     if let Ok(map) = state.jobs_.inner_.jobs_.lock()
         && let Some(existing) = map.values().find(|job| {
             job.version_id_ == version_id
-                && job.params_hash_ == params_hash
+                && job.params_hash_.as_str() == params_hash.as_str()
                 && matches!(job.status_.as_str(), "queued" | "running")
         })
     {
         return job_response_(StatusCode::ACCEPTED, existing);
     }
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new_in(AtomicBool::new(false), A::clone(&alloc));
     let job_id = format!(
         "job-{}",
         state
@@ -116,29 +126,32 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
     );
     let created_at = now_secs_();
     let state_entry = JobState_ {
-        job_id_: job_id.clone(),
-        status_: if cached {
-            "succeeded".to_string()
-        } else {
-            "queued".to_string()
-        },
+        job_id_: AbsString::from_str_in(&job_id, A::clone(&alloc)),
+        status_: AbsString::from_str_in(
+            if cached { "succeeded" } else { "queued" },
+            A::clone(&alloc),
+        ),
         progress_: if cached { 100u8 } else { 0u8 },
-        revision_: Some(format!("v{version_id}")),
+        revision_: Some(AbsString::from_str_in(
+            &format!("v{version_id}"),
+            A::clone(&alloc),
+        )),
         version_id_: version_id,
         params_hash_: params_hash.clone(),
-        algorithm_version_: K_ALGORITHM_VERSION.to_string(),
+        algorithm_version_: AbsString::from_str_in(K_ALGORITHM_VERSION, A::clone(&alloc)),
         cached_: cached,
         error_: None,
         created_at_: created_at,
         started_at_: if cached { Some(created_at) } else { None },
         finished_at_: if cached { Some(created_at) } else { None },
-        json_path_: json_path.to_string_lossy().to_string(),
-        sarif_path_: sarif_path.to_string_lossy().to_string(),
+        json_path_: AbsString::from_str_in(&json_path.to_string_lossy(), A::clone(&alloc)),
+        sarif_path_: AbsString::from_str_in(&sarif_path.to_string_lossy(), A::clone(&alloc)),
         cancel_: Arc::clone(&cancel),
     };
+    let job_key = AbsString::from_str_in(&job_id, A::clone(&alloc));
     if cached {
         if let Ok(mut map) = state.jobs_.inner_.jobs_.lock() {
-            map.insert(job_id, state_entry.clone());
+            map.insert(job_key, state_entry.clone());
         }
         return job_response_(StatusCode::OK, &state_entry);
     }
@@ -162,10 +175,10 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
         );
     }
     if let Ok(mut map) = state.jobs_.inner_.jobs_.lock() {
-        map.insert(job_id.clone(), state_entry.clone());
+        map.insert(job_key, state_entry.clone());
     }
     let task = JobTask_ {
-        job_id_: job_id.clone(),
+        job_id_: AbsString::from_str_in(&job_id, A::clone(&alloc)),
         version_id_: version_id,
         params_path_: params_path,
         contract_path_: contract_path,
@@ -184,8 +197,11 @@ pub(super) async fn handle_analysis_job_create_(State(state): State<AppState_>, 
         .unwrap_or(false);
     if !sent {
         update_job_(&state.jobs_.inner_.jobs_, &job_id, |state| {
-            state.status_ = "failed".to_string();
-            state.error_ = Some("无法提交分析任务到 worker".to_string());
+            state.status_ = AbsString::from_str_in("failed", A::clone(&alloc));
+            state.error_ = Some(AbsString::from_str_in(
+                "无法提交分析任务到 worker",
+                A::clone(&alloc),
+            ));
             state.finished_at_ = Some(now_secs_());
         });
         return error_response(

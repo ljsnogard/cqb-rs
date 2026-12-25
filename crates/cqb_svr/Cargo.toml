@@ -16,6 +16,7 @@ abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v
 abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
     "str_alloc",
 ] }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
 axum = { version = "0.8.1", default-features = false, features = ["http1"] }
 compio = { version = "0.19.*", features = ["fs", "io", "net", "runtime"] }
 cqb_core = { path = "../cqb_core" }

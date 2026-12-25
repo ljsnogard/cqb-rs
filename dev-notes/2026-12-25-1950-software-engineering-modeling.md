@@ -1,7 +1,10 @@
-# CQB-rs 软件工程建模记录（第五版：按问题划分 Layer，分离分支与运行时交互）
+# CQB-rs 软件工程建模记录（第六版：按问题划分 Layer + 径向分层架构图）
 
 > 状态：根据用户反馈重做 layer 词表；第一、二步等待用户审阅，第三步（函数标签传播与
 > operate/integrate 标注）尚未执行。
+>
+> 本版 ability/domain/layer 标签与第五版相同；可视化由稀疏的二维矩阵改为径向分层图：
+> 中心是共享模型，外层是 A/B 两条分支，浅色环段表示被下游 ability 复用的层。
 >
 > 交互式架构图：[docs/modeling-architecture.html](../docs/modeling-architecture.html)
 
@@ -90,13 +93,24 @@ A 扫描分支与 B 索引/查询分支是并列的，均只从 `model_layer` �
 
 | 标签 | `ArchLabel` 定义 | 图中表达 |
 | --- | --- | --- |
-| `Ability` | 能力：软件功能横向扩展的单元 | 横向列（`scan`、`analyze`、`report`、`indexing`、`search`、`serve`、`model`） |
-| `Layer` | 层次：软件功能纵向扩展的单元 | 纵向层；本版按解决的问题命名，分共享底座与 A/B 两条分支 |
-| `Domain` | 领域：层次与能力交汇的单元 | layer 行 × ability 列交叉格中的 domain 芯片 |
+| `Ability` | 能力：软件功能横向扩展的单元 | 圆周上的能力扇区（`scan`、`analyze`、`report`、`indexing`、`search`、`serve`；`model` 位于中心） |
+| `Layer` | 层次：软件功能纵向扩展的单元 | 从中心向外的同心环；本版按解决的问题命名，分共享底座与 A/B 两条分支 |
+| `Domain` | 领域：层次与能力交汇的单元 | 环段与能力扇区的交叉段；domain 含义在层段悬停提示和下方 domain 词表中查看 |
 
 本版 domain 仍按主要能力/需求命名，可跨层、跨 crate 复用；20 个 domain 在 13 个交汇格中
-共产生 45 个格内 domain 实例。HTML 图中悬停能力列头、层标签、domain 芯片和层依赖连线
-均有说明；层标签的问题描述、贡献 crate、作用域和依赖也可在悬停时查看。
+共产生 45 个格内 domain 实例。HTML 图改为径向布局：
+
+- **中心**：`model_layer`，所有 ability 与各路 crate 共用的共享模型/协议；
+- **右半 A 扫描分支**：`acquisition_layer → semantic_layer → reporting_layer`；
+- **左半 B 索引/查询分支**：`persistence_layer → query_layer → service_layer/client_layer`；
+- **同心环**由内向外表示依赖阶段（A1/A2/A3、B1/B2/B3）；
+- **深色环段**是该层自己承载类型的能力格，**浅色环段**是该层被下游 ability 复用的部分
+  （例如 persistence 被 search/serve 复用，query 被 serve 复用）；
+- 悬停层段、ability 标签、中心、layer/domain 卡片可查看含义、类型数、domain、依赖；
+  可取消勾选“显示被下游 ability 复用的层”只看各 ability 自己实现的层。
+
+这比二维矩阵更紧凑：中心共享底座只出现一次，A/B 两条需求链路各自向外展开，复用层用
+浅色环段跨能力扇区呈现，不再把大量空白格铺满表格。
 
 ## 二、Ability 词表
 
@@ -702,17 +716,19 @@ ability。15 个历史类型原有的 `@role` 标签保留（13 个 `role::defin
 
 ## 七、待用户审阅的问题
 
-1. **layer 名称与问题定义**：8 个 layer 名称（`model_layer`、`acquisition_layer`、
+1. **径向分层图**：中心共享 `model_layer`、同心环阶段、右半 A / 左半 B 分支、浅色复用层段
+   和悬浮/勾选交互是否比二维矩阵更务实、更易读？是否还需要调整布局或补充信息？
+2. **layer 名称与问题定义**：8 个 layer 名称（`model_layer`、`acquisition_layer`、
    `semantic_layer`、`reporting_layer`、`persistence_layer`、`query_layer`、
    `service_layer`、`client_layer`）是否能清楚表达各自解决的问题？是否需要改名、拆分
    （例如 acquisition 拆成 source/syntax；semantic 合并解析）或合并？
-2. **分支与层级**：扫描分支 A（acquisition → semantic → reporting）与索引/查询分支 B
+3. **分支与层级**：扫描分支 A（acquisition → semantic → reporting）与索引/查询分支 B
    （persistence → query → service/client）并列的划分是否准确？`query_layer` 跨
    `cqb_query` + `cidb` 是否可接受？
-3. **运行时交互**：`cqb_svr` 启动 `rs_scan`、`rs_scan` 上报 `/index`、CLI 访问 UDS
+4. **运行时交互**：`cqb_svr` 启动 `rs_scan`、`rs_scan` 上报 `/index`、CLI 访问 UDS
    HTTP 不再作为层依赖，而是单列运行时交互；是否还有其它运行时关系需要列出？
-4. **domain / ability**：20 个 domain、ability `indexing` 命名是否保持；是否需要调整？
-5. **其它待决项**：`model`、`serve` ability 是否保留？15 个历史类型 role 是否统一补
+5. **domain / ability**：20 个 domain、ability `indexing` 命名是否保持；是否需要调整？
+6. **其它待决项**：`model`、`serve` ability 是否保留？15 个历史类型 role 是否统一补
    `role::define`？测试辅助类型/关联类型项是否纳入建模？9 个函数保留的旧
    `@role::operate` 是否在第三步一并重判？
 

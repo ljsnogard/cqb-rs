@@ -4,6 +4,7 @@ mod analyze;
 mod clusters;
 mod conflicts;
 mod context;
+mod contract_check;
 mod dsm;
 mod layers;
 mod prepare;

@@ -1,0 +1,168 @@
+//! cqb_svr 的索引、查询、历史、依赖与健康检查处理器及路由。
+
+use std::alloc::Global;
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use cidb::IndexDb;
+use cqb_core::indexing::{DepsRequest, HistoryRequest, IndexRequest, QueryRequest};
+
+use crate::{
+    AppState_,
+    analysis_handlers::{
+        handle_analysis_job_cancel_, handle_analysis_job_create_, handle_analysis_job_result_,
+        handle_analysis_job_status_, handle_analysis_latest_,
+    },
+    http::{
+        K_MAX_BODY_BYTES, blocking_db_, db_error_response_, error_response_, json_response_,
+    },
+    jobs::AnalysisJobs_,
+    wire,
+};
+
+/// `POST /index`：应用 rs_scan 提交的快照或增量。
+async fn handle_index_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: IndexRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    let result = match request {
+        IndexRequest::Snapshot(snapshot) => {
+            blocking_db_(state.db_.clone(), move |db| db.apply_snapshot(snapshot)).await
+        }
+        IndexRequest::Delta(delta) => {
+            blocking_db_(state.db_.clone(), move |db| db.apply_delta(delta)).await
+        }
+    };
+    match result {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `POST /query`：解析文本查询或直接接收 `QuerySpec`，返回当前/历史版本结果。
+async fn handle_query_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: QueryRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    let (mut spec, original_query) = match (request.query, request.spec) {
+        (Some(text), None) => {
+            let spec = match cqb_query::parse_query(text.as_str()) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    return error_response_(StatusCode::BAD_REQUEST, &error.to_string());
+                }
+            };
+            (spec, Some(text))
+        }
+        (None, Some(spec)) => (spec, None),
+        (Some(_), Some(_)) => {
+            return error_response_(
+                StatusCode::BAD_REQUEST,
+                "query 与 spec 只能提供一个",
+            );
+        }
+        (None, None) => {
+            return error_response_(
+                StatusCode::BAD_REQUEST,
+                "缺少 query 或 spec",
+            );
+        }
+    };
+    if let Some(revision) = request.revision {
+        spec.revision = Some(revision);
+    }
+    if let Some(limit) = request.limit {
+        spec.limit = Some(limit);
+    }
+    if let Some(offset) = request.offset {
+        spec.offset = Some(offset);
+    }
+    match blocking_db_(state.db_.clone(), move |db| db.search(spec)).await {
+        Ok(mut response) => {
+            response.query = original_query;
+            match wire::encode_json_(&response) {
+                Ok(body) => json_response_(StatusCode::OK, body),
+                Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+            }
+        }
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `POST /history`：查询一个符号跨版本的历史。
+async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: HistoryRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    match blocking_db_(state.db_.clone(), move |db| db.history(request)).await {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `POST /deps`：查询任意度数的依赖路径（最短度数 BFS，支持方向、种类、深度与外部 crate）。
+async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: DepsRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    match blocking_db_(state.db_.clone(), move |db| db.deps(request)).await {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `GET /health`：返回当前版本、索引状态与符号/关系数。
+async fn handle_health_(State(state): State<AppState_>) -> Response {
+    match blocking_db_(state.db_.clone(), move |db| db.health()).await {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// 构造路由。
+pub(super) fn build_router_(db: IndexDb, jobs: AnalysisJobs_) -> Router {
+    let state = AppState_ {
+        db_: db,
+        jobs_: jobs,
+    };
+    Router::new()
+        .route("/index", post(handle_index_))
+        .route("/query", post(handle_query_))
+        .route("/history", post(handle_history_))
+        .route("/deps", post(handle_deps_))
+        .route("/analysis/jobs", post(handle_analysis_job_create_))
+        .route(
+            "/analysis/jobs/{job_id}",
+            get(handle_analysis_job_status_).delete(handle_analysis_job_cancel_),
+        )
+        .route(
+            "/analysis/jobs/{job_id}/result",
+            get(handle_analysis_job_result_),
+        )
+        .route("/analysis/latest", get(handle_analysis_latest_))
+        .route("/health", get(handle_health_))
+        .layer(DefaultBodyLimit::max(K_MAX_BODY_BYTES))
+        .with_state(state)
+}

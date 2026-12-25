@@ -6,7 +6,7 @@ use abs_str::String as AbsString;
 use cidb::IndexDb;
 use cqb_core::{
     indexing::{
-        CheckStatus, DeclKind, HistoryChange, HistoryRequest, QueryExpr, QueryField,
+        CheckStatus, DeclKind, DepsRequest, HistoryChange, HistoryRequest, QueryExpr, QueryField,
         QueryResult, QuerySpec, RelationDirection, RelationKind, RelationQuery, RelationResolution,
         RelationSnapshot, RelationTarget, Snapshot, SourcePos, SourceSpan, SymbolSnapshot, TagKind,
         TagOccurrence, TextRange, VersionMeta, delta_from_snapshots,
@@ -125,6 +125,18 @@ fn fields_spec_(fields: &[(QueryField, &str)]) -> QuerySpec {
         limit: None,
         offset: None,
     }
+}
+
+/// 在 deps 响应中查找指定终点。
+fn deps_entry_<'a>(
+    response: &'a cqb_core::indexing::DepsResponse,
+    symbol: &str,
+) -> &'a cqb_core::indexing::DepsEntry {
+    response
+        .entries
+        .iter()
+        .find(|entry| entry.symbol.as_str() == symbol)
+        .unwrap_or_else(|| panic!("缺少依赖条目：{symbol}"))
 }
 
 /// 构造基础快照。
@@ -643,4 +655,266 @@ fn semantic_relation_fields_and_filters_() {
         })
         .expect("TypeContains 关系查询应成功");
     assert_eq!(contains_kind.total, 2u64);
+}
+
+/// 测试目标：`/deps` 的 BFS 最短度数、路径、方向、深度、关系种类、外部终止与环处理。
+/// Test goal: `/deps` BFS shortest degrees, paths, direction, depth, relation kinds,
+/// external termination and cycle handling.
+///
+/// - 手段：应用含 A→B（TypeContains）、B→C（SignatureDepends）、C→A（TypeDepends 环）、
+///   A 自环、A→std（external）、A→Missing（unresolved）、A→D（Calls）、A→serde
+///   （TypeRef/ExternalDepends）的快照，分别执行默认、include_external、max_depth、
+///   incoming、kind 过滤与非法参数查询。
+/// - 判定：默认返回 B 1 度、C 2 度且路径正确；自环/环不重复；external 模式下 std/serde
+///   为 1 度终点且不展开；max_depth=1 截断 C；incoming 返回 B 1 度、A 2 度；kind=Calls
+///   只返回 D；unresolved 不参与；非法深度与未知起点返回 Err。
+/// - Method: apply a snapshot with A→B (TypeContains), B→C (SignatureDepends), C→A
+///   (TypeDepends cycle), A self-loop, A→std (external), A→Missing (unresolved), A→D (Calls)
+///   and A→serde (TypeRef/ExternalDepends), then run default, include_external, max_depth,
+///   incoming, kind-filtered and invalid queries.
+/// - Verdict: default returns B at degree 1 and C at degree 2 with correct paths; self-loops
+///   and cycles do not repeat; external mode returns std/serde as terminal degree-1 entries;
+///   max_depth=1 truncates C; incoming returns B degree 1 and A degree 2; kind=Calls returns
+///   only D; unresolved is excluded; invalid depth and unknown start return Err.
+#[test]
+fn deps_bfs_shortest_paths_() {
+    let db = IndexDb::open_in_memory().expect("打开内存数据库应成功");
+    let a = symbol_(DeclKind::Struct, "A", 10, 1, Vec::new());
+    let b = symbol_(DeclKind::Struct, "B", 20, 2, Vec::new());
+    let c = symbol_(DeclKind::Struct, "C", 30, 3, Vec::new());
+    let d = symbol_(DeclKind::Function, "D", 40, 4, Vec::new());
+    let relation = |source: &SymbolSnapshot,
+                    target: RelationTarget,
+                    kind: RelationKind,
+                    resolution: RelationResolution,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target,
+        kind,
+        resolution,
+        span: span_("src/lib.rs", line),
+    };
+    let external = |name: &str| {
+        RelationTarget::External(AbsString::from_str_in(name, Global))
+    };
+    let relations = vec![
+        relation(
+            &a,
+            RelationTarget::Symbol(b.id.clone()),
+            RelationKind::TypeContains,
+            RelationResolution::Resolved,
+            50,
+        ),
+        relation(
+            &b,
+            RelationTarget::Symbol(c.id.clone()),
+            RelationKind::SignatureDepends,
+            RelationResolution::Resolved,
+            51,
+        ),
+        relation(
+            &c,
+            RelationTarget::Symbol(a.id.clone()),
+            RelationKind::TypeDepends,
+            RelationResolution::Resolved,
+            52,
+        ),
+        relation(
+            &a,
+            RelationTarget::Symbol(a.id.clone()),
+            RelationKind::TypeContains,
+            RelationResolution::Resolved,
+            53,
+        ),
+        relation(
+            &a,
+            external("std"),
+            RelationKind::TypeContains,
+            RelationResolution::External,
+            54,
+        ),
+        relation(
+            &a,
+            external("Missing"),
+            RelationKind::TypeContains,
+            RelationResolution::Unresolved,
+            55,
+        ),
+        relation(
+            &a,
+            RelationTarget::Symbol(d.id.clone()),
+            RelationKind::Calls,
+            RelationResolution::Resolved,
+            56,
+        ),
+        relation(
+            &a,
+            external("serde"),
+            RelationKind::TypeRef,
+            RelationResolution::External,
+            57,
+        ),
+        relation(
+            &a,
+            external("serde"),
+            RelationKind::ExternalDepends,
+            RelationResolution::External,
+            58,
+        ),
+    ];
+    db.apply_snapshot(Snapshot {
+        meta: meta_("commit-deps"),
+        symbols: vec![a.clone(), b.clone(), c.clone(), d.clone()],
+        relations,
+        diagnostics: Vec::new(),
+    })
+    .expect("应用 deps 快照应成功");
+    let request = |symbol: &str,
+                   direction: Option<RelationDirection>,
+                   kinds: Option<Vec<RelationKind>>,
+                   max_depth: Option<u32>,
+                   include_external: Option<bool>| DepsRequest {
+        symbol: AbsString::from_str_in(symbol, Global),
+        direction,
+        kinds,
+        max_depth,
+        include_external,
+        revision: None,
+    };
+
+    let default = db
+        .deps(request("demo::A", None, None, None, None))
+        .expect("默认 deps 查询应成功");
+    assert_eq!(default.direction, RelationDirection::Outgoing);
+    assert_eq!(default.max_depth, 5u32);
+    assert!(!default.include_external);
+    assert_eq!(default.total, 2u64, "默认应只返回 B 与 C");
+    let b_entry = deps_entry_(&default, "demo::B");
+    assert_eq!(b_entry.degree, 1u32);
+    assert_eq!(
+        b_entry
+            .path
+            .iter()
+            .map(|part| part.as_str())
+            .collect::<Vec<_>>(),
+        vec!["demo::A", "demo::B"]
+    );
+    assert_eq!(b_entry.kind, RelationKind::TypeContains);
+    let c_entry = deps_entry_(&default, "demo::C");
+    assert_eq!(c_entry.degree, 2u32);
+    assert_eq!(
+        c_entry
+            .path
+            .iter()
+            .map(|part| part.as_str())
+            .collect::<Vec<_>>(),
+        vec!["demo::A", "demo::B", "demo::C"]
+    );
+    assert_eq!(c_entry.kind, RelationKind::SignatureDepends);
+    assert!(default
+        .entries
+        .iter()
+        .all(|entry| entry.symbol.as_str() != "demo::A"));
+    assert!(default
+        .entries
+        .iter()
+        .all(|entry| entry.symbol.as_str() != "Missing"));
+
+    let with_external = db
+        .deps(request("demo::A", None, None, Some(5u32), Some(true)))
+        .expect("include_external deps 查询应成功");
+    assert!(with_external.include_external);
+    assert_eq!(with_external.total, 4u64);
+    let std_entry = deps_entry_(&with_external, "std");
+    assert_eq!(std_entry.degree, 1u32);
+    assert_eq!(std_entry.resolution, RelationResolution::External);
+    let serde_entry = deps_entry_(&with_external, "serde");
+    assert_eq!(serde_entry.degree, 1u32);
+    assert_eq!(serde_entry.resolution, RelationResolution::External);
+    assert!(with_external
+        .entries
+        .iter()
+        .all(|entry| entry.symbol.as_str() != "Missing"));
+
+    let shallow = db
+        .deps(request("demo::A", None, None, Some(1u32), Some(false)))
+        .expect("max_depth=1 查询应成功");
+    assert_eq!(shallow.total, 1u64);
+    assert_eq!(shallow.entries[0].symbol.as_str(), "demo::B");
+    let shallow_external = db
+        .deps(request("demo::A", None, None, Some(1u32), Some(true)))
+        .expect("max_depth=1 external 查询应成功");
+    assert_eq!(shallow_external.total, 3u64);
+    assert!(shallow_external
+        .entries
+        .iter()
+        .all(|entry| entry.symbol.as_str() != "demo::C"));
+
+    let incoming = db
+        .deps(request(
+            "demo::C",
+            Some(RelationDirection::Incoming),
+            None,
+            None,
+            None,
+        ))
+        .expect("incoming deps 查询应成功");
+    assert_eq!(incoming.direction, RelationDirection::Incoming);
+    assert_eq!(incoming.total, 2u64);
+    assert_eq!(deps_entry_(&incoming, "demo::B").degree, 1u32);
+    let a_incoming = deps_entry_(&incoming, "demo::A");
+    assert_eq!(a_incoming.degree, 2u32);
+    assert_eq!(
+        a_incoming
+            .path
+            .iter()
+            .map(|part| part.as_str())
+            .collect::<Vec<_>>(),
+        vec!["demo::C", "demo::B", "demo::A"]
+    );
+
+    let calls_only = db
+        .deps(request(
+            "demo::A",
+            None,
+            Some(vec![RelationKind::Calls]),
+            None,
+            None,
+        ))
+        .expect("kind 过滤 deps 查询应成功");
+    assert_eq!(calls_only.total, 1u64);
+    assert_eq!(calls_only.entries[0].symbol.as_str(), "demo::D");
+    assert_eq!(calls_only.entries[0].kind, RelationKind::Calls);
+
+    let function_start = db
+        .deps(request("demo::D", None, None, None, None))
+        .expect("函数起点 deps 查询应成功");
+    assert_eq!(function_start.total, 0u64);
+    let incoming_calls = db
+        .deps(request(
+            "demo::D",
+            Some(RelationDirection::Incoming),
+            Some(vec![RelationKind::Calls]),
+            None,
+            None,
+        ))
+        .expect("函数起点 incoming deps 查询应成功");
+    assert_eq!(incoming_calls.total, 1u64);
+    assert_eq!(incoming_calls.entries[0].symbol.as_str(), "demo::A");
+
+    assert!(
+        db.deps(request("demo::A", None, None, Some(0u32), None))
+            .is_err(),
+        "max_depth=0 应被拒绝"
+    );
+    assert!(
+        db.deps(request("demo::A", None, None, Some(33u32), None))
+            .is_err(),
+        "超过上限的 max_depth 应被拒绝"
+    );
+    assert!(
+        db.deps(request("demo::Missing", None, None, None, None))
+            .is_err(),
+        "未知起点应被拒绝"
+    );
 }

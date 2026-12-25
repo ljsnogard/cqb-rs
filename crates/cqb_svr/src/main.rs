@@ -23,7 +23,7 @@ use axum::{
 use cidb::{DbError, IndexDb};
 use compio::{net::UnixListener, runtime::spawn_blocking};
 use cqb_core::indexing::{
-    ErrorResponse, HistoryRequest, IndexRequest, QueryRequest,
+    DepsRequest, ErrorResponse, HistoryRequest, IndexRequest, QueryRequest,
 };
 
 /// 请求体上限（byte）：足够容纳一次较大的索引快照或增量。
@@ -176,6 +176,21 @@ async fn handle_history_(State(state): State<AppState_>, body: Bytes) -> Respons
     }
 }
 
+/// `POST /deps`：查询任意度数的依赖路径（最短度数 BFS，支持方向、种类、深度与外部 crate）。
+async fn handle_deps_(State(state): State<AppState_>, body: Bytes) -> Response {
+    let request: DepsRequest<Global> = match wire::decode_json_(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response_(StatusCode::BAD_REQUEST, &error),
+    };
+    match blocking_db_(state.db_.clone(), move |db| db.deps(request)).await {
+        Ok(response) => match wire::encode_json_(&response) {
+            Ok(body) => json_response_(StatusCode::OK, body),
+            Err(error) => error_response_(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        },
+        Err(error) => db_error_response_(error),
+    }
+}
+
 /// `GET /health`：返回当前版本、索引状态与符号/关系数。
 async fn handle_health_(State(state): State<AppState_>) -> Response {
     match blocking_db_(state.db_.clone(), move |db| db.health()).await {
@@ -196,6 +211,7 @@ fn build_router_(db: IndexDb) -> Router {
         .route("/index", post(handle_index_))
         .route("/query", post(handle_query_))
         .route("/history", post(handle_history_))
+        .route("/deps", post(handle_deps_))
         .route("/health", get(handle_health_))
         .layer(DefaultBodyLimit::max(K_MAX_BODY_BYTES))
         .with_state(state)

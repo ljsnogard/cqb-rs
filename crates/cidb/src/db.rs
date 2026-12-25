@@ -7,8 +7,8 @@ use std::{
 };
 
 use cqb_core::indexing::{
-    Delta, HealthResponse, HistoryRequest, HistoryResponse, IndexResponse, QueryResponse, QuerySpec,
-    RelationQuery, Snapshot,
+    Delta, DepsRequest, DepsResponse, HealthResponse, HistoryRequest, HistoryResponse,
+    IndexResponse, QueryResponse, QuerySpec, RelationQuery, Snapshot,
 };
 
 use crate::{
@@ -172,6 +172,11 @@ impl IndexDb {
     /// 执行关系查询。
     pub fn relations(&self, query: RelationQuery) -> Result<QueryResponse, DbError> {
         self.call_(move |state| state.relations_(&query))
+    }
+
+    /// 执行任意度数依赖查询（BFS 最短路径）。
+    pub fn deps(&self, request: DepsRequest) -> Result<DepsResponse, DbError> {
+        self.call_(move |state| state.deps_(&request))
     }
 
     /// 查询符号历史。

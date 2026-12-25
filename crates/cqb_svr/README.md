@@ -56,6 +56,13 @@ socket 绑定到：
   返回关系边、源符号与（若已解析的）目标符号。
 - `POST /history`：接收 `HistoryRequest { symbol, revision }`，返回该符号跨版本历史
   `HistoryResponse`。
+- `POST /deps`：接收 `DepsRequest`，执行任意度数依赖的 BFS 最短路径查询；请求字段包括
+  `symbol`、`direction`（outgoing/incoming，缺省 outgoing）、`kinds`（缺省
+  TypeContains/SignatureDepends/TypeDepends）、`max_depth`（缺省 5，上限 32）、
+  `include_external`（缺省 false；true 时额外允许 ExternalDepends 边并返回外部 crate
+  终点，外部 crate 不继续展开）与 `revision`。响应 `DepsResponse` 回显方向/深度/外部参数，
+  `entries` 每项含 `symbol`、`degree`（最短度数）、`path`（含起止点）、最后一条边的
+  `kind` 与 `resolution`。unresolved 边不参与遍历；环与自环不会导致无限循环。
 - `GET /health`：返回当前版本、索引状态、符号数、关系数、版本数与检查状态。
 
 ### 查询语法

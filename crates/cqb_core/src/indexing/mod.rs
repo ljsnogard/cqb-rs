@@ -16,9 +16,10 @@ pub use model::{
     TextRange,
 };
 pub use query::{
-    HealthResponse, HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField,
-    QueryRequest, QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit,
-    RelationQuery, SymbolHistoryEntry, SymbolHit, TagFilter, parse_tag_filter,
+    DEPS_DEFAULT_MAX_DEPTH, DEPS_MAX_DEPTH, DepsEntry, DepsRequest, DepsResponse, HealthResponse,
+    HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField, QueryRequest,
+    QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit, RelationQuery,
+    SymbolHistoryEntry, SymbolHit, TagFilter, parse_tag_filter,
 };
 pub use symbol::{
     CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,

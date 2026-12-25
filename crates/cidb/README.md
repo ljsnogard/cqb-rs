@@ -23,11 +23,14 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
 - 生命周期：`IndexDb::open(path)`（自动建表/迁移）、`open_in_memory()`、`migrate()`；
 - 写入：`apply_snapshot(Snapshot)`、`apply_delta(Delta)`（校验 base 提交号，事务内应用）；
 - 查询：`search(QuerySpec)`、`relations(RelationQuery)`、`history(HistoryRequest)`、
-  `diff(base, head)`、`health()`；
+  `deps(DepsRequest)`、`diff(base, head)`、`health()`；
 - 关系查询字段覆盖 `references`、`calls`、`implements`、`contains`（TypeContains）、
   `depends`（SignatureDepends+TypeDepends）、`nests`（Contains）、`external-depends`
   （ExternalDepends）及对应入向字段，并支持 `resolution`、`external`、`relation-kind`
   过滤；语义字段默认排除 unresolved；外部目标在存储与响应中只保留 crate 根名；
+- `deps` 在已加载的当前/指定版本快照上执行 BFS：返回最短度数、确定的最短路径、方向
+  （outgoing/incoming）、关系种类、最大深度（默认 5、上限 32）与 include_external；
+  外部 crate 是遍历终点，unresolved 不参与，环/自环通过访问集合去重；
 - 公共方法同步阻塞，由独占 Turso 连接的 worker 线程串行执行，避免异步调用方长持锁；
   cqb_svr 应通过 `spawn_blocking` 调用。
 - 查询默认 `limit=100`、上限 1000，按文件/行列稳定排序；分页返回 `total`。

@@ -13,7 +13,8 @@ use crate::{
 use super::{
     model::TagKind,
     symbol::{
-        CheckStatus, RelationKind, RelationSnapshot, SymbolSnapshot, VersionInfo,
+        CheckStatus, RelationKind, RelationResolution, RelationSnapshot, SymbolSnapshot,
+        VersionInfo,
     },
 };
 
@@ -411,6 +412,80 @@ pub struct QueryResponse<A: Allocator = Global> {
     /// 当前页结果。
     pub results: Vec<QueryResult<A>, A>,
     /// 满足条件的总结果数。
+    pub total: u64,
+}
+
+/// `/deps` 任意度数依赖查询的默认最大深度。
+pub const DEPS_DEFAULT_MAX_DEPTH: u32 = 5u32;
+
+/// `/deps` 任意度数依赖查询允许的最大深度上限。
+pub const DEPS_MAX_DEPTH: u32 = 32u32;
+
+/// `/deps` 任意度数依赖查询请求。
+///
+/// `direction` 缺省为 outgoing；`kinds` 缺省为 TypeContains、SignatureDepends、
+/// TypeDepends；`max_depth` 缺省为 [`DEPS_DEFAULT_MAX_DEPTH`] 且不得超过
+/// [`DEPS_MAX_DEPTH`]；`include_external` 缺省为 false。`include_external` 为 true 时
+/// 额外允许遍历 ExternalDepends 边并返回外部 crate 终点，外部 crate 不继续展开。
+///
+/// @ability search
+/// @domain query
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct DepsRequest<A: Allocator = Global> {
+    /// 起点符号名或全路径（类型或函数）。
+    pub symbol: abs_str::String<A>,
+    /// 遍历方向；`None` 表示 outgoing。
+    pub direction: Option<RelationDirection>,
+    /// 允许遍历的关系种类；`None` 或空列表表示默认语义依赖种类。
+    pub kinds: Option<Vec<RelationKind, A>>,
+    /// 最大深度；1 表示直接边，`None` 表示默认值。
+    pub max_depth: Option<u32>,
+    /// 是否包含并遍历外部 crate 终点的依赖边。
+    pub include_external: Option<bool>,
+    /// 目标版本（提交号或 `v<编号>`）。
+    pub revision: Option<abs_str::String<A>>,
+}
+
+/// `/deps` 响应中的一条最短依赖路径。
+///
+/// @ability search
+/// @domain query
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct DepsEntry<A: Allocator = Global> {
+    /// 终点符号（项目符号全路径或外部 crate 根名）。
+    pub symbol: abs_str::String<A>,
+    /// 最短度数：1 为直接边，2 为经过一条中间边。
+    pub degree: u32,
+    /// 从起点到终点的最短路径，包含起点与终点。
+    pub path: Vec<abs_str::String<A>, A>,
+    /// 路径最后一条边的关系种类。
+    pub kind: RelationKind,
+    /// 路径最后一条边的解析状态。
+    pub resolution: RelationResolution,
+}
+
+/// `/deps` 任意度数依赖查询响应。
+///
+/// @ability search
+/// @domain query
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct DepsResponse<A: Allocator = Global> {
+    /// 请求的起点符号。
+    pub symbol: abs_str::String<A>,
+    /// 实际遍历方向。
+    pub direction: RelationDirection,
+    /// 实际查询的版本。
+    pub revision: Option<abs_str::String<A>>,
+    /// 实际使用的最大深度。
+    pub max_depth: u32,
+    /// 实际是否包含外部 crate。
+    pub include_external: bool,
+    /// 依赖结果条目，按最短度数与符号稳定排序。
+    pub entries: Vec<DepsEntry<A>, A>,
+    /// 条目总数。
     pub total: u64,
 }
 

@@ -20,7 +20,8 @@ use compio::{
     net::UnixStream,
 };
 use cqb_core::indexing::{
-    ErrorResponse, HistoryRequest, QueryRequest, QuerySpec,
+    DepsRequest, ErrorResponse, HistoryRequest, QueryRequest, QuerySpec, RelationDirection,
+    RelationKind,
 };
 use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 
@@ -45,6 +46,8 @@ enum Command_ {
     Calls(String),
     /// 查看符号历史。
     History(String),
+    /// 查询任意度数的依赖路径。
+    Deps(String),
     /// 输出查询字段 schema。
     Schema {
         /// 是否输出 JSON。
@@ -74,6 +77,14 @@ struct Args {
     offset_: Option<u64>,
     /// 目标版本。
     rev_: Option<String>,
+    /// deps 最大深度。
+    deps_depth_: Option<u32>,
+    /// deps 关系种类过滤。
+    deps_kinds_: Vec<String>,
+    /// deps 遍历方向。
+    deps_direction_: Option<String>,
+    /// deps 是否包含外部 crate。
+    include_external_: bool,
 }
 
 /// 解析结果。
@@ -81,6 +92,8 @@ struct Args {
 /// @ability search
 /// @domain command
 /// @layer client_layer
+// CLI 参数规模较小且仅在启动期使用一次；保留内联 Args 避免调用处与测试解引用改动。
+#[allow(clippy::large_enum_variant)]
 enum Cli_ {
     /// 打印总帮助。
     Help,
@@ -90,13 +103,15 @@ enum Cli_ {
 
 /// 总帮助文本。
 fn usage_() -> &'static str {
-    "用法: cqb <query <expr> | refs <symbol> | uses <symbol> | calls <symbol> | history <symbol> | schema> [选项]\n\
+    "用法: cqb <query <expr> | refs <symbol> | uses <symbol> | calls <symbol> | history <symbol> | deps <symbol> | schema> [选项]\n\
      选项: --pretty --limit <n> --offset <n> --rev <commit|vN> --socket <uds> --root <dir>\n\
      query 专用: --json-query <file|->（提交 QuerySpec JSON）\n\
+     deps 专用: --depth <n> --kind <relation-kind>（可重复） --direction outgoing|incoming --include-external\n\
      别名: refs=referenced-by, uses=references, calls=called-by\n\
      示例: cqb query 'kind:function domain label' --limit 10 --pretty\n\
            cqb query 'contains:\"cqb_core::labels::MetaLabel\"' --pretty\n\
            cqb query 'depends:\"cqb_core::indexing::symbol::SymbolId\"' --pretty\n\
+           cqb deps 'cqb_core::labels::MetaLabel' --depth 2 --kind type_contains --include-external --pretty\n\
            cqb schema --json"
 }
 
@@ -117,6 +132,10 @@ fn parse_cli_(mut args: impl Iterator<Item = String>) -> Result<Cli_, String> {
     let mut json_query = None;
     let mut schema_json = false;
     let mut schema_help = false;
+    let mut deps_depth = None;
+    let mut deps_kinds = Vec::new();
+    let mut deps_direction = None;
+    let mut include_external = false;
     let mut positional = Vec::new();
     let mut iter = args;
     while let Some(arg) = iter.next() {
@@ -166,6 +185,29 @@ fn parse_cli_(mut args: impl Iterator<Item = String>) -> Result<Cli_, String> {
                         .ok_or_else(|| "选项 --json-query 缺少参数".to_string())?,
                 );
             }
+            "--depth" | "--max-depth" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "选项 --depth 缺少参数".to_string())?;
+                deps_depth = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|error| format!("--depth 非法：{error}"))?,
+                );
+            }
+            "--kind" => {
+                deps_kinds.push(
+                    iter.next()
+                        .ok_or_else(|| "选项 --kind 缺少参数".to_string())?,
+                );
+            }
+            "--direction" => {
+                deps_direction = Some(
+                    iter.next()
+                        .ok_or_else(|| "选项 --direction 缺少参数".to_string())?,
+                );
+            }
+            "--include-external" => include_external = true,
             "--json" => schema_json = true,
             "--help" | "-h" => {
                 if command == "schema" {
@@ -209,6 +251,16 @@ fn parse_cli_(mut args: impl Iterator<Item = String>) -> Result<Cli_, String> {
                 _ => Command_::History(symbol),
             }
         }
+        "deps" => {
+            if json_query.is_some() {
+                return Err("--json-query 只能用于 query 子命令".into());
+            }
+            if positional.len() != 1usize {
+                return Err("deps 需要且只能提供一个符号参数".into());
+            }
+            let symbol = positional.into_iter().next().expect("长度已校验");
+            Command_::Deps(symbol)
+        }
         "schema" => {
             if !positional.is_empty() || json_query.is_some() {
                 return Err("schema 不接受位置参数或 --json-query".into());
@@ -228,6 +280,10 @@ fn parse_cli_(mut args: impl Iterator<Item = String>) -> Result<Cli_, String> {
         limit_: limit,
         offset_: offset,
         rev_: rev,
+        deps_depth_: deps_depth,
+        deps_kinds_: deps_kinds,
+        deps_direction_: deps_direction,
+        include_external_: include_external,
     }))
 }
 
@@ -473,6 +529,42 @@ async fn run_async_(args: Args) -> Result<(), String> {
             };
             ("/history", encode_json_(&request)?)
         }
+        Command_::Deps(symbol) => {
+            let mut kinds = Vec::new();
+            for kind_text in &args.deps_kinds_ {
+                let Some(kind) = RelationKind::parse_name(kind_text) else {
+                    return Err(format!("未知关系种类：{kind_text}"));
+                };
+                kinds.push(kind);
+            }
+            let direction = match args.deps_direction_.as_deref() {
+                None => None,
+                Some("outgoing") => Some(RelationDirection::Outgoing),
+                Some("incoming") => Some(RelationDirection::Incoming),
+                Some(other) => {
+                    return Err(format!(
+                        "--direction 只支持 outgoing|incoming，收到 {other}"
+                    ));
+                }
+            };
+            let request = DepsRequest::<Global> {
+                symbol: AbsString::from_str_in(symbol, Global),
+                direction,
+                kinds: if kinds.is_empty() {
+                    None
+                } else {
+                    Some(kinds)
+                },
+                max_depth: args.deps_depth_,
+                include_external: if args.include_external_ {
+                    Some(true)
+                } else {
+                    None
+                },
+                revision,
+            };
+            ("/deps", encode_json_(&request)?)
+        }
         Command_::Schema { .. } => unreachable!(),
     };
     let (status, response_body) = post_http_(&socket, path, &body).await?;
@@ -654,6 +746,64 @@ mod tests_ {
         assert_eq!(
             quote_value_("a\"b\\c"),
             "\"a\\\"b\\\\c\""
+        );
+    }
+
+    /// 测试目标：命令行解析能识别 deps 子命令、深度、关系种类、方向与外部 crate 选项。
+    /// Test goal: CLI parsing recognizes the deps subcommand, depth, relation kinds,
+    /// direction and include-external options.
+    ///
+    /// - 手段：解析 `deps demo::A --depth 3 --kind type_contains --kind signature_depends
+    ///   --direction incoming --include-external --rev aaaa`，并检查缺少符号或非法深度/方向参数。
+    /// - 判定：命令为 Deps 且符号/选项字段符合预期；非法输入返回 Err。
+    /// - Method: parse `deps demo::A --depth 3 --kind type_contains --kind signature_depends
+    ///   --direction incoming --include-external --rev aaaa`, and check missing symbol or
+    ///   invalid depth/direction arguments.
+    /// - Verdict: the command is Deps with the expected symbol/options; invalid input returns
+    ///   Err.
+    #[test]
+    fn parse_cli_handles_deps_() {
+        let cli = parse_cli_(
+            [
+                "deps",
+                "demo::A",
+                "--depth",
+                "3",
+                "--kind",
+                "type_contains",
+                "--kind",
+                "signature_depends",
+                "--direction",
+                "incoming",
+                "--include-external",
+                "--rev",
+                "aaaa",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .expect("deps 解析应成功");
+        let Cli_::Run(args) = cli else {
+            panic!("应得到 Run");
+        };
+        assert!(matches!(args.command_, Command_::Deps(symbol) if symbol == "demo::A"));
+        assert_eq!(args.deps_depth_, Some(3u32));
+        assert_eq!(
+            args.deps_kinds_,
+            vec!["type_contains".to_string(), "signature_depends".to_string()]
+        );
+        assert_eq!(args.deps_direction_.as_deref(), Some("incoming"));
+        assert!(args.include_external_);
+        assert_eq!(args.rev_.as_deref(), Some("aaaa"));
+
+        assert!(parse_cli_(["deps"].into_iter().map(str::to_string)).is_err());
+        assert!(
+            parse_cli_(
+                ["deps", "demo::A", "--depth", "nope"]
+                    .into_iter()
+                    .map(str::to_string)
+            )
+            .is_err()
         );
     }
 }

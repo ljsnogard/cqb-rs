@@ -12,10 +12,10 @@ use abs_denco::{driver::sync::XtWriteEncode as _, message::TrEncode};
 use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
-        CheckStatus, DeclKind, HistoryRequest, IndexRequest, QueryExpr, QueryField, QueryRequest,
-        QuerySpec, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, Snapshot,
-        SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagKind, TagOccurrence, TextRange,
-        VersionMeta, Visibility, delta_from_snapshots,
+        CheckStatus, DeclKind, DepsRequest, HistoryRequest, IndexRequest, QueryExpr, QueryField,
+        QueryRequest, QuerySpec, RelationKind, RelationResolution, RelationSnapshot, RelationTarget,
+        Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagKind, TagOccurrence,
+        TextRange, VersionMeta, Visibility, delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -725,6 +725,163 @@ fn semantic_query_fields_over_uds_() {
             && body.contains("[\"External\",\"std\"]"),
         "resolution:external 应返回外部 TypeRef：{body}"
     );
+
+    drop(server);
+}
+
+/// 测试目标：通过 UDS 的 `POST /deps` 返回短度依赖路径、方向/深度/外部 crate 参数与错误。
+/// Test goal: `POST /deps` over UDS returns shortest dependency paths, honors
+/// direction/depth/include-external parameters and reports errors.
+///
+/// - 手段：在临时仓库启动 cqb_svr，提交含 TypeA→TypeB、FnF→TypeB 与 TypeA→std 关系的快照，
+///   发送 outgoing、incoming 与非法 max_depth 的 /deps 请求。
+/// - 判定：outgoing 请求返回 `"degree":1`、TypeB 路径、std 外部终点与 total=2；incoming 请求
+///   返回 TypeA；非法深度返回 400。
+/// - Method: start cqb_svr in a temp repo, submit a snapshot with TypeA→TypeB, FnF→TypeB and
+///   TypeA→std relations, then send outgoing, incoming and invalid-max-depth /deps requests.
+/// - Verdict: the outgoing request returns degree 1, a TypeB path, the std external target
+///   and total 2; the incoming request returns TypeA; invalid depth returns 400.
+#[test]
+fn deps_over_uds_() {
+    let repo = TestRepo::new_();
+    let socket = repo.socket_();
+    let server = Server {
+        child_: Command::new(env!("CARGO_BIN_EXE_cqb_svr"))
+            .arg("--rs-scan")
+            .arg("/bin/true")
+            .current_dir(repo.path_())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cqb_svr 应当可以启动"),
+    };
+    wait_socket_(&socket);
+
+    let a = symbol_(DeclKind::Struct, "TypeA", 10, 1, Vec::new());
+    let b = symbol_(DeclKind::Struct, "TypeB", 20, 2, Vec::new());
+    let f = symbol_(DeclKind::Function, "FnF", 30, 3, Vec::new());
+    let relation = |source: &SymbolSnapshot<Global>,
+                    target: RelationTarget<Global>,
+                    kind: RelationKind,
+                    resolution: RelationResolution,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target,
+        kind,
+        resolution,
+        span: span_("src/lib.rs", line),
+    };
+    let snapshot = Snapshot {
+        meta: meta_("dddd"),
+        symbols: vec![a.clone(), b.clone(), f.clone()],
+        relations: vec![
+            relation(
+                &a,
+                RelationTarget::Symbol(b.id.clone()),
+                RelationKind::TypeContains,
+                RelationResolution::Resolved,
+                40,
+            ),
+            relation(
+                &f,
+                RelationTarget::Symbol(b.id.clone()),
+                RelationKind::SignatureDepends,
+                RelationResolution::Resolved,
+                41,
+            ),
+            relation(
+                &a,
+                RelationTarget::External(AbsString::from_str_in("std", Global)),
+                RelationKind::TypeContains,
+                RelationResolution::External,
+                42,
+            ),
+        ],
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(snapshot))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+
+    let outgoing = DepsRequest::<Global> {
+        symbol: AbsString::from_str_in("demo::TypeA", Global),
+        direction: Some(cqb_core::indexing::RelationDirection::Outgoing),
+        kinds: Some(vec![RelationKind::TypeContains]),
+        max_depth: Some(2u32),
+        include_external: Some(true),
+        revision: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/deps",
+        Some(&encode_json_(&outgoing)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "/deps outgoing 应成功：{body}");
+    assert!(
+        body.contains("\"symbol\":\"demo::TypeA\"")
+            && body.contains("\"symbol\":\"demo::TypeB\"")
+            && body.contains("\"degree\":1")
+            && body.contains("\"path\":[\"demo::TypeA\",\"demo::TypeB\"]"),
+        "应返回 TypeB 的一度路径：{body}"
+    );
+    assert!(
+        body.contains("\"symbol\":\"std\"") && body.contains("\"total\":2"),
+        "应返回 std 外部终点与 total=2：{body}"
+    );
+    assert!(
+        body.contains("\"direction\":\"outgoing\"")
+            && body.contains("\"max_depth\":2")
+            && body.contains("\"include_external\":true"),
+        "响应应回显遍历参数：{body}"
+    );
+
+    let incoming = DepsRequest::<Global> {
+        symbol: AbsString::from_str_in("demo::TypeB", Global),
+        direction: Some(cqb_core::indexing::RelationDirection::Incoming),
+        kinds: Some(vec![RelationKind::TypeContains]),
+        max_depth: Some(1u32),
+        include_external: Some(false),
+        revision: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/deps",
+        Some(&encode_json_(&incoming)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "/deps incoming 应成功：{body}");
+    assert!(
+        body.contains("\"direction\":\"incoming\"")
+            && body.contains("\"symbol\":\"demo::TypeA\"")
+            && body.contains("\"degree\":1"),
+        "incoming 应返回 TypeA：{body}"
+    );
+
+    let invalid = DepsRequest::<Global> {
+        symbol: AbsString::from_str_in("demo::TypeA", Global),
+        direction: None,
+        kinds: None,
+        max_depth: Some(0u32),
+        include_external: None,
+        revision: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/deps",
+        Some(&encode_json_(&invalid)),
+        &[],
+    );
+    assert_eq!(status, 400u16, "非法 max_depth 应返回 400：{body}");
+    assert!(body.contains("\"error\""), "错误响应应包含 error：{body}");
 
     drop(server);
 }

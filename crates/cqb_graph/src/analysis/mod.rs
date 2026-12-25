@@ -2,6 +2,7 @@
 
 mod analyze;
 mod clusters;
+mod condensation;
 mod conflicts;
 mod context;
 mod contract_check;

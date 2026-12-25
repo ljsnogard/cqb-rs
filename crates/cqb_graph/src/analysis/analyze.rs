@@ -6,8 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     algorithms::{
-        conflict_value_, dfs_entry_paths_, edge_betweenness_, edge_evidence_, induced_components_,
-        strongly_connected_,
+        dfs_entry_paths_, edge_betweenness_, edge_evidence_, strongly_connected_,
     },
     contract::{
         Analysis_, ArchContract_, Violation_, is_analysis_kind_,
@@ -19,6 +18,7 @@ use crate::{
 
 use super::{
     clusters::build_cluster_values_,
+    conflicts::build_label_conflicts_,
     context::GraphView_,
     dsm::{DsmSection_, build_dsm_},
     layers::{LayerSection_, build_layer_section_},
@@ -40,7 +40,6 @@ pub(crate) fn analyze_graph_(
     let node_path = |dense: usize| view.node_path_(dense);
     let prepared = prepare_graph_(&view, params_, cochange_commits_);
     let directed = prepared.directed_.as_slice();
-    let undirected = prepared.undirected_.as_slice();
     let weighted_pair_count = prepared.weighted_pair_count_;
     let weighted_adj = prepared.weighted_adj_.as_slice();
     let cochange_pairs = &prepared.cochange_pairs_;
@@ -65,254 +64,14 @@ pub(crate) fn analyze_graph_(
     } = build_dsm_(&view, &prepared);
 
     let LayerSection_ {
-        layer_direction_conflicts_: mut layer_direction_conflicts,
+        layer_direction_conflicts_,
         layer_direction_edges_: layer_direction_edges,
         inferred_directions_: inferred_directions,
         vertical_flows_: vertical_flows,
         ability_candidates_: ability_candidates,
     } = build_layer_section_(&view);
 
-    // 标签一致性证据（只读标签，不覆盖人工标签）。
-    let mut label_conflicts: Vec<Value> = Vec::new();
-    let mut domain_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut layer_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut ability_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for dense in 0..dense_count {
-        let node = &nodes_[project_nodes[dense]];
-        if let Some(domain) = &node.domain_ {
-            domain_groups.entry(domain.clone()).or_default().push(dense);
-        }
-        if let Some(layer) = &node.layer_ {
-            layer_groups.entry(layer.clone()).or_default().push(dense);
-        }
-        if let Some(ability) = &node.ability_ {
-            ability_groups.entry(ability.clone()).or_default().push(dense);
-        }
-    }
-    for (cluster_index, cluster) in clusters.iter().enumerate() {
-        if cluster.len() < 2usize {
-            continue;
-        }
-        let mut domains = BTreeSet::new();
-        for &member in cluster {
-            if let Some(domain) = &nodes_[project_nodes[member]].domain_ {
-                domains.insert(domain.clone());
-            }
-        }
-        if domains.len() > 1usize {
-            let mut evidence = Vec::new();
-            for edge in edges_ {
-                if !is_analysis_kind_(edge.kind_) || evidence.len() >= 5usize {
-                    continue;
-                }
-                let Some(src) = dense_of.get(edge.src_).copied() else {
-                    continue;
-                };
-                let Some(dst) = dense_of.get(edge.dst_).copied() else {
-                    continue;
-                };
-                if src != usize::MAX
-                    && dst != usize::MAX
-                    && cluster_of[src] == cluster_index
-                    && cluster_of[dst] == cluster_index
-                    && nodes_[project_nodes[src]].domain_ != nodes_[project_nodes[dst]].domain_
-                {
-                    evidence.push(edge_evidence_(edge, nodes_));
-                }
-            }
-            label_conflicts.push(conflict_value_(
-                "cluster_mixes_domains",
-                format!(
-                    "簇 {} 混合了多个声明 domain",
-                    cluster_ids[cluster_index]
-                ),
-                cluster.iter().map(|&member| node_path(member)).collect(),
-                Vec::new(),
-                domains.into_iter().collect(),
-                vec![cluster_ids[cluster_index].clone()],
-                evidence,
-            ));
-        }
-    }
-    let mut layer_conflict_evidence: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
-    for (scc_index, scc) in sccs.iter().enumerate() {
-        if scc.len() < 2usize {
-            continue;
-        }
-        let mut layers = BTreeSet::new();
-        let mut domains = BTreeSet::new();
-        for &member in scc {
-            let node = &nodes_[project_nodes[member]];
-            if let Some(layer) = &node.layer_ {
-                layers.insert(layer.clone());
-            }
-            if let Some(domain) = &node.domain_ {
-                domains.insert(domain.clone());
-            }
-        }
-        if layers.len() > 1usize {
-            let scc_id = format!("scc-{}", scc_index + 1usize);
-            let mut evidence = Vec::new();
-            for edge in edges_ {
-                if !is_analysis_kind_(edge.kind_) || evidence.len() >= 5usize {
-                    continue;
-                }
-                let Some(src) = dense_of.get(edge.src_).copied() else {
-                    continue;
-                };
-                let Some(dst) = dense_of.get(edge.dst_).copied() else {
-                    continue;
-                };
-                if src != usize::MAX
-                    && dst != usize::MAX
-                    && scc_of[src] == scc_index
-                    && scc_of[dst] == scc_index
-                    && nodes_[project_nodes[src]].layer_ != nodes_[project_nodes[dst]].layer_
-                {
-                    evidence.push(edge_evidence_(edge, nodes_));
-                }
-            }
-            let layers_vec: Vec<String> = layers.iter().cloned().collect();
-            for first in layers.iter() {
-                for second in layers.iter() {
-                    if first != second {
-                        let entry = layer_conflict_evidence
-                            .entry((first.clone(), second.clone()))
-                            .or_default();
-                        if entry.len() < 5usize {
-                            entry.extend(evidence.iter().take(5usize).cloned());
-                        }
-                    }
-                }
-            }
-            label_conflicts.push(conflict_value_(
-                "cycle_crosses_layers",
-                format!("强连通分量 {scc_id} 跨越多个 layer"),
-                scc.iter().map(|&member| node_path(member)).collect(),
-                layers_vec,
-                Vec::new(),
-                vec![scc_id],
-                evidence,
-            ));
-        }
-        if domains.len() > 1usize {
-            let scc_id = format!("scc-{}", scc_index + 1usize);
-            label_conflicts.push(conflict_value_(
-                "cycle_mixes_domains",
-                format!("强连通分量 {scc_id} 混合了多个声明 domain"),
-                scc.iter().map(|&member| node_path(member)).collect(),
-                Vec::new(),
-                domains.into_iter().collect(),
-                vec![scc_id],
-                Vec::new(),
-            ));
-        }
-    }
-    for (domain, members) in &domain_groups {
-        let clusters_for_domain: BTreeSet<String> = members
-            .iter()
-            .map(|&member| cluster_ids[cluster_of[member]].clone())
-            .collect();
-        if clusters_for_domain.len() > 1usize {
-            label_conflicts.push(conflict_value_(
-                "domain_split_across_clusters",
-                format!("domain {domain} 的成员分布在多个簇中"),
-                members.iter().map(|&member| node_path(member)).collect(),
-                Vec::new(),
-                vec![domain.clone()],
-                clusters_for_domain.into_iter().collect(),
-                Vec::new(),
-            ));
-        }
-        if members.len() >= 2usize {
-            let mut flags = vec![false; dense_count];
-            for &member in members {
-                flags[member] = true;
-            }
-            let components = induced_components_(members, &undirected, &flags);
-            if components.len() > 1usize {
-                label_conflicts.push(conflict_value_(
-                    "domain_disconnected",
-                    format!("domain {domain} 的成员在关系图中不连通"),
-                    members.iter().map(|&member| node_path(member)).collect(),
-                    Vec::new(),
-                    vec![domain.clone()],
-                    components
-                        .iter()
-                        .map(|component| {
-                            format!(
-                                "component({})",
-                                component
-                                    .iter()
-                                    .map(|&member| node_path(member))
-                                    .collect::<Vec<_>>()
-                                    .join(",")
-                            )
-                        })
-                        .collect(),
-                    Vec::new(),
-                ));
-            }
-        }
-    }
-    for (ability, members) in &ability_groups {
-        if members.len() < 2usize {
-            continue;
-        }
-        let mut flags = vec![false; dense_count];
-        for &member in members {
-            flags[member] = true;
-        }
-        let components = induced_components_(members, &undirected, &flags);
-        if components.len() > 1usize {
-            label_conflicts.push(conflict_value_(
-                "ability_disconnected",
-                format!("ability {ability} 的成员在关系图中不连通"),
-                members.iter().map(|&member| node_path(member)).collect(),
-                Vec::new(),
-                Vec::new(),
-                components
-                    .iter()
-                    .map(|component| {
-                        format!(
-                            "component({})",
-                            component
-                                .iter()
-                                .map(|&member| node_path(member))
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        )
-                    })
-                    .collect(),
-                Vec::new(),
-            ));
-        }
-    }
-    for (layer_from, layer_to) in layer_conflict_evidence.keys() {
-        let evidence = layer_conflict_evidence
-            .get(&(layer_from.clone(), layer_to.clone()))
-            .cloned()
-            .unwrap_or_default();
-        if !layer_direction_conflicts.iter().any(|conflict| {
-            conflict["kind"].as_str() == Some("layer_direction_conflict")
-                && conflict["layers"][0].as_str() == Some(layer_from.as_str())
-                && conflict["layers"][1].as_str() == Some(layer_to.as_str())
-        }) {
-            layer_direction_conflicts.push(conflict_value_(
-                "layer_direction_conflict",
-                format!(
-                    "层 {} 与 {} 在强连通分量中互相依赖",
-                    layer_from, layer_to
-                ),
-                Vec::new(),
-                vec![layer_from.clone(), layer_to.clone()],
-                Vec::new(),
-                Vec::new(),
-                evidence,
-            ));
-        }
-    }
-    label_conflicts.extend(layer_direction_conflicts);
+    let label_conflicts = build_label_conflicts_(&view, &prepared, layer_direction_conflicts_);
 
     // 显式契约检查。
     let mut violations: Vec<Violation_> = Vec::new();

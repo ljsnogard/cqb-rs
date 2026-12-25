@@ -2,6 +2,7 @@
 
 mod analyze;
 mod clusters;
+mod conflicts;
 mod context;
 mod dsm;
 mod layers;

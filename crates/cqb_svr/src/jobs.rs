@@ -94,6 +94,20 @@ pub(super) struct AnalysisJobsInner_<A: AllocatorClone = Global> {
     pub(super) alloc_: A,
 }
 
+/// 创建任务管理器的薄包装，供入口以统一的自由函数名调用（避免泛型关联函数在
+/// rustqual 调用图里与父类型名失配）。
+pub(super) fn new_jobs_<A>(
+    analysis_dir_: PathBuf,
+    socket_: PathBuf,
+    cqb_graph_: PathBuf,
+    alloc_: A,
+) -> AnalysisJobs_<A>
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    AnalysisJobs_::new_(analysis_dir_, socket_, cqb_graph_, alloc_)
+}
+
 impl<A> AnalysisJobs_<A>
 where
     A: AllocatorClone + Send + Sync + 'static,

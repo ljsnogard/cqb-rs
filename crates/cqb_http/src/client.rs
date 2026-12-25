@@ -13,7 +13,7 @@
 use std::{
     future::Future,
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -156,10 +156,6 @@ impl UdsClient {
         GetAsync::new(self, path)
     }
 
-    /// 返回客户端指向的 UDS socket 路径。
-    pub fn socket(&self) -> &Path {
-        self.socket_.as_path()
-    }
 }
 
 /// 把错误连同 source 链格式化为可读文本。

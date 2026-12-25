@@ -26,7 +26,10 @@ use bumplist_alloc::{BigPage, BumpListAlloc, MostFullFirst, PageSize};
 use cidb::IndexDb;
 use compio::{net::UnixListener, runtime::spawn_blocking};
 
-use crate::{handlers::build_router_, jobs::AnalysisJobs_};
+use crate::{
+    handlers::build_router_,
+    jobs::{AnalysisJobs_, new_jobs_},
+};
 
 /// 数据库文件在 `.cqb/` 下的相对路径。
 const K_DB_FILE: &str = "cidb.db";
@@ -50,41 +53,25 @@ struct AppState_<A: AllocatorClone = Global> {
     jobs_: AnalysisJobs_<A>,
 }
 
-/// 查找 rs_scan 可执行文件：优先使用显式路径，其次当前可执行文件同目录，最后交给 PATH。
-fn locate_rs_scan_(explicit: Option<&Path>) -> PathBuf {
+/// 查找同目录辅助可执行文件：优先显式路径，其次当前可执行文件同目录，最后交给 PATH。
+fn locate_executable_(name_: &str, explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         return path.to_path_buf();
     }
     if let Ok(current) = std::env::current_exe()
         && let Some(parent) = current.parent()
     {
-        let sibling = parent.join("rs_scan");
+        let sibling = parent.join(name_);
         if sibling.exists() {
             return sibling;
         }
     }
-    PathBuf::from("rs_scan")
-}
-
-/// 查找 cqb_graph 可执行文件：优先显式路径，其次当前可执行文件同目录，最后交给 PATH。
-fn locate_cqb_graph_(explicit: Option<&Path>) -> PathBuf {
-    if let Some(path) = explicit {
-        return path.to_path_buf();
-    }
-    if let Ok(current) = std::env::current_exe()
-        && let Some(parent) = current.parent()
-    {
-        let sibling = parent.join("cqb_graph");
-        if sibling.exists() {
-            return sibling;
-        }
-    }
-    PathBuf::from("cqb_graph")
+    PathBuf::from(name_)
 }
 
 /// 启动 rs_scan 子进程，使用 Cargo.toml 作为初始扫描范围。
 fn spawn_rs_scan_(root: &Path, socket: &Path, explicit: Option<&Path>) -> Result<Child, String> {
-    let executable = locate_rs_scan_(explicit);
+    let executable = locate_executable_("rs_scan", explicit);
     let mut command = Command::new(&executable);
     command
         .arg("--root")
@@ -192,10 +179,10 @@ where
         .cqb_graph_
         .as_ref()
         .map(|path| Path::new(path.as_str()));
-    let jobs = AnalysisJobs_::new_(
+    let jobs = new_jobs_(
         analysis_dir,
         socket.clone(),
-        locate_cqb_graph_(cqb_graph_explicit),
+        locate_executable_("cqb_graph", cqb_graph_explicit),
         A::clone(&alloc),
     );
     let rs_scan_explicit = args

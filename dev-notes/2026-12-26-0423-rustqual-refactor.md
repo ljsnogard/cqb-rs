@@ -70,3 +70,7 @@
    使用 rustqual 的 `// qual:api` 标注。
 5. **rustqual 质量总分**：本地报告的综合质量分显示为 0.0%，与各维度分数的加权结果不一致；
    后续需要核对配置权重或工具版本，避免 CI 阈值被误用。
+
+> 当前未完成目标的细化、已确认的共享 HTTP/UDS crate 方案和下一会话交接提示词见
+> [2026-12-26-0500-rustqual-status.md](2026-12-26-0500-rustqual-status.md) 与
+> [2026-12-26-0500-next-session-prompt.md](2026-12-26-0500-next-session-prompt.md)。

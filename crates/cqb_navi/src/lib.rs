@@ -25,6 +25,9 @@ mod params;
 mod render;
 mod render_arch;
 
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod gui;
+
 use algorithms::collect_git_cochange_commits_;
 use analysis::{analyze_graph_, sarif_report_};
 use async_report::run_async_report_;
@@ -260,7 +263,7 @@ fn run_headless_() -> ExitCode {
 fn run_gui_(args: Vec<String>) -> ExitCode {
     #[cfg(all(feature = "gui", target_os = "linux"))]
     {
-        return gui::run_(args);
+        gui::run_(args)
     }
     #[cfg(not(all(feature = "gui", target_os = "linux")))]
     {

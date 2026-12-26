@@ -29,7 +29,7 @@ $k$-跳邻域查询与图聚类进行候选反推与一致性校验。
 - `crates/cqb_query`：GitHub/Lucene 风格查询语法适配与 schema；
 - `crates/cqb`：查询小工具（`query`/`refs`/`uses`/`calls`/`history`/`deps`/`schema`）；
 - `crates/cqb_navi`：类型图/架构报告 CLI（承接原 `cqb_graph` 的无头参数与输出），启用
-  `gui` feature 时提供 nsh 图形界面（工作区/搜索/标签审查/只读查看器）；
+  `gui` feature 时提供 nsh 图形界面（工作区/左右栏标签页/搜索/标签词汇表/只读查看器）；
 
 ## 快速开始
 
@@ -83,12 +83,14 @@ cargo run -p cqb_navi --features gui -- --gui [DIR]
 ```
 
 界面提供顶部左上角默认收起的 `File`/`Edit`/`View`/`Help` 应用菜单（打开目录与最近
-工作区入口在 `File` 中）、带缩进和展开箭头的 nsh Tree 懒加载文件树（遵循
-`.gitignore`）、工作区最近历史、向 `cqb_svr /query` 提交的符号/关系搜索、只读多标签
-查看器（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），以及服务/索引状态和
-增量/全量索引按钮。`View → Tag Review` 打开标签词汇表面板：可查看唯一的用户标签
-词汇表与锁定状态、锁定/解锁词汇表、批准/删除词汇表标签、查看标签出现位置，并通过
-`cqb_svr` 查找缺少 `@ability/@domain/@layer` 的类型与函数。
+工作区入口在 `File` 中）、左右两栏各自可移动的标签页（文件树、最近工作区、文档、
+搜索、标签词汇表）、标签栏左侧的前进/后退历史、可隐藏且可拖动调宽的左栏、遵循
+`.gitignore` 的懒加载文件树、向 `cqb_svr /query` 提交的多搜索标签、只读查看器
+（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），以及服务/索引状态和增量/全量
+索引按钮。搜索结果的打开行为由 `settings.json` 的 `search_results_new_tab`（默认 true）
+控制：新开标签或在当前搜索标签中替换为文档；`View → Tag Vocabulary` 打开标签词汇表
+标签，可查看唯一用户标签词汇表与锁定状态、锁定/解锁、批准/删除标签、查看出现位置，
+并通过 `cqb_svr` 查找缺少 `@ability/@domain/@layer` 的类型与函数。
 未运行服务时可提示启动并托管；托管服务以
 `cqb_svr --no-initial-scan` 启动，初始/增量/全量扫描由 `cqb_navi` 启动并清理
 `rs_scan --once`。详细行为、WebKit 兼容模式开关、数据文件位置与限制见

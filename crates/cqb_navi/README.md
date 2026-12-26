@@ -197,47 +197,65 @@ domain。所有检查只报告证据，不自动改写源码中的标签。
 ## GUI 行为
 
 - **应用菜单**：顶部左上角的菜单按钮默认隐藏 `File`、`Edit`、`View`、`Help`，点击后展开。
-  `File` 收纳 `Open Folder…`、`Recent Workspaces`（切换侧栏最近历史列表）与 `Quit`；
+  `File` 收纳 `Open Folder…`、`Recent Workspaces`（打开/聚焦最近工作区标签）与 `Quit`；
   `Edit` 对当前只读代码/文本查看器提供 `Copy`、`Select All`（撤销、重做、剪切、粘贴在
-  只读查看器中禁用）；`View` 提供 WebKit 兼容模式开关与 `Tag Review`；`Help` 显示关于
-  对话框。顶部栏显示当前工作区名称。
+  只读查看器中禁用）；`View` 提供 `New Search Tab`、`Tag Vocabulary`、`File Tree`、
+  `Move Active Tab to Other Pane`、`Show Sidebar`、`Search Results in New Tab` 与
+  WebKit 兼容模式开关；`Help` 显示关于对话框。顶部栏显示当前工作区名称和“搜索/词汇表/侧栏”
+  快捷按钮。
 - **工作区**：根为 `.cqb` 的父目录，传入 `.cqb` 本身或其父目录都可打开。访问历史记录
-  MRU，支持切换、移除与清空；无参数启动时优先打开上次有效工作区。
+  MRU，支持切换、移除与清空；无参数启动时优先打开上次有效工作区，否则左栏打开“最近
+  工作区”标签。
 - **用户数据**：历史与设置保存在用户级数据目录（Linux 通常为
   `~/.local/share/cqb_navi/`，尊重 `XDG_DATA_HOME`）：`workspaces.json`、`settings.json`。
+  `settings.json` 的 `webkit_disable_sandbox` 控制 WebKit 兼容模式，
+  `search_results_new_tab`（默认 true）控制搜索结果打开方式。
+- **左右栏与标签页**：窗口分为左右两栏，各栏有自己的标签栏、活动标签和前进/后退历史。
+  标签类型包括文件树、最近工作区、文档、搜索和标签词汇表；标签栏末尾的“移至左栏/
+  移至右栏”按钮可移动当前标签，移动会清空两栏导航历史。标签栏左侧有前进/后退按钮，
+  记录由搜索结果/文件打开产生的标签切换与文档位置（含搜索标签被替换时的快照恢复）；
+  手动点击标签不写入历史，关闭标签会清理指向它的历史记录。
+- **左栏**：默认是“文件”标签（文件树），可拖动分隔条调整宽度，宽度在本会话保留；`View →
+  Show Sidebar` 或顶栏“侧栏”可隐藏/显示左栏，隐藏后右栏占满宽度。左栏同时显示工作区
+  服务/索引状态与按钮以及底部状态/WebKit 兼容模式；隐藏时这些控件随左栏隐藏。
 - **服务生命周期**：打开工作区时若 `cqb_svr` 未运行，提示并可在确认后由 `cqb_navi`
   托管启动；托管服务以 `--no-initial-scan` 启动，已有服务只连接不终止。退出应用时结束
   本进程启动的 `cqb_svr` 与 `rs_scan`；切换工作区时保留已托管服务直到退出。
 - **索引**：没有 `.cqb` 但存在 `Cargo.toml` 时提示建立索引。初始索引、增量索引与全量
   索引都由 `cqb_navi` 启动 `rs_scan --once` 并跟踪；增量以 `/health` 返回的当前版本
-  commit 为 base，缺失时退化为全量。侧栏显示服务状态、版本与 commit，并提供“增量索引”
+  commit 为 base，缺失时退化为全量。左栏显示服务状态、版本与 commit，并提供“增量索引”
   “全量索引”按钮。
-- **搜索**：搜索框把查询提交到 `cqb_svr /query`（上限 100 条），展示符号与关系结果；
-  点击结果打开对应文件并跳到符号源位置。不索引源码正文，不提供历史 revision 选择。
-- **标签词汇表**：`View → Tag Review` 打开侧栏标签词汇表面板。面板通过 `POST /tags`
-  显示唯一的用户标签词汇表与“待审/全部”过滤（标签文本、出现次数、批准状态、是否收录），
-  以及“词汇表已锁定/未锁定”状态和“锁定/解锁”按钮（`POST /tags/lock`）。对词汇表中的
-  每个标签提供“批准”“删除”按钮（`POST /tags/review`），批准是词汇表级的，会同时批准
-  该标签的所有出现；未收录标签（词汇表锁定期间扫描到）以“未收录”显示且不可批准。
-  “位置”或点击标签条目会通过 `POST /tags/occurrences` 查看当前版本的出现位置并跳转
-  源文件。“缺失标签”模式调用 `POST /tags/gaps`，按默认建模对象（类型与函数）与
-  `@ability/@domain/@layer` 要求列出缺失标签的符号。列表单次最多显示 1000 条并显示总数
-  （服务端响应支持 `limit`/`offset` 分页）；服务未就绪或请求失败时显示错误。面板只修改
-  `cqb_svr` 中的词汇表/批准状态，不修改源码注释；索引完成后若面板打开会自动刷新。
+- **搜索**：`View → New Search Tab`、顶栏“搜索”可新建搜索标签，可同时打开多个；每个
+  搜索标签独立保存输入、结果、总数与运行/错误状态，输入后回车提交 `cqb_svr /query`
+  （上限 100 条）。点击结果时按 `search_results_new_tab` 配置：开启时在所在栏新建/聚焦
+  文档标签，关闭时把触发该结果的搜索标签替换为文档标签。不索引源码正文，不提供历史
+  revision 选择。
+- **标签词汇表**：`View → Tag Vocabulary` 或顶栏“词汇表”打开/聚焦唯一的标签词汇表标签
+  （可在两栏间移动）。标签内容通过 `POST /tags` 显示唯一用户标签词汇表与“待审/全部”
+  过滤（标签文本、出现次数、批准状态、是否收录），以及“词汇表已锁定/未锁定”状态和
+  “锁定/解锁”按钮（`POST /tags/lock`）。对词汇表中的每个标签提供“批准”“删除”按钮
+  （`POST /tags/review`），批准是词汇表级的，会同时批准该标签的所有出现；未收录标签
+  （词汇表锁定期间扫描到）以“未收录”显示且不可批准。“位置”或点击标签条目会通过
+  `POST /tags/occurrences` 查看当前版本的出现位置并跳转源文件。“缺失标签”模式调用
+  `POST /tags/gaps`，按默认建模对象（类型与函数）与 `@ability/@domain/@layer` 要求列出
+  缺失标签的符号。列表单次最多显示 1000 条并显示总数（服务端响应支持 `limit`/`offset`
+  分页）；服务未就绪或请求失败时显示错误。面板只修改 `cqb_svr` 中的词汇表/批准状态，
+  不修改源码注释；索引完成后若词汇表标签存在会自动刷新。
 - **文件树**：基于 nsh 官方 `Tree` 组件，行内容通过其 `render_item` 按深度缩进并按目录
   展开状态旋转箭头，带悬停、选中与键盘焦点样式；遵循 `.gitignore`、隐藏 `.git`/`.cqb`、
-  按需加载子目录，单击文件打开。
-- **查看器**：右侧多标签、单文档、不支持分屏；`.rs` 用 nsh Editor 只读高亮，其他 UTF-8
-  文本以纯文本只读显示，二进制显示说明而不预览，SVG 在 WebView 中渲染。
+  按需加载子目录，单击文件默认在右栏打开/聚焦文档标签。
+- **查看器**：每栏可有多个文档标签、每个标签一个文档，不支持栏内分屏；`.rs` 用 nsh
+  Editor 只读高亮，其他 UTF-8 文本以纯文本只读显示，二进制显示说明而不预览，SVG 在
+  WebView 中渲染。左栏可同时显示文件树或其它标签。
 - **SVG 视口**：SVG 源码内联到 WebView 内的通用 HTML 视口页，保留 hover、点击、SVG
   脚本与工作区内相对资源；Ctrl+滚轮缩放，中键拖动平移，Ctrl+0 复位。XML 声明与
   DOCTYPE 不会带入视口页；`<script>`/`<style>` 的 CDATA 包装会去掉。
-- **WebKit 兼容模式**：默认保持 WebKit 沙箱；侧栏开关默认关闭、持久化，修改后需重启
+- **WebKit 兼容模式**：默认保持 WebKit 沙箱；开关默认关闭、持久化，修改后需重启
   `cqb_navi` 生效。开启时在创建 WebView 前设置
   `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`（当前环境 WebKitGTK 6.0 的已验证规避）。
 
-本阶段不包含编辑、LSP、终端、Git 集成、分屏或 CQB 图形节点点击跳源码；标签页和滚动位置
-不跨重启/工作区切换保存。`nsh run`/`nsh package` 与发行打包尚未纳入本轮。
+本阶段不包含编辑、LSP、终端、Git 集成、标签跨栏拖拽、标签会话与滚动位置跨重启保存或
+多窗口；标签页在切换工作区时重置。`nsh run`/`nsh package` 与发行打包尚未纳入本轮。
 
 ## 测试
 
@@ -250,12 +268,15 @@ python3 ../format_use_imports.py --check .
 
 `--features gui` 下的 `gui::window_tests_` 用 nsh-testing 无窗口引擎驱动真实 App，覆盖
 顶部主菜单与 File/View 入口、从 File 菜单打开历史并切换工作区、嵌套文件树缩进与懒加载、
-Edit 菜单的 Select All / Copy、空历史启动、标签词汇表面板入口与服务不可用提示以及 WebKit
-兼容模式持久化。`gui::tags` 的测试通过临时 UDS HTTP 服务验证 `/tags`、`/tags/review`、
-`/tags/lock`、`/tags/occurrences`、`/tags/gaps` 请求编码与响应解析。Linux 人工验证覆盖服务托管与退出清理、初始/增量/全量
-索引、搜索符号与关系跳转、文件树、多标签查看以及 SVG 渲染/交互/缩放/平移。标签审核
-协议、GUI 行为与验收标准见 [Issue #8](https://github.com/ljsnogard/cqb-rs/issues/8)；
-原 GUI 需求见 [Issue #7](https://github.com/ljsnogard/cqb-rs/issues/7)。
+Edit 菜单的 Select All / Copy、空历史启动、标签词汇表标签、搜索多标签、搜索结果新开/
+替换与前进后退、标签跨栏移动、左栏隐藏与拖动调宽以及 WebKit/搜索打开模式设置持久化。
+`gui::tags` 的测试通过临时 UDS HTTP 服务验证 `/tags`、`/tags/review`、`/tags/lock`、
+`/tags/occurrences`、`/tags/gaps` 请求编码与响应解析。Linux 人工验证覆盖服务托管与退出
+清理、初始/增量/全量索引、搜索符号与关系跳转、文件树、多标签查看、左右栏标签移动、
+前进后退、左栏隐藏/调宽以及 SVG 渲染/交互/缩放/平移。标签审核协议、GUI 行为与验收
+标准见 [Issue #8](https://github.com/ljsnogard/cqb-rs/issues/8)，标签页化布局与可调
+左右栏见 [Issue #9](https://github.com/ljsnogard/cqb-rs/issues/9)；原 GUI 需求见
+[Issue #7](https://github.com/ljsnogard/cqb-rs/issues/7)。
 
 无头 CLI 集成测试检查 `--help` 列出全部 12 个无头选项，以及非法参数以非零退出码失败。
 验收阶段曾在小型工作区对原 `cqb_graph` 与 `cqb_navi` 使用相同参数（覆盖

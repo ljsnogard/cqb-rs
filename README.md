@@ -28,7 +28,9 @@ $k$-跳邻域查询与图聚类进行候选反推与一致性校验。
 - `crates/cqb_http`：共享 UDS HTTP/JSON 辅助（hyper + compio 异步客户端、服务端响应与查询参数、仓库根/UDS 路径）；
 - `crates/cqb_query`：GitHub/Lucene 风格查询语法适配与 schema；
 - `crates/cqb`：查询小工具（`query`/`refs`/`uses`/`calls`/`history`/`deps`/`schema`）；
-- `crates/cqb_graph`：从服务抓取类型关系生成 SVG 与架构分析报告（JSON/SARIF）。
+- `crates/cqb_navi`：`cqb_graph` 的后继；默认保持兼容的无头 CLI，启用 `gui` feature 时
+  提供 nsh 图形界面（工作区/搜索/只读查看器）；
+- `crates/cqb_graph`：原有的类型图/架构报告 CLI；已冻结，待 `cqb_navi` 验收后切换并移除。
 
 ## 快速开始
 
@@ -71,6 +73,22 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 ./target/debug/rs_scan --root <repo> --socket <repo>/.cqb/cqb_svr.http.uds \
   --cargo Cargo.toml --incremental --base HEAD --once
 ```
+
+## 图形界面（cqb_navi）
+
+`cqb_navi` 默认是无头 CLI，参数与输出保持与 `cqb_graph` 兼容；GUI 只在 Linux 的
+`gui` feature 下构建（需要 GTK 4.14+ 与 WebKitGTK 6.0，nsh 固定 0.11.0）：
+
+```bash
+cargo run -p cqb_navi --features gui -- --gui [DIR]
+```
+
+界面提供工作区最近历史、遵循 `.gitignore` 的懒加载文件树、向 `cqb_svr /query` 提交的
+符号/关系搜索、只读多标签查看器（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），
+以及服务/索引状态和增量/全量索引按钮。未运行服务时可提示启动并托管；托管服务以
+`cqb_svr --no-initial-scan` 启动，初始/增量/全量扫描由 `cqb_navi` 启动并清理
+`rs_scan --once`。详细行为、WebKit 兼容模式开关、数据文件位置与限制见
+[cqb_navi README](crates/cqb_navi/README.md)。
 
 ## 架构分析扩展：算法目的、调用时机与结果使用
 

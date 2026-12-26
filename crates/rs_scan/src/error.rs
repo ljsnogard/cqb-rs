@@ -138,3 +138,32 @@ impl<A: Allocator> std::error::Error for ScanError<A> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：`ScanError::io_` 保留原始路径与 IO 错误来源。
+    /// Test goal: `ScanError::io_` preserves the original path and IO error source.
+    ///
+    /// - 手段：用 `NotFound` IO 错误调用 `ScanError::<Global>::io_` 并匹配 `Io` 变体。
+    /// - 判定：路径文本为 `src/lib.rs`，错误种类为 `NotFound`。
+    /// - Method: call `ScanError::<Global>::io_` with a `NotFound` IO error and match the
+    ///   `Io` variant.
+    /// - Verdict: the path text is `src/lib.rs` and the error kind is `NotFound`.
+    #[test]
+    fn io_error_keeps_path_and_source_() {
+        let error = ScanError::<Global>::io_(
+            "src/lib.rs",
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+            Global,
+        );
+        match error {
+            ScanError::Io { path, source } => {
+                assert_eq!(path.as_str(), "src/lib.rs");
+                assert_eq!(source.kind(), io::ErrorKind::NotFound);
+            }
+            other => panic!("应得到 Io 错误：{other:?}"),
+        }
+    }
+}

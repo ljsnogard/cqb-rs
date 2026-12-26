@@ -62,7 +62,9 @@ pub(super) struct Options_ {
 }
 
 /// 解析命令行选项。
-pub(super) fn parse_options_() -> std::result::Result<Options_, String> {
+pub(super) fn parse_options_<I: Iterator<Item = String>>(
+    mut args: I,
+) -> std::result::Result<Options_, String> {
     let mut socket = None;
     let mut output = PathBuf::from("type-graph.svg");
     let mut layout = LayoutMode_::Architecture;
@@ -75,7 +77,6 @@ pub(super) fn parse_options_() -> std::result::Result<Options_, String> {
     let mut rev = None;
     let mut no_svg = false;
     let mut async_run = false;
-    let mut args = std::env::args().skip(1usize);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" => {
@@ -172,4 +173,90 @@ pub(super) fn parse_options_() -> std::result::Result<Options_, String> {
         no_svg_: no_svg,
         async_: async_run,
     })
+}
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：默认选项与完整选项列表解析正确。
+    /// Test goal: default options and a full option list parse correctly.
+    ///
+    /// - 手段：以空参数与完整参数迭代器调用 `parse_options_`。
+    /// - 判定：默认 socket 为 `None`、布局为 architecture、格式为 json；完整参数得到对应选项。
+    /// - Method: call `parse_options_` with empty and full argument iterators.
+    /// - Verdict: the default socket is `None`, layout is architecture and format is json;
+    ///   the full argument list yields the expected options.
+    #[test]
+    fn parse_options_reads_defaults_and_all_flags_() {
+        let defaults = parse_options_(std::iter::empty()).expect("默认选项应解析成功");
+        assert!(defaults.socket_.is_none());
+        assert_eq!(defaults.output_, PathBuf::from("type-graph.svg"));
+        assert_eq!(defaults.layout_, LayoutMode_::Architecture);
+        assert_eq!(defaults.format_, ReportFormat_::Json);
+        let options = parse_options_(
+            [
+                "--socket",
+                "/tmp/cqb.uds",
+                "--output",
+                "out.svg",
+                "--layout",
+                "radial",
+                "--color-by",
+                "layer",
+                "--report",
+                "report.json",
+                "--format",
+                "both",
+                "--cluster",
+                "leiden",
+                "--contract",
+                "c.json",
+                "--params",
+                "p.json",
+                "--rev",
+                "v1",
+                "--no-svg",
+                "--async",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .expect("完整选项应解析成功");
+        assert_eq!(options.socket_, Some(PathBuf::from("/tmp/cqb.uds")));
+        assert_eq!(options.layout_, LayoutMode_::Radial);
+        assert_eq!(options.color_by_, ColorBy_::Layer);
+        assert_eq!(options.format_, ReportFormat_::Both);
+        assert_eq!(options.cluster_, Some(ClusterBy_::Leiden));
+        assert_eq!(options.rev_.as_deref(), Some("v1"));
+        assert!(options.no_svg_);
+        assert!(options.async_);
+    }
+
+    /// 测试目标：非法选项值与缺少取值返回错误。
+    /// Test goal: invalid option values and missing values return errors.
+    ///
+    /// - 手段：分别传入非法 `--layout`、`--color-by`、`--format`、未知参数和 `--help`。
+    /// - 判定：前四者返回 `Err`，`--help` 返回以 `用法:` 开头的错误文本。
+    /// - Method: pass invalid `--layout`, `--color-by`, `--format`, an unknown argument and
+    ///   `--help`.
+    /// - Verdict: the first four return `Err`; `--help` returns an error starting with
+    ///   `用法:`.
+    #[test]
+    fn parse_options_rejects_invalid_values_() {
+        for args in [
+            vec!["--layout", "nope"],
+            vec!["--color-by", "nope"],
+            vec!["--format", "nope"],
+            vec!["--socket"],
+            vec!["--unknown"],
+        ] {
+            let result = parse_options_(args.iter().copied().map(str::to_string));
+            assert!(result.is_err(), "参数 {args:?} 应失败");
+        }
+        let help = parse_options_(["--help"].into_iter().map(str::to_string))
+            .err()
+            .expect("help 应返回用法");
+        assert!(help.starts_with("用法:"));
+    }
 }

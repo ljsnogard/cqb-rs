@@ -240,3 +240,31 @@ pub(super) fn params_value_(params_: &AnalysisParams_) -> Value {
         "cochange_weight": params_.cochange_weight_,
     })
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：参数转 JSON 时包含聚类、seed 与权重等字段。
+    /// Test goal: converting parameters to JSON includes cluster, seed and weights.
+    ///
+    /// - 手段：构造 `AnalysisParams_` 并调用 `params_value_`。
+    /// - 判定：`cluster` 为 `leiden`、`seed` 为 7、`hub_threshold` 与默认权重正确。
+    /// - Method: build `AnalysisParams_` and call `params_value_`.
+    /// - Verdict: `cluster` is `leiden`, `seed` is 7, and `hub_threshold` and default weights
+    ///   are correct.
+    #[test]
+    fn params_value_serializes_fields_() {
+        let mut params = AnalysisParams_ {
+            cluster_: ClusterBy_::Leiden,
+            seed_: 7u64,
+            ..AnalysisParams_::default()
+        };
+        params.weights_.insert("type_contains".to_string(), 9.0);
+        let value = params_value_(&params);
+        assert_eq!(value["cluster"], "leiden");
+        assert_eq!(value["seed"], 7);
+        assert_eq!(value["hub_threshold"], 20.0);
+        assert_eq!(value["weights"]["type_contains"], 9.0);
+    }
+}

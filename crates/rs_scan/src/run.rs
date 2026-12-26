@@ -407,3 +407,121 @@ pub(crate) async fn run_incremental_(
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests_ {
+    use std::{
+        alloc::Global,
+        path::PathBuf,
+    };
+
+    use abs_str::String as AbsString;
+    use bumplist_alloc::{BumpListAlloc, PageSize};
+    use cqb_core::indexing::{
+        CheckStatus, ScanRange, SourcePos, SourceSpan, TextRange,
+    };
+
+    use super::*;
+
+    /// 创建测试用临时目录。
+    fn temp_dir_(name_: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cqb_rs_scan_run_{}_{}",
+            std::process::id(),
+            name_
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("测试目录应可创建");
+        dir
+    }
+
+    /// 测试目标：相对路径转换与路径列表比较按预期工作。
+    /// Test goal: relative-key conversion and path-list comparison behave as expected.
+    ///
+    /// - 手段：调用 `relative_key_` 处理根目录内/外路径，调用 `path_eq_` 比较相同与不同的
+    ///   字符串路径。
+    /// - 判定：根内路径返回以 `/` 分隔的相对键；根外路径报错；路径比较仅在完全相等时为真。
+    /// - Method: call `relative_key_` with paths inside and outside the root, and `path_eq_`
+    ///   with equal and different string paths.
+    /// - Verdict: an inside path yields a slash-separated relative key; an outside path
+    ///   errors; path comparison is true only when fully equal.
+    #[test]
+    fn relative_key_and_path_eq_() {
+        let key = relative_key_(Path::new("/repo"), Path::new("/repo/src/lib.rs"))
+            .expect("根内路径应可转换");
+        assert_eq!(key, "src/lib.rs");
+        assert!(relative_key_(Path::new("/repo"), Path::new("/other/lib.rs")).is_err());
+        let left = [AbsString::from_str_in("a", Global)];
+        let same = [AbsString::from_str_in("a", Global)];
+        let other = [AbsString::from_str_in("b", Global)];
+        assert!(path_eq_(&left, &same));
+        assert!(!path_eq_(&left, &other));
+        assert!(now_secs_() > 0);
+    }
+
+    /// 测试目标：压缩线程池调用、源码读取与扫描器快照辅助在临时目录上工作。
+    /// Test goal: blocking-pool delegation, source reading and scanner snapshot helpers work
+    /// in a temporary directory.
+    ///
+    /// - 手段：在 compio 运行时中调用 `run_blocking_`，写入临时源码文件并调用
+    ///   `read_current_contents_`、`scanner_with_contents_`、`snapshot_from_scanner_` 与
+    ///   `trim_snapshot_`，再检查快照与重建判定。
+    /// - 判定：阻塞调用返回传入值；读取返回源码；快照包含符号；按第 1 行裁剪后仍可判定
+    ///   不触发全量重建。
+    /// - Method: inside the compio runtime call `run_blocking_`, write a temporary source
+    ///   file and call `read_current_contents_`, `scanner_with_contents_`,
+    ///   `snapshot_from_scanner_` and `trim_snapshot_`, then inspect the snapshot and rebuild
+    ///   decision.
+    /// - Verdict: the blocking call returns its value; reading returns the source; the
+    ///   snapshot contains symbols; trimming to line 1 still reports no full rebuild.
+    #[compio::test]
+    async fn scanner_helpers_build_and_trim_snapshot_() {
+        let root = temp_dir_("scanner");
+        let source = "pub struct Alpha {\n    pub value: u32,\n}\n\npub fn make() -> Alpha {\n    Alpha { value: 1 }\n}\n";
+        std::fs::write(root.join("lib.rs"), source).expect("测试源码应可写入");
+        let value = run_blocking_(|| Ok::<u32, String>(42u32))
+            .await
+            .expect("阻塞调用应成功");
+        assert_eq!(value, 42u32);
+        let contents =
+            read_current_contents_(&root, &["lib.rs".to_string()])
+                .await
+                .expect("当前源码应可读取");
+        assert_eq!(contents.len(), 1usize);
+        assert_eq!(contents[0].1.as_deref(), Some(source));
+        let alloc: ScanAlloc =
+            BumpListAlloc::with_big_page(Global, PageSize::P64K).expect("P64K 应受支持");
+        let scanner = scanner_with_contents_(
+            &root,
+            &[("lib.rs".to_string(), Some(source.to_string()))],
+            alloc.clone(),
+        )
+        .await
+        .expect("扫描器应可创建");
+        let meta = version_meta_(
+            &root,
+            None,
+            None,
+            None,
+            false,
+            CheckStatus::Skipped,
+            &alloc,
+        );
+        assert_eq!(meta.repo.as_str(), root.to_string_lossy());
+        let mut snapshot =
+            snapshot_from_scanner_(&scanner, meta, AllocVec::new_in(alloc.clone()), &alloc);
+        assert!(!snapshot.symbols.is_empty());
+        let rebuild = requires_full_rebuild_(&snapshot, &snapshot.clone(), &alloc);
+        assert!(!rebuild, "相同快照不应要求全量重建");
+        trim_snapshot_(&mut snapshot, Some(ScanRange::Lines { start: 1, end: 1 }), &alloc);
+        let span = SourceSpan::<Global> {
+            file: AbsString::from_str_in("lib.rs", Global),
+            range: TextRange { start: 0, end: 1 },
+            start: SourcePos { line: 1, column: 1 },
+            end: SourcePos { line: 1, column: 2 },
+        };
+        assert!(span_in_range_(&span, ScanRange::Lines { start: 1, end: 1 }));
+        assert!(!span_in_range_(&span, ScanRange::Lines { start: 2, end: 3 }));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

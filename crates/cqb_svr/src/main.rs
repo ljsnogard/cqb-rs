@@ -98,8 +98,11 @@ struct ServerArgs_<A: AllocatorClone = Global> {
 }
 
 /// 解析命令行参数。
-fn parse_args_<A: AllocatorClone>(alloc_: &A) -> Result<ServerArgs_<A>, String> {
-    let mut iter = std::env::args().skip(1usize);
+fn parse_args_<I, A>(mut iter: I, alloc_: &A) -> Result<ServerArgs_<A>, String>
+where
+    I: Iterator<Item = String>,
+    A: AllocatorClone,
+{
     let mut rs_scan = None;
     let mut cqb_graph = None;
     while let Some(arg) = iter.next() {
@@ -219,7 +222,7 @@ fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::FAILURE;
             }
         };
-    let args = match parse_args_(&alloc) {
+    let args = match parse_args_(std::env::args().skip(1usize), &alloc) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("cqb_svr: {error}");
@@ -239,5 +242,69 @@ fn main() -> std::process::ExitCode {
             eprintln!("cqb_svr: {error}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：命令行参数解析识别显式辅助可执行文件路径并报告错误组合。
+    /// Test goal: argument parsing recognizes explicit helper executable paths and reports
+    /// invalid combinations.
+    ///
+    /// - 手段：用合成参数迭代器调用 `parse_args_`，覆盖两个显式路径、缺少取值、未知参数。
+    /// - 判定：显式路径写入对应字段；缺少取值、未知参数与 `--help` 返回 `Err`。
+    /// - Method: call `parse_args_` with synthetic argument iterators covering both explicit
+    ///   paths, missing values and unknown arguments.
+    /// - Verdict: explicit paths populate the matching fields; missing values, unknown
+    ///   arguments and `--help` return `Err`.
+    #[test]
+    fn parse_args_reads_explicit_helper_paths_() {
+        let alloc: ServerAlloc =
+            BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, PageSize::P4K)
+                .expect("P4K 应受支持");
+        let args = parse_args_(
+            ["--rs-scan", "bin/rs_scan", "--cqb-graph", "bin/cqb_graph"]
+                .into_iter()
+                .map(str::to_string),
+            &alloc,
+        )
+        .expect("参数应解析成功");
+        assert_eq!(args.rs_scan_.as_deref(), Some("bin/rs_scan"));
+        assert_eq!(args.cqb_graph_.as_deref(), Some("bin/cqb_graph"));
+        for argv in [
+            vec!["--rs-scan"],
+            vec!["--cqb-graph"],
+            vec!["--unknown"],
+            vec!["--help"],
+        ] {
+            assert!(
+                parse_args_(argv.iter().copied().map(str::to_string), &alloc).is_err(),
+                "参数 {argv:?} 应失败"
+            );
+        }
+    }
+
+    /// 测试目标：辅助可执行文件查找优先返回显式路径，缺失时回退 PATH 名称。
+    /// Test goal: helper executable lookup prefers the explicit path and falls back to the
+    /// PATH name when missing.
+    ///
+    /// - 手段：分别以显式路径与不存在的名称调用 `locate_executable_`。
+    /// - 判定：显式路径原样返回；不存在的名称返回同名 `PathBuf`。
+    /// - Method: call `locate_executable_` with an explicit path and a missing name.
+    /// - Verdict: the explicit path is returned unchanged; the missing name yields a
+    ///   same-named `PathBuf`.
+    #[test]
+    fn locate_executable_prefers_explicit_path_() {
+        let explicit = PathBuf::from("/tmp/rs_scan_custom");
+        assert_eq!(
+            locate_executable_("rs_scan", Some(&explicit)),
+            explicit
+        );
+        assert_eq!(
+            locate_executable_("cqb_missing_helper_xyz", None),
+            PathBuf::from("cqb_missing_helper_xyz")
+        );
     }
 }

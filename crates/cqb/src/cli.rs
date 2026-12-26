@@ -263,3 +263,26 @@ pub(super) fn parse_cli_(mut args: impl Iterator<Item = String>) -> Result<Cli_,
         include_external_: include_external,
     }))
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：帮助文本包含全部子命令与常用选项。
+    /// Test goal: the help text includes every subcommand and common options.
+    ///
+    /// - 手段：调用 `usage_`。
+    /// - 判定：文本包含 query/refs/uses/calls/history/deps/schema 与 `--pretty`/`--socket`。
+    /// - Method: call `usage_`.
+    /// - Verdict: the text contains query/refs/uses/calls/history/deps/schema and
+    ///   `--pretty`/`--socket`.
+    #[test]
+    fn usage_lists_subcommands_and_options_() {
+        let text = usage_();
+        for name in ["query", "refs", "uses", "calls", "history", "deps", "schema"] {
+            assert!(text.contains(name), "帮助应包含 {name}");
+        }
+        assert!(text.contains("--pretty"));
+        assert!(text.contains("--socket"));
+    }
+}

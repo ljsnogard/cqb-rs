@@ -67,7 +67,7 @@ fn parse_bytes_(text: &str) -> Result<ScanRange, String> {
 }
 
 /// 解析命令行参数。
-pub(crate) fn parse_args_() -> Result<Args, String> {
+pub(crate) fn parse_args_<I: Iterator<Item = String>>(iter: I) -> Result<Args, String> {
     let mut root: Option<PathBuf> = None;
     let mut socket: Option<PathBuf> = None;
     let mut cargo: Option<String> = None;
@@ -79,7 +79,7 @@ pub(crate) fn parse_args_() -> Result<Args, String> {
     let mut incremental = false;
     let mut base: Option<String> = None;
     let mut no_check = false;
-    let mut iter = std::env::args().skip(1usize);
+    let mut iter = iter;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--root" => root = Some(PathBuf::from(next_value_(&mut iter, "--root")?)),
@@ -146,3 +146,113 @@ pub(crate) fn parse_args_() -> Result<Args, String> {
     })
 }
 
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：行号与字节范围解析接受合法闭区间并拒绝非法输入。
+    /// Test goal: line and byte range parsing accepts valid closed intervals and rejects
+    /// invalid input.
+    ///
+    /// - 手段：调用 `parse_lines_` 与 `parse_bytes_` 解析 `"3-5"`、`"1-4"` 及非法字符串。
+    /// - 判定：合法输入返回对应范围；非法输入返回 `Err`。
+    /// - Method: call `parse_lines_` and `parse_bytes_` with `"3-5"`, `"1-4"` and invalid
+    ///   strings.
+    /// - Verdict: valid inputs return the expected ranges; invalid inputs return `Err`.
+    #[test]
+    fn range_parsers_validate_intervals_() {
+        assert_eq!(
+            parse_lines_("3-5").expect("行范围应解析成功"),
+            ScanRange::Lines { start: 3, end: 5 }
+        );
+        assert_eq!(
+            parse_bytes_("1-4").expect("字节范围应解析成功"),
+            ScanRange::Bytes { start: 1, end: 4 }
+        );
+        assert!(parse_lines_("0-1").is_err());
+        assert!(parse_lines_("5-3").is_err());
+        assert!(parse_lines_("x").is_err());
+        assert!(parse_bytes_("4-1").is_err());
+    }
+
+    /// 测试目标：参数解析识别扫描范围、增量选项与错误组合。
+    /// Test goal: argument parsing recognizes scan scope, incremental options and invalid
+    /// combinations.
+    ///
+    /// - 手段：用合成的参数迭代器调用 `parse_args_`，覆盖完整增量参数与缺少 `--socket`、
+    ///   多个范围、`--base` 无 `--incremental` 等错误。
+    /// - 判定：合法参数得到预期字段；错误组合与缺少参数返回 `Err`。
+    /// - Method: call `parse_args_` with synthetic argument iterators for a full incremental
+    ///   invocation and for missing `--socket`, multiple scopes and `--base` without
+    ///   `--incremental`.
+    /// - Verdict: valid arguments produce the expected fields; invalid combinations and
+    ///   missing values return `Err`.
+    #[test]
+    fn parse_args_handles_scope_and_incremental_options_() {
+        let args = parse_args_(
+            [
+                "--socket",
+                "/tmp/cqb.uds",
+                "--root",
+                "/tmp/repo",
+                "--cargo",
+                "Cargo.toml",
+                "--once",
+                "--incremental",
+                "--base",
+                "HEAD",
+                "--no-check",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .expect("参数应解析成功");
+        assert_eq!(args.socket_, PathBuf::from("/tmp/cqb.uds"));
+        assert_eq!(args.root_, PathBuf::from("/tmp/repo"));
+        assert!(args.once_);
+        assert!(args.incremental_);
+        assert_eq!(args.base_.as_deref(), Some("HEAD"));
+        assert!(args.no_check_);
+        assert!(parser_err_(
+            ["--root", "/tmp/repo", "--cargo", "Cargo.toml"]
+                .into_iter()
+                .map(str::to_string)
+        )
+        .contains("缺少 --socket"));
+        let iterator = || {
+            [
+                "--socket",
+                "/tmp/cqb.uds",
+                "--cargo",
+                "Cargo.toml",
+                "--dir",
+                "src",
+            ]
+            .into_iter()
+            .map(str::to_string)
+        };
+        assert!(parse_args_(iterator()).is_err());
+        let iterator = || {
+            [
+                "--socket",
+                "/tmp/cqb.uds",
+                "--cargo",
+                "Cargo.toml",
+                "--base",
+                "HEAD",
+            ]
+            .into_iter()
+            .map(str::to_string)
+        };
+        assert!(parse_args_(iterator()).is_err());
+        let mut next = ["a"].into_iter().map(str::to_string);
+        assert_eq!(next_value_(&mut next, "--x").expect("取值应成功"), "a");
+        assert!(next_value_(&mut next, "--x").is_err());
+    }
+
+    /// 辅助函数：把参数解析错误转为文本，便于断言错误信息。
+    fn parser_err_(iter: impl Iterator<Item = String>) -> String {
+        parse_args_(iter).err().unwrap_or_default()
+    }
+}

@@ -147,3 +147,22 @@ pub(super) async fn run_async_report_(
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：错误响应体优先提取 JSON 的 `error` 字段，非法 JSON 回退原文。
+    /// Test goal: error response extraction prefers the JSON `error` field and falls back to
+    /// raw text for invalid JSON.
+    ///
+    /// - 手段：对合法 JSON 错误体与普通文本分别调用 `error_message_`。
+    /// - 判定：合法 JSON 返回字段文本，普通文本原样返回。
+    /// - Method: call `error_message_` with a valid JSON error body and with plain text.
+    /// - Verdict: valid JSON returns the field text and plain text is returned unchanged.
+    #[test]
+    fn error_message_reads_json_or_raw_text_() {
+        assert_eq!(error_message_(b"{\"error\":\"boom\"}"), "boom");
+        assert_eq!(error_message_(b"plain failure"), "plain failure");
+    }
+}

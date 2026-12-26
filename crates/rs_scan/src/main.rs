@@ -62,7 +62,7 @@ async fn run_async_(args: Args) -> Result<(), String> {
 
 /// 程序入口。
 fn main() -> ExitCode {
-    let args = match parse_args_() {
+    let args = match parse_args_(std::env::args().skip(1usize)) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("rs_scan: {error}");

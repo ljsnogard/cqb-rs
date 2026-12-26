@@ -46,7 +46,7 @@ use params::{cluster_name_, params_value_};
 type Result_<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 async fn run_async_() -> Result_<()> {
-    let options = match parse_options_() {
+    let options = match parse_options_(std::env::args().skip(1usize)) {
         Ok(options) => options,
         Err(message) => {
             if message.starts_with("用法:") {

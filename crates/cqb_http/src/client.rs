@@ -261,3 +261,33 @@ where
         Err(_) => Err(HttpError::Cancelled),
     }
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：错误链格式化与连接缺失 socket 时通过 `send_request_` 返回 HTTP 错误。
+    /// Test goal: error-chain formatting works and `send_request_` returns an HTTP error
+    /// when the socket is missing.
+    ///
+    /// - 手段：用带 message 的 `io::Error` 调用 `describe_error_`；对不存在的临时 socket
+    ///   调用 `send_request_`。
+    /// - 判定：格式化文本包含原始错误文本；请求返回 `Err(HttpError::Http(_))`。
+    /// - Method: call `describe_error_` with a message-bearing `io::Error`; call
+    ///   `send_request_` against a nonexistent temporary socket.
+    /// - Verdict: the formatted text contains the original message; the request returns
+    ///   `Err(HttpError::Http(_))`.
+    #[compio::test]
+    async fn send_request_reports_missing_socket_() {
+        let error = io::Error::new(io::ErrorKind::NotFound, "demo failure");
+        assert!(describe_error_(&error).contains("demo failure"));
+        let socket = std::env::temp_dir().join(format!(
+            "cqb_http_missing_{}.uds",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&socket);
+        let client = UdsClient::new(&socket);
+        let result = send_request_(&client, Method::GET, "/health", None).await;
+        assert!(matches!(result, Err(HttpError::Http(_))));
+    }
+}

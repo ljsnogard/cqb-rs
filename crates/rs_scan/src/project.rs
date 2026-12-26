@@ -374,3 +374,97 @@ impl<A: TrBumpListAlloc + AllocatorClone> Scanner<A> {
         self.files_.values().flat_map(|outline| outline.hits.iter())
     }
 }
+
+#[cfg(test)]
+mod tests_ {
+    use std::path::PathBuf;
+
+    use abs_cancel::NonCancellableToken;
+    use bumplist_alloc::{BumpListAlloc, PageSize};
+
+    use super::*;
+    use crate::error::ScanError;
+
+    /// 测试目标：IO 竞速结果在成功、IO 错误与取消三种路径上映射为正确错误类型。
+    /// Test goal: IO race results map to the correct error types on success, IO error and
+    /// cancellation paths.
+    ///
+    /// - 手段：分别以 `Ok(Ok(7))`、`Ok(Err(io))` 与 `Err(())` 调用 `unwrap_io_`。
+    /// - 判定：成功返回 7；IO 失败返回 `ScanError::Io`；竞速取消返回 `ScanError::Cancelled`。
+    /// - Method: call `unwrap_io_` with `Ok(Ok(7))`, `Ok(Err(io))` and `Err(())`.
+    /// - Verdict: success returns 7; IO failure returns `ScanError::Io`; race cancellation
+    ///   returns `ScanError::Cancelled`.
+    #[test]
+    fn unwrap_io_maps_io_and_cancel_errors_() {
+        let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+        let ok = unwrap_io_(
+            Ok::<io::Result<u32>, ()>(Ok(7u32)),
+            Path::new("a.rs"),
+            &alloc,
+        );
+        assert_eq!(ok.expect("应成功"), 7u32);
+        let failed = unwrap_io_(
+            Ok::<io::Result<u32>, ()>(Err(io::Error::new(io::ErrorKind::NotFound, "demo"))),
+            Path::new("a.rs"),
+            &alloc,
+        );
+        assert!(matches!(failed, Err(ScanError::Io { .. })));
+        let cancelled = unwrap_io_(
+            Err::<io::Result<u32>, ()>(()),
+            Path::new("a.rs"),
+            &alloc,
+        );
+        assert!(matches!(cancelled, Err(ScanError::Cancelled)));
+    }
+
+    /// 测试目标：直接调用 `rescan_async_` 能添加并在空文件列表下移除已扫描文件。
+    /// Test goal: calling `rescan_async_` directly adds a scanned file and removes it when
+    /// the file list becomes empty.
+    ///
+    /// - 手段：在临时目录写入 `lib.rs`，直接调用 `new_in_async_` 与 `rescan_async_`。
+    /// - 判定：首次扫描 `added` 为 1；空列表刷新后 `removed` 为 1。
+    /// - Method: write `lib.rs` in a temporary directory, then call `new_in_async_` and
+    ///   `rescan_async_` directly.
+    /// - Verdict: the first scan has one `added` entry; refreshing with an empty list has
+    ///   one `removed` entry.
+    #[compio::test]
+    async fn rescan_async_adds_and_removes_files_() {
+        let dir = std::env::temp_dir().join(format!(
+            "cqb_rs_scan_project_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("测试目录应可创建");
+        std::fs::write(dir.join("lib.rs"), "pub fn demo() {}\n")
+            .expect("测试源码应可写入");
+        let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+        let mut scanner = new_in_async_(
+            dir.as_path(),
+            alloc.clone(),
+            NonCancellableToken::new(),
+        )
+        .await
+        .expect("扫描器应创建成功");
+        let files = vec![dir.join("lib.rs")];
+        let delta = rescan_async_(
+            &mut scanner,
+            &files,
+            true,
+            NonCancellableToken::new(),
+        )
+        .await
+        .expect("扫描应成功");
+        assert_eq!(delta.added.len(), 1usize);
+        let empty: Vec<PathBuf> = Vec::new();
+        let delta = rescan_async_(
+            &mut scanner,
+            &empty,
+            false,
+            NonCancellableToken::new(),
+        )
+        .await
+        .expect("刷新应成功");
+        assert_eq!(delta.removed.len(), 1usize);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

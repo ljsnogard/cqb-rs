@@ -20,6 +20,9 @@ cqb_query = { path = "../cqb_query" }
 json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 serde_json = "1"
 
+[dev-dependencies]
+compio = { version = "0.19.*", features = ["io", "macros", "net", "runtime"] }
+
 [[bin]]
 name = "cqb"
 path = "src/main.rs"

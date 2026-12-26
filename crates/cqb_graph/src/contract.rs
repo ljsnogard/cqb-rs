@@ -204,3 +204,68 @@ pub(super) fn load_params_(
     }
     Ok(params)
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 创建测试用临时 JSON 文件。
+    fn temp_json_(name_: &str, body_: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "cqb_graph_contract_{}_{}.json",
+            std::process::id(),
+            name_
+        ));
+        fs::write(&path, body_).expect("测试 JSON 应可写入");
+        path
+    }
+
+    /// 测试目标：契约与参数加载支持默认值、JSON 文件和命令行覆盖。
+    /// Test goal: contract and parameter loading supports defaults, JSON files and CLI
+    /// overrides.
+    ///
+    /// - 手段：调用 `load_contract_` 读取 `None` 与包含层/域依赖的文件，调用
+    ///   `load_params_` 读取默认值、JSON 参数文件并叠加聚类覆盖。
+    /// - 判定：默认契约包含 `model_layer`；文件契约为 1 层 1 域；参数覆盖优先于文件值，
+    ///   文件 seed 被读取。
+    /// - Method: call `load_contract_` with `None` and with a file containing layer/domain
+    ///   dependencies, and `load_params_` with defaults, a JSON parameter file and a cluster
+    ///   override.
+    /// - Verdict: the default contract contains `model_layer`; the file contract has one
+    ///   layer and one domain; the cluster override wins over the file and the file seed is
+    ///   read.
+    #[test]
+    fn contract_and_params_load_from_values_and_files_() {
+        let default = load_contract_(None).expect("默认契约应加载成功");
+        assert!(default.layer_dependencies_.contains_key("model_layer"));
+        let contract_path = temp_json_(
+            "contract",
+            r#"{"layers":{"model_layer":[]},"domains":{"alpha":["alpha","beta"]}}"#,
+        );
+        let loaded = load_contract_(Some(&contract_path)).expect("文件契约应加载成功");
+        assert_eq!(loaded.layer_dependencies_.len(), 1usize);
+        assert_eq!(loaded.domain_dependencies_.len(), 1usize);
+        let params_path = temp_json_("params", r#"{"cluster":"leiden","seed":9}"#);
+        let params = load_params_(Some(&params_path), Some(ClusterBy_::Scc))
+            .expect("参数应加载成功");
+        assert_eq!(params.cluster_, ClusterBy_::Scc);
+        assert_eq!(params.seed_, 9u64);
+        let default_params = load_params_(None, Some(ClusterBy_::Leiden))
+            .expect("默认参数应加载成功");
+        assert_eq!(default_params.cluster_, ClusterBy_::Leiden);
+        let _ = fs::remove_file(contract_path);
+        let _ = fs::remove_file(params_path);
+        let bad = temp_json_("bad", r#"{"layers":[]}"#);
+        assert!(load_contract_(Some(&bad)).is_err());
+        let _ = fs::remove_file(bad);
+        let invalid = contract_from_value_(&serde_json::json!({"layers":{"a":1}}));
+        assert!(invalid.is_err());
+        let map = contract_map_(
+            &serde_json::json!({"layers":{"a":["b"]}}),
+            &["layers"],
+            "layer_dependencies",
+        )
+        .expect("映射应解析成功");
+        assert!(map.contains_key("a"));
+    }
+}

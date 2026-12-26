@@ -30,3 +30,49 @@ pub(super) async fn blocking_db_<T: Send + 'static>(
         Err(error) => Err(DbError::database(format!("cidb 任务失败：{error}"))),
     }
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：cidb 错误按类别映射到 400/409/500 HTTP 状态码。
+    /// Test goal: cidb errors map by category to 400/409/500 HTTP status codes.
+    ///
+    /// - 手段：对 `InvalidQuery`、`VersionNotFound`、`BaseMismatch`、`NotIndexed`、`Closed`
+    ///   与 `Database` 调用 `db_error_response_`。
+    /// - 判定：前三者为 400，`NotIndexed` 为 409，其余为 500。
+    /// - Method: call `db_error_response_` for `InvalidQuery`, `VersionNotFound`,
+    ///   `BaseMismatch`, `NotIndexed`, `Closed` and `Database`.
+    /// - Verdict: the first three map to 400, `NotIndexed` to 409 and the rest to 500.
+    #[test]
+    fn db_error_response_maps_status_codes_() {
+        assert_eq!(
+            db_error_response_(DbError::InvalidQuery("bad".to_string())).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            db_error_response_(DbError::VersionNotFound("v9".to_string())).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            db_error_response_(DbError::BaseMismatch {
+                expected: "a".to_string(),
+                actual: None,
+            })
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            db_error_response_(DbError::NotIndexed).status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            db_error_response_(DbError::Closed).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            db_error_response_(DbError::Database("db".to_string())).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+}

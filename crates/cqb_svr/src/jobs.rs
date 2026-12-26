@@ -194,3 +194,76 @@ pub(super) fn job_response_<A: AllocatorClone>(
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    use axum::http::header::CONTENT_TYPE;
+
+    /// 构造一个测试用任务状态。
+    fn sample_job_() -> JobState_<Global> {
+        JobState_ {
+            job_id_: AbsString::from_str_in("job-1", Global),
+            status_: AbsString::from_str_in("succeeded", Global),
+            progress_: 100u8,
+            revision_: Some(AbsString::from_str_in("v1", Global)),
+            version_id_: 3u64,
+            params_hash_: AbsString::from_str_in("hash", Global),
+            algorithm_version_: AbsString::from_str_in("cqb-analysis/1", Global),
+            cached_: true,
+            error_: None,
+            created_at_: 1u64,
+            started_at_: Some(2u64),
+            finished_at_: Some(3u64),
+            json_path_: AbsString::from_str_in("/tmp/report.json", Global),
+            sarif_path_: AbsString::from_str_in("/tmp/report.sarif", Global),
+            cancel_: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 测试目标：任务状态编码为 JSON 值，响应携带状态码与 JSON 头。
+    /// Test goal: job state encodes to a JSON value and the response carries the status code
+    /// and JSON content type.
+    ///
+    /// - 手段：用固定 `JobState_` 调用 `job_value_` 与 `job_response_`。
+    /// - 判定：JSON 字段值匹配；响应状态为 200 且 `Content-Type` 存在。
+    /// - Method: call `job_value_` and `job_response_` with a fixed `JobState_`.
+    /// - Verdict: JSON fields match; the response status is 200 and `Content-Type` is present.
+    #[test]
+    fn job_value_and_response_encode_state_() {
+        let state = sample_job_();
+        let value = job_value_(&state);
+        assert_eq!(value["job_id"], "job-1");
+        assert_eq!(value["status"], "succeeded");
+        assert_eq!(value["revision"], "v1");
+        assert_eq!(value["version_id"], 3);
+        assert_eq!(value["cached"], true);
+        assert!(value["error"].is_null());
+        let response = job_response_(StatusCode::OK, &state);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(CONTENT_TYPE).is_some());
+    }
+
+    /// 测试目标：任务管理器可通过薄包装构造并共享空任务表。
+    /// Test goal: the job manager can be constructed through the wrapper and shares an empty
+    /// job table.
+    ///
+    /// - 手段：调用 `new_jobs_` 构造管理器并锁住任务表读取长度。
+    /// - 判定：构造成功，任务表为空。
+    /// - Method: call `new_jobs_` to construct the manager and lock the job table to read its
+    ///   length.
+    /// - Verdict: construction succeeds and the job table is empty.
+    #[test]
+    fn new_jobs_creates_empty_manager_() {
+        let jobs = new_jobs_(
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            Global,
+        );
+        let map = jobs.inner_.jobs_.lock().expect("任务表锁应可用");
+        assert_eq!(map.len(), 0usize);
+    }
+}

@@ -400,3 +400,28 @@ mod tests_ {
         assert!(resolved.roots_.is_empty());
     }
 }
+
+#[cfg(test)]
+mod key_tests_ {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    /// 测试目标：相对文件键只匹配给定根目录前缀。
+    /// Test goal: a relative file key matches only the configured root prefixes.
+    ///
+    /// - 手段：以 `/repo` 为根，对 `src/lib.rs`、`tests/lib.rs` 与越界路径调用
+    ///   `key_in_roots_`。
+    /// - 判定：仅 `src/lib.rs` 命中 `/repo/src` 根。
+    /// - Method: call `key_in_roots_` with root `/repo` for `src/lib.rs`, `tests/lib.rs`
+    ///   and an out-of-root path.
+    /// - Verdict: only `src/lib.rs` matches the `/repo/src` root.
+    #[test]
+    fn key_in_roots_matches_prefix_only_() {
+        let root = Path::new("/repo");
+        let roots = vec![PathBuf::from("/repo/src")];
+        assert!(key_in_roots_(root, "src/lib.rs", &roots));
+        assert!(!key_in_roots_(root, "tests/lib.rs", &roots));
+        assert!(!key_in_roots_(root, "../lib.rs", &roots));
+    }
+}

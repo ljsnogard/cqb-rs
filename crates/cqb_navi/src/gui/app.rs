@@ -2915,6 +2915,7 @@ const SEARCH_EXAMPLES_: &[&str] = &[
     "called-by:run",
     "depends:\"foo::Bar\" resolution:external",
     "kind:function rev:v1",
+    "path:\"cqb_core::indexing::*\"",
 ];
 
 /// 是否显示搜索语法帮助。
@@ -2966,7 +2967,7 @@ fn search_help_(state: AppState_, pane: PaneId_) -> impl IntoElement {
         )
         .child(
             text(
-                "空白或 AND 为与、OR 为或、- / NOT 为非、(...) 分组；字段写成 field:value；含空格或 :: 的值请加引号；尾 * 为前缀；裸词为全文。",
+                "空白或 AND 为与、OR 为或、- / NOT 为非、(...) 分组；字段写成 field:value；含空格或 :: 的值请加引号；尾 * 为前缀（引号内外均可）；裸词为全文。",
             )
             .text_size(px(11.0))
             .text_color(move || theme().muted_foreground),

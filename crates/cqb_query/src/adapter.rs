@@ -423,15 +423,14 @@ fn field_spec_(name: &str) -> &'static crate::schema::FieldSpec {
         .expect("schema 应包含字段")
 }
 
-/// 拆出前缀匹配标记；未加引号的词尾 `*` 也按前缀处理。
+/// 拆出前缀匹配标记；引号内的词尾 `*` 也按前缀处理。
 fn split_prefix_(
     literal: &tantivy_query_grammar::UserInputLiteral,
 ) -> (&str, bool) {
     if literal.prefix {
         return (literal.phrase.as_str(), true);
     }
-    if literal.delimiter == Delimiter::None
-        && let Some(stripped) = literal.phrase.strip_suffix('*')
+    if let Some(stripped) = literal.phrase.strip_suffix('*')
         && !stripped.is_empty()
     {
         return (stripped, true);
@@ -662,5 +661,34 @@ mod tests_ {
                 "schema 应包含字段 {name}"
             );
         }
+    }
+
+    /// 测试目标：字段值与裸词在引号内以 * 结尾时都转换为前缀匹配。
+    /// Test goal: field values and bare terms ending in * inside quotes become prefix
+    /// matches.
+    ///
+    /// - 手段：解析 `path:"cidb::db::*"`、`name:"parse_*"` 与裸词 `"foo*"`。
+    /// - 判定：字段值为去掉 * 的文本且 prefix=true；裸词查询也以 foo 为前缀且 prefix=true。
+    /// - Method: parse `path:"cidb::db::*"`, `name:"parse_*"` and the bare quoted term
+    ///   `"foo*"`.
+    /// - Verdict: field values drop the trailing star with prefix=true, and the bare term
+    ///   becomes a prefix query for foo.
+    #[test]
+    fn query_adapter_strips_trailing_star_from_quoted_values_() {
+        let spec = parse_query("path:\"cidb::db::*\"").expect("查询应解析成功");
+        let fields = fields_of_(&spec);
+        assert!(fields.iter().any(|(field, value, prefix)| {
+            *field == QueryField::Path && value == "cidb::db::" && *prefix
+        }));
+        let spec = parse_query("name:\"parse_*\"").expect("查询应解析成功");
+        let fields = fields_of_(&spec);
+        assert!(fields.iter().any(|(field, value, prefix)| {
+            *field == QueryField::Name && value == "parse_" && *prefix
+        }));
+        let spec = parse_query("\"foo*\"").expect("裸词查询应解析成功");
+        assert!(matches!(
+            spec.root_expr(),
+            Some(QueryExpr::Text { value, prefix: true, .. }) if value.as_str() == "foo"
+        ));
     }
 }

@@ -51,7 +51,10 @@ pub const FIELDS: &[FieldSpec] = &[
         name: "path",
         description: "按 crate/module 全路径精确匹配；尾部 * 表示前缀匹配。",
         values: &[],
-        examples: &["path:\"cqb_core::indexing::SymbolId\""],
+        examples: &[
+            "path:\"cqb_core::indexing::SymbolId\"",
+            "path:\"cqb_core::indexing::*\"",
+        ],
         relation: false,
     },
     FieldSpec {
@@ -240,7 +243,7 @@ pub fn schema_json() -> String {
             "not": "- 或 NOT",
             "group": "( ... )",
             "quote": "含空格或特殊字符的值需要加引号",
-            "prefix": "词尾 * 表示前缀匹配",
+            "prefix": "词尾 * 表示前缀匹配（引号内外均可）",
         },
         "fields": FIELDS,
     });
@@ -256,7 +259,7 @@ pub fn schema_json_pretty() -> String {
             "not": "- 或 NOT",
             "group": "( ... )",
             "quote": "含空格或特殊字符的值需要加引号",
-            "prefix": "词尾 * 表示前缀匹配",
+            "prefix": "词尾 * 表示前缀匹配（引号内外均可）",
         },
         "fields": FIELDS,
     });
@@ -267,7 +270,7 @@ pub fn schema_json_pretty() -> String {
 pub fn schema_text() -> String {
     let mut out = String::new();
     out.push_str(
-        "语法：空白/AND、OR、-/NOT、括号分组、字段:值。含空格或 :: 等特殊字符的值请加引号。\n\n",
+        "语法：空白/AND、OR、-/NOT、括号分组、字段:值。含空格或 :: 等特殊字符的值请加引号；引号内的词尾 * 同样按前缀匹配。\n\n",
     );
     for field in FIELDS {
         out.push_str(&format!("{}: {}\n", field.name, field.description));

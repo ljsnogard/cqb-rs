@@ -25,6 +25,7 @@ use cqb_core::{
 use nsh_core::{
     element::Root,
     geometry::point,
+    platform::Os,
     prelude::{Size, px},
 };
 use nsh_engine::EngineConfig;
@@ -66,6 +67,15 @@ fn start_app_(data_dir: PathBuf) -> Headless {
     config.data_dir = Some(data_dir);
     config.viewport = Size::new(px(1280.0), px(800.0));
     Headless::start(config).expect("无窗口引擎应启动")
+}
+
+/// 用指定数据目录启动桌面环境的无窗口 GUI 引擎，供鼠标悬停测试使用。
+fn start_desktop_app_(data_dir: PathBuf) -> Headless {
+    let mut config = EngineConfig::new(Root::of::<App>());
+    config.data_dir = Some(data_dir);
+    config.viewport = Size::new(px(1280.0), px(800.0));
+    config.environment.os = Os::Linux;
+    Headless::start(config).expect("桌面无窗口引擎应启动")
 }
 
 /// 测试目标：从 File 菜单打开最近工作区面板并切换工作区后，树加载任务不会随面板卸载而丢失。
@@ -971,6 +981,72 @@ fn headless_search_help_lists_schema_examples_and_validates_() {
     app.submit("id:search-input").expect("应能提交非法查询");
     app.wait_for("text:/未知查询字段/")
         .expect("本地校验应显示未知字段错误");
+    drop(app);
+}
+
+/// 测试目标：展开菜单栏后悬停一级菜单自动切换，移开指针不关闭，点击菜单外区域才收起。
+/// Test goal: after expanding the menu bar, hovering a top-level menu switches it
+/// automatically, moving away does not close it, and only a press outside the menu closes it.
+///
+/// - 手段：空数据目录启动无窗口引擎，展开菜单栏；悬停 File、再悬停 View；悬停工作区名但不点击；
+///   再点击菜单遮罩；重新展开后点击工作区名。
+/// - 判定：File/View 菜单自动展开并切换；移开指针后 View 菜单仍显示；点击遮罩与点击工作区名
+///   都会让菜单栏收起。
+/// - Method: start the headless engine with an empty data directory and expand the menu bar;
+///   hover File then View; hover the workspace name without clicking; press the menu backdrop;
+///   reopen and press the workspace name.
+/// - Verdict: File/View open and switch on hover; the View menu stays after moving away;
+///   pressing the backdrop or workspace name collapses the menu bar.
+#[test]
+fn headless_menu_hover_switches_and_outside_click_closes_() {
+    let temp = temp_dir_("menu_hover");
+    let data_dir = temp.path_().join("data").join("cqb_navi");
+    fs::create_dir_all(&data_dir).expect("应创建数据目录");
+    let mut app = start_desktop_app_(data_dir);
+    app.wait_for("text:最近工作区").expect("应显示空历史面板");
+    app.press("id:main-menu").expect("应能展开菜单栏");
+    app.wait_for("id:menu-file").expect("菜单栏应显示 File");
+
+    app.hover("id:menu-file").expect("应能悬停 File");
+    app.wait_for("text:Open Folder…")
+        .expect("悬停 File 应自动展开 File 菜单");
+    app.hover("id:menu-view").expect("应能悬停 View");
+    app.wait_for("text:New Search Tab")
+        .expect("悬停 View 应自动展开 View 菜单");
+    app.wait_for_gone("text:Open Folder…", Duration::from_secs(1))
+        .expect("切换到 View 后 File 菜单应收起");
+
+    app.hover("id:workspace-name")
+        .expect("应能移开指针到工作区名称");
+    assert!(
+        app.shows("New Search Tab"),
+        "只是移开指针且未点击时，展开的菜单应保持"
+    );
+
+    app.wait_for("id:menu-backdrop")
+        .expect("菜单展开时应存在菜单外点击区域");
+    app.press("id:menu-backdrop")
+        .expect("应能点击菜单外区域");
+    app.wait_for_gone("id:menu-view", Duration::from_secs(1))
+        .expect("点击菜单外区域后菜单栏应收起");
+    assert!(!app.shows("New Search Tab"));
+
+    app.press("id:main-menu").expect("应能重新展开菜单栏");
+    app.hover("id:menu-file").expect("应能再次悬停 File");
+    app.wait_for("text:Open Folder…")
+        .expect("悬停 File 应再次展开 File 菜单");
+    app.press("id:workspace-name")
+        .expect("应能点击工作区名称");
+    app.wait_for_gone("id:menu-file", Duration::from_secs(1))
+        .expect("点击菜单栏外的工作区名称后菜单栏应收起");
+
+    app.press("id:main-menu").expect("应能第三次展开菜单栏");
+    app.hover("id:menu-file").expect("应能再次悬停 File");
+    app.wait_for("text:Open Folder…")
+        .expect("悬停 File 应再次展开 File 菜单");
+    app.press("id:main-menu").expect("应能点击汉堡按钮");
+    app.wait_for_gone("id:menu-file", Duration::from_secs(1))
+        .expect("再次点击汉堡按钮后菜单栏应收起");
     drop(app);
 }
 

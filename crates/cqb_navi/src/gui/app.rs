@@ -9,8 +9,9 @@ use std::{
 };
 
 use nsh_base::{
-    Editor, EditorApi, EditorCommand, TreeEntry, TreeItem, TreeItemPress, alert_dialog, editor,
-    h_resizable, input, menu, menu_item, menu_separator, resizable_panel, theme, tree,
+    Editor, EditorApi, EditorCommand, MenuEvent, OpenChangeReason, TreeEntry, TreeItem,
+    TreeItemPress, alert_dialog, editor, h_resizable, input, menu, menu_item, menu_separator,
+    resizable_panel, theme, tree,
 };
 use nsh_core::{
     desktop::MenuRole,
@@ -114,6 +115,19 @@ enum TagPanelResult_ {
     Gaps(TagGapResult_),
 }
 
+/// 顶部一级菜单标识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuId_ {
+    /// File 菜单。
+    File,
+    /// Edit 菜单。
+    Edit,
+    /// View 菜单。
+    View,
+    /// Help 菜单。
+    Help,
+}
+
 /// 左侧栏当前显示的视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarView_ {
@@ -181,6 +195,8 @@ struct AppState_ {
     sidebar_view_: Signal<SidebarView_>,
     /// 工具栏中的 File/Edit/View/Help 菜单是否展开。
     menu_bar_visible_: Signal<bool>,
+    /// 当前展开的一级菜单。
+    menu_open_: Signal<Option<MenuId_>>,
     /// 标签面板当前模式。
     tag_mode_: Signal<TagPanelMode_>,
     /// 标签列表条目。
@@ -267,6 +283,7 @@ fn new_state_() -> AppState_ {
         sidebar_width_: signal(360.0_f32),
         sidebar_view_: signal(SidebarView_::History),
         menu_bar_visible_: signal(false),
+        menu_open_: signal(None),
         tag_mode_: signal(TagPanelMode_::Pending),
         tag_items_: signal(Vec::<TagItem_>::new()),
         tag_total_: signal(0u64),
@@ -2329,15 +2346,45 @@ fn menu_separator_() -> impl IntoElement {
         .bg(move || theme().border)
 }
 
+/// 收起菜单栏与当前一级菜单。
+fn close_menu_bar_(state: &AppState_) {
+    state.menu_bar_visible_.set(false);
+    state.menu_open_.set(None);
+}
+
+/// 同步受控一级菜单的展开状态；选中菜单项后收起整个菜单栏。
+fn handle_menu_open_change_(state: &AppState_, id: MenuId_, event: &MenuEvent) {
+    let MenuEvent::OpenChange(open, reason) = event else {
+        return;
+    };
+    if *open {
+        state.menu_open_.set(Some(id));
+        return;
+    }
+    if state.menu_open_.get_untracked() == Some(id) {
+        state.menu_open_.set(None);
+    }
+    if *reason == OpenChangeReason::Select {
+        close_menu_bar_(state);
+    }
+}
+
 /// File 菜单：打开目录、查看最近工作区历史、退出。
 fn menu_file_(state: AppState_) -> impl IntoElement {
     let open_state = state.clone();
+    let change_state = state.clone();
+    let trigger_state = state.clone();
+    let open_action_state = state.clone();
     let recent_state = state;
     menu()
-        .trigger(menu_bar_trigger_("File"))
+        .open(move || Some(open_state.menu_open_.get() == Some(MenuId_::File)))
+        .on_open_change(move |event: &MenuEvent| {
+            handle_menu_open_change_(&change_state, MenuId_::File, event)
+        })
+        .trigger(menu_bar_trigger_("File", MenuId_::File, trigger_state))
         .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_("Open Folder…", None, move || {
-            choose_workspace_(&open_state)
+            choose_workspace_(&open_action_state)
         }))
         .child(menu_action_("Recent Workspaces", None, move || {
             show_history_view_(&recent_state)
@@ -2353,9 +2400,16 @@ fn menu_edit_(state: AppState_) -> impl IntoElement {
     let copy_state = state.clone();
     let copy_disabled = state.clone();
     let select_state = state.clone();
-    let select_disabled = state;
+    let select_disabled = state.clone();
+    let open_state = state.clone();
+    let change_state = state.clone();
+    let trigger_state = state;
     menu()
-        .trigger(menu_bar_trigger_("Edit"))
+        .open(move || Some(open_state.menu_open_.get() == Some(MenuId_::Edit)))
+        .on_open_change(move |event: &MenuEvent| {
+            handle_menu_open_change_(&change_state, MenuId_::Edit, event)
+        })
+        .trigger(menu_bar_trigger_("Edit", MenuId_::Edit, trigger_state))
         .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_with_(
             "Undo",
@@ -2411,8 +2465,15 @@ fn menu_view_(state: AppState_) -> impl IntoElement {
     let sidebar_checked = state.clone();
     let search_mode_state = state.clone();
     let search_mode_checked = state.clone();
+    let open_state = state.clone();
+    let change_state = state.clone();
+    let trigger_state = state;
     menu()
-        .trigger(menu_bar_trigger_("View"))
+        .open(move || Some(open_state.menu_open_.get() == Some(MenuId_::View)))
+        .on_open_change(move |event: &MenuEvent| {
+            handle_menu_open_change_(&change_state, MenuId_::View, event)
+        })
+        .trigger(menu_bar_trigger_("View", MenuId_::View, trigger_state))
         .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_with_(
             "New Search Tab",
@@ -2459,9 +2520,16 @@ fn menu_view_(state: AppState_) -> impl IntoElement {
 
 /// Help 菜单。
 fn menu_help_(state: AppState_) -> impl IntoElement {
-    let about_state = state;
+    let about_state = state.clone();
+    let open_state = state.clone();
+    let change_state = state.clone();
+    let trigger_state = state;
     menu()
-        .trigger(menu_bar_trigger_("Help"))
+        .open(move || Some(open_state.menu_open_.get() == Some(MenuId_::Help)))
+        .on_open_change(move |event: &MenuEvent| {
+            handle_menu_open_change_(&change_state, MenuId_::Help, event)
+        })
+        .trigger(menu_bar_trigger_("Help", MenuId_::Help, trigger_state))
         .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_("About CQB Navi", None, move || {
             show_about_(&about_state)
@@ -2484,6 +2552,7 @@ fn app_menu_(state: AppState_) -> impl IntoElement {
         .on_press(move || {
             let visible = !press_state.menu_bar_visible_.get_untracked();
             press_state.menu_bar_visible_.set(visible);
+            press_state.menu_open_.set(None);
         })
         .child(menu_glyph_())
 }
@@ -2515,13 +2584,16 @@ fn menu_bar_(state: AppState_) -> impl IntoElement {
 }
 
 /// 水平菜单栏中的顶级菜单触发器。
-fn menu_bar_trigger_(label: &'static str) -> impl IntoElement {
-    let test_id = match label {
-        "File" => "menu-file",
-        "Edit" => "menu-edit",
-        "View" => "menu-view",
-        "Help" => "menu-help",
-        _ => "menu-trigger",
+fn menu_bar_trigger_(
+    label: &'static str,
+    id: MenuId_,
+    state: AppState_,
+) -> impl IntoElement {
+    let test_id = match id {
+        MenuId_::File => "menu-file",
+        MenuId_::Edit => "menu-edit",
+        MenuId_::View => "menu-view",
+        MenuId_::Help => "menu-help",
     };
     view()
         .px(px(8.0))
@@ -2533,6 +2605,11 @@ fn menu_bar_trigger_(label: &'static str) -> impl IntoElement {
         .role(AccessibilityRole::Menuitem)
         .label(label)
         .test_id(test_id)
+        .on_mouse_enter(move |_: &MouseEvent| {
+            if state.menu_bar_visible_.get_untracked() {
+                state.menu_open_.set(Some(id));
+            }
+        })
         .child(text(label))
 }
 
@@ -2544,6 +2621,10 @@ fn top_bar_(state: AppState_) -> impl IntoElement {
     let search_state = state.clone();
     let vocabulary_state = state.clone();
     let sidebar_state = state.clone();
+    let name_close_state = state.clone();
+    let search_close_state = state.clone();
+    let vocabulary_close_state = state.clone();
+    let sidebar_close_state = state.clone();
     view()
         .flex_none()
         .w_full()
@@ -2564,6 +2645,7 @@ fn top_bar_(state: AppState_) -> impl IntoElement {
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
+                .on_press(move || close_menu_bar_(&name_close_state))
                 .child(
                     text(move || {
                         title_state
@@ -2579,15 +2661,24 @@ fn top_bar_(state: AppState_) -> impl IntoElement {
         )
         .child(action_button_(
             || "搜索".to_owned(),
-            move || open_search_tab_(&search_state, PaneId_::Right),
+            move || {
+                close_menu_bar_(&search_close_state);
+                open_search_tab_(&search_state, PaneId_::Right);
+            },
         ))
         .child(action_button_(
             || "词汇表".to_owned(),
-            move || open_vocabulary_tab_(&vocabulary_state),
+            move || {
+                close_menu_bar_(&vocabulary_close_state);
+                open_vocabulary_tab_(&vocabulary_state);
+            },
         ))
         .child(action_button_(
             || "侧栏".to_owned(),
-            move || toggle_sidebar_(&sidebar_state),
+            move || {
+                close_menu_bar_(&sidebar_close_state);
+                toggle_sidebar_(&sidebar_state);
+            },
         ))
 }
 
@@ -4196,7 +4287,10 @@ fn root_view_(state: AppState_) -> impl IntoElement {
     let width_state = state.clone();
     let resize_state = state.clone();
     let visible_state = state.clone();
+    let backdrop_cond_state = state.clone();
+    let backdrop_press_state = state.clone();
     view()
+        .relative()
         .size_full()
         .flex_col()
         .bg(move || theme().background)
@@ -4226,6 +4320,21 @@ fn root_view_(state: AppState_) -> impl IntoElement {
                         .child(resizable_panel().child(right_pane_(right_state.clone()))),
                 ),
         )
+        .child(when(
+            move || backdrop_cond_state.menu_bar_visible_.get(),
+            move || {
+                let press_state = backdrop_press_state.clone();
+                view()
+                    .test_id("menu-backdrop")
+                    .focusable(false)
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .top(px(38.0))
+                    .bottom(px(0.0))
+                    .on_press(move || close_menu_bar_(&press_state))
+            },
+        ))
 }
 
 /// 构建 GUI 根窗口。

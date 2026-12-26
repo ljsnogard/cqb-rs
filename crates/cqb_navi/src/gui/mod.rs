@@ -166,3 +166,6 @@ mod tests_ {
         assert!(parse_gui_args_(Vec::new()).is_err());
     }
 }
+
+#[cfg(test)]
+mod window_tests_;

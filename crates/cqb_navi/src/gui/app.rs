@@ -33,8 +33,9 @@ use super::{
     settings::{Settings_, load_ as load_settings_, save_ as save_settings_},
     svg,
     tags::{
-        GapItem_, TagGapResult_, TagItem_, TagListResult_, gaps_ as tag_gaps_,
-        list_ as tag_list_, review_ as tag_review_, status_label_,
+        GapItem_, OccurrenceItem_, OccurrenceResult_, TagGapResult_, TagItem_, TagListResult_,
+        TagSelection_, gaps_ as tag_gaps_, list_ as tag_list_, lock_ as tag_lock_,
+        occurrences_ as tag_occurrences_, review_ as tag_review_, status_label_, tag_text_,
     },
     tree::{TreeEntry_, list_dir_},
     workspace::{
@@ -192,6 +193,16 @@ struct AppState_ {
     tag_items_: Signal<Vec<TagItem_>>,
     /// 标签列表总数。
     tag_total_: Signal<u64>,
+    /// 用户标签词汇表是否锁定。
+    tag_locked_: Signal<bool>,
+    /// 当前正在查看出现位置的用户标签。
+    tag_selected_: Signal<Option<TagSelection_>>,
+    /// 出现位置条目。
+    tag_occurrences_: Signal<Vec<OccurrenceItem_>>,
+    /// 出现位置总数。
+    tag_occurrences_total_: Signal<u64>,
+    /// 出现位置请求是否正在进行。
+    tag_occurrences_running_: Signal<bool>,
     /// 缺失标签条目。
     gap_items_: Signal<Vec<GapItem_>>,
     /// 缺失标签总数。
@@ -258,6 +269,11 @@ fn new_state_() -> AppState_ {
         tag_mode_: signal(TagPanelMode_::Pending),
         tag_items_: signal(Vec::<TagItem_>::new()),
         tag_total_: signal(0u64),
+        tag_locked_: signal(false),
+        tag_selected_: signal(None),
+        tag_occurrences_: signal(Vec::<OccurrenceItem_>::new()),
+        tag_occurrences_total_: signal(0u64),
+        tag_occurrences_running_: signal(false),
         gap_items_: signal(Vec::<GapItem_>::new()),
         gap_total_: signal(0u64),
         tag_running_: signal(false),
@@ -313,6 +329,23 @@ async fn tag_gaps_blocking_(
     {
         Ok(result) => result,
         Err(error) => Err(format!("缺失标签后台任务失败：{error}")),
+    }
+}
+
+/// 在后台阻塞线程上读取用户标签的出现位置。
+async fn tag_occurrences_blocking_(
+    socket: PathBuf,
+    workspace: PathBuf,
+    meta: cqb_core::labels::MetaLabel,
+    label: String,
+) -> Result<OccurrenceResult_, String> {
+    match blocking(move || {
+        tag_occurrences_(&socket, &workspace, meta, &label, TAG_LIMIT_)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("出现位置后台任务失败：{error}")),
     }
 }
 
@@ -518,6 +551,11 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     state.tag_mode_.set(TagPanelMode_::Pending);
     state.tag_items_.set(Vec::new());
     state.tag_total_.set(0u64);
+    state.tag_locked_.set(false);
+    state.tag_selected_.set(None);
+    state.tag_occurrences_.set(Vec::new());
+    state.tag_occurrences_total_.set(0u64);
+    state.tag_occurrences_running_.set(false);
     state.gap_items_.set(Vec::new());
     state.gap_total_.set(0u64);
     state.tag_running_.set(false);
@@ -996,6 +1034,7 @@ fn toggle_tags_panel_(state: &AppState_) {
         let generation = state.tag_generation_.get_untracked() + 1u64;
         state.tag_generation_.set(generation);
         state.tag_running_.set(false);
+        clear_tag_selection_(state);
     }
 }
 
@@ -1023,13 +1062,22 @@ fn tag_mode_button_label_(state: &AppState_, mode: TagPanelMode_) -> String {
     }
 }
 
-/// 请求刷新标签面板。
+/// 清空当前出现位置视图。
+fn clear_tag_selection_(state: &AppState_) {
+    state.tag_selected_.set(None);
+    state.tag_occurrences_.set(Vec::new());
+    state.tag_occurrences_total_.set(0u64);
+    state.tag_occurrences_running_.set(false);
+}
+
+/// 请求刷新标签词汇表面板。
 fn request_tag_refresh_(state: &AppState_) {
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
     };
     let generation = state.tag_generation_.get_untracked() + 1u64;
     state.tag_generation_.set(generation);
+    clear_tag_selection_(state);
     if !can_search_(state) {
         state.tag_running_.set(false);
         state.tag_items_.set(Vec::new());
@@ -1076,6 +1124,7 @@ fn request_tag_refresh_(state: &AppState_) {
             Ok(TagPanelResult_::List(result)) => {
                 state.tag_items_.set(result.items_);
                 state.tag_total_.set(result.total_);
+                state.tag_locked_.set(result.locked_);
                 state.gap_items_.set(Vec::new());
                 state.gap_total_.set(0u64);
                 state.tag_error_.set(None);
@@ -1098,7 +1147,7 @@ fn request_tag_refresh_(state: &AppState_) {
     });
 }
 
-/// 提交一次标签审核动作并在成功后刷新列表。
+/// 提交一次词汇表标签审核动作并在成功后刷新列表。
 fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
@@ -1108,12 +1157,13 @@ fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
         return;
     }
     let socket = cqb_http::path::uds_path(&workspace.root_);
-    let item = item.clone();
+    let meta = item.meta_;
+    let label = item.label_.clone();
     let workspace_generation = state.workspace_generation_.get_untracked();
     let state = state.clone();
     spawn_app_(state.owner_, async move {
         let result = match blocking(move || {
-            tag_review_(&socket, &item.symbol_id_, &item.tag_, action)
+            tag_review_(&socket, meta, &label, action)
         })
         .await
         {
@@ -1124,8 +1174,14 @@ fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
             return;
         }
         match result {
-            Ok(status) => {
-                set_status_(&state, format!("标签{}", status_label_(status)));
+            Ok(result) => {
+                let message = if result.status_.is_some() {
+                    "标签已批准"
+                } else {
+                    "标签已从词汇表删除"
+                };
+                state.tag_locked_.set(result.locked_);
+                set_status_(&state, message);
                 if state.show_tags_.get_untracked() {
                     request_tag_refresh_(&state);
                 }
@@ -1133,6 +1189,109 @@ fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
             Err(error) => set_status_(&state, error),
         }
     });
+}
+
+/// 锁定或解锁用户标签词汇表。
+fn set_tag_locked_(state: &AppState_, locked: bool) {
+    let Some(workspace) = state.workspace_.get_untracked() else {
+        return;
+    };
+    if !can_search_(state) {
+        set_status_(state, "索引尚未就绪或服务未运行");
+        return;
+    }
+    let socket = cqb_http::path::uds_path(&workspace.root_);
+    let workspace_generation = state.workspace_generation_.get_untracked();
+    let state = state.clone();
+    spawn_app_(state.owner_, async move {
+        let result = match blocking(move || tag_lock_(&socket, locked)).await {
+            Ok(result) => result,
+            Err(error) => Err(format!("词汇表锁定后台任务失败：{error}")),
+        };
+        if state.workspace_generation_.get_untracked() != workspace_generation {
+            return;
+        }
+        match result {
+            Ok(locked) => {
+                state.tag_locked_.set(locked);
+                set_status_(
+                    &state,
+                    if locked {
+                        "用户标签词汇表已锁定"
+                    } else {
+                        "用户标签词汇表已解锁"
+                    },
+                );
+                if state.show_tags_.get_untracked() {
+                    request_tag_refresh_(&state);
+                }
+            }
+            Err(error) => set_status_(&state, error),
+        }
+    });
+}
+
+/// 打开一个用户标签的出现位置列表。
+fn view_tag_occurrences_(state: &AppState_, item: &TagItem_) {
+    let Some(workspace) = state.workspace_.get_untracked() else {
+        return;
+    };
+    if !can_search_(state) {
+        set_status_(state, "索引尚未就绪或服务未运行");
+        return;
+    }
+    let generation = state.tag_generation_.get_untracked() + 1u64;
+    state.tag_generation_.set(generation);
+    state.tag_running_.set(false);
+    state.tag_selected_.set(Some(TagSelection_ {
+        meta_: item.meta_,
+        label_: item.label_.clone(),
+    }));
+    state.tag_occurrences_.set(Vec::new());
+    state.tag_occurrences_total_.set(0u64);
+    state.tag_occurrences_running_.set(true);
+    state.tag_error_.set(None);
+    let socket = cqb_http::path::uds_path(&workspace.root_);
+    let workspace_root = workspace.root_.clone();
+    let workspace_generation = state.workspace_generation_.get_untracked();
+    let meta = item.meta_;
+    let label = item.label_.clone();
+    let state = state.clone();
+    spawn_app_(state.owner_, async move {
+        let result = tag_occurrences_blocking_(
+            socket,
+            workspace_root,
+            meta,
+            label,
+        )
+        .await;
+        if state.tag_generation_.get_untracked() != generation
+            || state.workspace_generation_.get_untracked() != workspace_generation
+        {
+            return;
+        }
+        state.tag_occurrences_running_.set(false);
+        match result {
+            Ok(result) => {
+                state.tag_occurrences_.set(result.items_);
+                state.tag_occurrences_total_.set(result.total_);
+                state.tag_error_.set(None);
+            }
+            Err(error) => {
+                state.tag_occurrences_.set(Vec::new());
+                state.tag_occurrences_total_.set(0u64);
+                state.tag_error_.set(Some(error));
+            }
+        }
+    });
+}
+
+/// 返回标签词汇表列表。
+fn back_to_tags_(state: &AppState_) {
+    let generation = state.tag_generation_.get_untracked() + 1u64;
+    state.tag_generation_.set(generation);
+    clear_tag_selection_(state);
+    state.tag_error_.set(None);
 }
 
 /// 把文件树条目转成 Tree 项目。
@@ -2231,7 +2390,7 @@ fn history_panel_(state: AppState_) -> impl IntoElement {
         ))
 }
 
-/// 标签面板的条目计数文本。
+/// 标签词汇表面板的条目计数文本。
 fn tag_count_text_(state: &AppState_) -> String {
     if state.tag_running_.get() {
         return "加载中…".to_owned();
@@ -2260,9 +2419,28 @@ fn tag_count_text_(state: &AppState_) -> String {
     }
 }
 
-/// 标签审查面板。
-fn tags_panel_(state: AppState_) -> impl IntoElement {
-    let refresh_state = state.clone();
+/// 出现位置列表的计数文本。
+fn tag_occurrence_count_text_(state: &AppState_) -> String {
+    if state.tag_occurrences_running_.get() {
+        return "加载中…".to_owned();
+    }
+    if state.tag_error_.get().is_some() {
+        return "请求失败".to_owned();
+    }
+    let total = state.tag_occurrences_total_.get();
+    let shown = state.tag_occurrences_.get().len();
+    if total == 0u64 {
+        return "没有出现记录".to_owned();
+    }
+    if total as usize > shown {
+        format!("共 {total} 次出现，显示前 {shown} 次")
+    } else {
+        format!("共 {total} 次出现")
+    }
+}
+
+/// 用户标签词汇表列表与缺失标签视图。
+fn tag_inventory_view_(state: AppState_) -> impl IntoElement {
     let pending_state = state.clone();
     let pending_click_state = state.clone();
     let all_state = state.clone();
@@ -2270,8 +2448,6 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
     let gaps_state = state.clone();
     let gaps_click_state = state.clone();
     let count_state = state.clone();
-    let error_cond_state = state.clone();
-    let error_text_state = state.clone();
     let list_cond_state = state.clone();
     let tag_items = state.tag_items_;
     let tag_row_state = state.clone();
@@ -2283,22 +2459,6 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
         .min_h(px(0.0))
         .flex_col()
         .gap_2()
-        .p(px(12.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text("标签审查")
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(action_button_(
-                    || "刷新".to_owned(),
-                    move || request_tag_refresh_(&refresh_state),
-                )),
-        )
         .child(
             view()
                 .flex_row()
@@ -2324,15 +2484,6 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                 .text_color(move || theme().muted_foreground),
         )
         .child(when(
-            move || error_cond_state.tag_error_.get().is_some(),
-            move || {
-                text(move || error_text_state.tag_error_.get().unwrap_or_default())
-                    .text_size(px(11.0))
-                    .text_color(move || theme().destructive)
-                    .number_of_lines(3)
-            },
-        ))
-        .child(when(
             move || list_cond_state.tag_mode_.get() != TagPanelMode_::Gaps,
             move || {
                 let tag_row_state = tag_row_state.clone();
@@ -2344,15 +2495,40 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                         |item: &TagItem_| item.id_,
                         move |item, _| {
                             let value = item.get_untracked();
-                            let open_state = tag_row_state.clone();
-                            let open_file = value.file_.clone();
-                            let open_line = value.line_;
+                            let position_state = tag_row_state.clone();
+                            let position_item = value.clone();
                             let approve_state = tag_row_state.clone();
                             let approve_item = value.clone();
-                            let lock_state = tag_row_state.clone();
-                            let lock_item = value.clone();
                             let delete_state = tag_row_state.clone();
-                            let delete_item = value;
+                            let delete_item = value.clone();
+                            let info_state = tag_row_state.clone();
+                            let info_item = value.clone();
+                            let mut buttons = view()
+                                .flex_none()
+                                .flex_row()
+                                .gap_1()
+                                .child(action_button_(
+                                    || "位置".to_owned(),
+                                    move || {
+                                        view_tag_occurrences_(&position_state, &position_item)
+                                    },
+                                ));
+                            if value.in_vocabulary_ && value.status_ != TagStatus::Approved {
+                                buttons = buttons.child(action_button_(
+                                    || "批准".to_owned(),
+                                    move || {
+                                        review_tag_(&approve_state, &approve_item, TagAction::Approve)
+                                    },
+                                ));
+                            }
+                            if value.in_vocabulary_ {
+                                buttons = buttons.child(action_button_(
+                                    || "删除".to_owned(),
+                                    move || {
+                                        review_tag_(&delete_state, &delete_item, TagAction::Delete)
+                                    },
+                                ));
+                            }
                             view()
                                 .flex_row()
                                 .items_start()
@@ -2367,11 +2543,7 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .on_press(move || {
-                                            open_file_(
-                                                &open_state,
-                                                open_file.clone(),
-                                                Some(open_line),
-                                            );
+                                            view_tag_occurrences_(&info_state, &info_item)
                                         })
                                         .child(
                                             text(move || item.get().tag_text_.clone())
@@ -2380,11 +2552,15 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                                         )
                                         .child(
                                             text(move || {
+                                                let item = item.get();
+                                                let status = if item.in_vocabulary_ {
+                                                    status_label_(item.status_)
+                                                } else {
+                                                    "未收录"
+                                                };
                                                 format!(
-                                                    "{} · {} · {}",
-                                                    item.get().title_.clone(),
-                                                    item.get().kind_.clone(),
-                                                    status_label_(item.get().status_),
+                                                    "出现 {} 次 · {}",
+                                                    item.occurrences_, status,
                                                 )
                                             })
                                             .text_size(px(10.0))
@@ -2392,42 +2568,7 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                                             .number_of_lines(2),
                                         ),
                                 )
-                                .child(
-                                    view()
-                                        .flex_none()
-                                        .flex_row()
-                                        .gap_1()
-                                        .child(action_button_(
-                                            || "批准".to_owned(),
-                                            move || {
-                                                review_tag_(
-                                                    &approve_state,
-                                                    &approve_item,
-                                                    TagAction::Approve,
-                                                )
-                                            },
-                                        ))
-                                        .child(action_button_(
-                                            || "锁定".to_owned(),
-                                            move || {
-                                                review_tag_(
-                                                    &lock_state,
-                                                    &lock_item,
-                                                    TagAction::Lock,
-                                                )
-                                            },
-                                        ))
-                                        .child(action_button_(
-                                            || "删除".to_owned(),
-                                            move || {
-                                                review_tag_(
-                                                    &delete_state,
-                                                    &delete_item,
-                                                    TagAction::Delete,
-                                                )
-                                            },
-                                        )),
-                                )
+                                .child(buttons)
                         },
                     )))
             },
@@ -2481,6 +2622,174 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                     )))
             },
         ))
+}
+
+/// 单个用户标签的出现位置视图。
+fn tag_occurrences_view_(state: AppState_) -> impl IntoElement {
+    let back_state = state.clone();
+    let title_state = state.clone();
+    let count_state = state.clone();
+    let items_state = state.clone();
+    let row_state = state.clone();
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_col()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(action_button_(
+                    || "← 返回词汇表".to_owned(),
+                    move || back_to_tags_(&back_state),
+                ))
+                .child(
+                    text(move || {
+                        title_state
+                            .tag_selected_
+                            .get()
+                            .map(|selection| {
+                                tag_text_(selection.meta_, &selection.label_)
+                            })
+                            .unwrap_or_default()
+                    })
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::BOLD)
+                    .number_of_lines(1),
+                ),
+        )
+        .child(
+            text(move || tag_occurrence_count_text_(&count_state))
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(view().flex_col().gap_1().w_full().child(each(
+                    items_state.tag_occurrences_,
+                    |item: &OccurrenceItem_| item.id_,
+                    move |item, _| {
+                        let value = item.get_untracked();
+                        let open_state = row_state.clone();
+                        let open_file = value.file_;
+                        let open_line = value.line_;
+                        view()
+                            .flex_col()
+                            .gap_1()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .on_press(move || {
+                                open_file_(
+                                    &open_state,
+                                    open_file.clone(),
+                                    Some(open_line),
+                                );
+                            })
+                            .child(
+                                text(move || item.get().title_.clone())
+                                    .text_size(px(12.0))
+                                    .number_of_lines(1),
+                            )
+                            .child(
+                                text(move || {
+                                    format!(
+                                        "{} · {}",
+                                        item.get().kind_.clone(),
+                                        status_label_(item.get().status_),
+                                    )
+                                })
+                                .text_size(px(10.0))
+                                .text_color(move || theme().muted_foreground)
+                                .number_of_lines(2),
+                            )
+                    },
+                ))),
+        )
+}
+
+/// 标签词汇表面板。
+fn tags_panel_(state: AppState_) -> impl IntoElement {
+    let refresh_state = state.clone();
+    let lock_cond_state = state.clone();
+    let lock_label_state = state.clone();
+    let lock_toggle_state = state.clone();
+    let error_cond_state = state.clone();
+    let error_text_state = state.clone();
+    let selected_cond_state = state.clone();
+    let occurrence_state = state.clone();
+    let inventory_state = state.clone();
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_col()
+        .gap_2()
+        .p(px(12.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text("标签词汇表")
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(action_button_(
+                    || "刷新".to_owned(),
+                    move || request_tag_refresh_(&refresh_state),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text(move || {
+                        if lock_cond_state.tag_locked_.get() {
+                            "词汇表：已锁定".to_owned()
+                        } else {
+                            "词汇表：未锁定".to_owned()
+                        }
+                    })
+                    .text_size(px(11.0))
+                    .text_color(move || theme().muted_foreground),
+                )
+                .child(action_button_(
+                    move || {
+                        if lock_label_state.tag_locked_.get() {
+                            "解锁".to_owned()
+                        } else {
+                            "锁定".to_owned()
+                        }
+                    },
+                    move || {
+                        let next = !lock_toggle_state.tag_locked_.get_untracked();
+                        set_tag_locked_(&lock_toggle_state, next);
+                    },
+                )),
+        )
+        .child(when(
+            move || error_cond_state.tag_error_.get().is_some(),
+            move || {
+                text(move || error_text_state.tag_error_.get().unwrap_or_default())
+                    .text_size(px(11.0))
+                    .text_color(move || theme().destructive)
+                    .number_of_lines(3)
+            },
+        ))
+        .child(
+            when(
+                move || selected_cond_state.tag_selected_.get().is_some(),
+                move || tag_occurrences_view_(occurrence_state.clone()),
+            )
+            .otherwise(move || tag_inventory_view_(inventory_state.clone())),
+        )
 }
 
 /// 左侧栏底部：提示与 WebKit 兼容模式开关。

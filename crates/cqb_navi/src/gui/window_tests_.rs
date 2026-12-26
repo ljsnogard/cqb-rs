@@ -346,8 +346,9 @@ fn headless_persists_webkit_compatibility_mode_() {
 /// unavailable.
 ///
 /// - 手段：准备无 `.cqb` 与 `Cargo.toml` 的工作区并写入历史，启动无窗口引擎，打开主菜单的
-///   View 子菜单并点击 Tag Review，等待标签审查面板与模式按钮出现；再点击“缺失标签”。
-/// - 判定：面板标题与“待审/全部/缺失标签”按钮出现，并显示“索引尚未就绪或服务未运行”。
+///   View 子菜单并点击 Tag Review，等待标签词汇表面板与锁定状态出现；再点击“缺失标签”。
+/// - 判定：面板标题、词汇表锁定状态与“待审/全部/缺失标签”入口出现，并显示
+///   “索引尚未就绪或服务未运行”。
 /// - Method: prepare a workspace without `.cqb` or `Cargo.toml`, write history, start the
 ///   headless engine, open the main menu's View submenu and press Tag Review, wait for the
 ///   panel and mode buttons, then press "缺失标签".
@@ -379,8 +380,10 @@ fn headless_opens_tag_review_panel_() {
         .expect("View 子菜单应显示 Tag Review");
     app.press("text:Tag Review")
         .expect("应能打开标签审查面板");
-    app.wait_for("text:标签审查")
-        .expect("应显示标签审查面板标题");
+    app.wait_for("text:标签词汇表")
+        .expect("应显示标签词汇表面板标题");
+    app.wait_for("text:词汇表：未锁定")
+        .expect("应显示词汇表锁定状态");
     app.wait_for("text:/索引尚未就绪或服务未运行/")
         .expect("服务未就绪时应显示提示");
     app.press("text:缺失标签")

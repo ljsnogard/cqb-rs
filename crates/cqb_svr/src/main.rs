@@ -95,6 +95,8 @@ struct ServerArgs_<A: AllocatorClone = Global> {
     rs_scan_: Option<AbsString<A>>,
     /// 显式 cqb_graph 路径。
     cqb_graph_: Option<AbsString<A>>,
+    /// 是否跳过启动时的初始 rs_scan 子进程。
+    no_initial_scan_: bool,
 }
 
 /// 解析命令行参数。
@@ -105,6 +107,7 @@ where
 {
     let mut rs_scan = None;
     let mut cqb_graph = None;
+    let mut no_initial_scan = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--rs-scan" => {
@@ -119,9 +122,11 @@ where
                     .ok_or_else(|| "选项 --cqb-graph 缺少参数".to_string())?;
                 cqb_graph = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
             }
+            "--no-initial-scan" => no_initial_scan = true,
             "--help" | "-h" => {
                 return Err(
-                    "用法: cqb_svr [--rs-scan <path>] [--cqb-graph <path>]".to_string()
+                    "用法: cqb_svr [--rs-scan <path>] [--cqb-graph <path>] [--no-initial-scan]"
+                        .to_string()
                 );
             }
             other => return Err(format!("未知参数：{other}")),
@@ -130,6 +135,7 @@ where
     Ok(ServerArgs_ {
         rs_scan_: rs_scan,
         cqb_graph_: cqb_graph,
+        no_initial_scan_: no_initial_scan,
     })
 }
 
@@ -192,11 +198,15 @@ where
         .rs_scan_
         .as_ref()
         .map(|path| Path::new(path.as_str()));
-    let child = match spawn_rs_scan_(&root, &socket, rs_scan_explicit) {
-        Ok(child) => Some(child),
-        Err(error) => {
-            eprintln!("cqb_svr: 警告：{error}");
-            None
+    let child = if args.no_initial_scan_ {
+        None
+    } else {
+        match spawn_rs_scan_(&root, &socket, rs_scan_explicit) {
+            Ok(child) => Some(child),
+            Err(error) => {
+                eprintln!("cqb_svr: 警告：{error}");
+                None
+            }
         }
     };
 
@@ -306,5 +316,28 @@ mod tests_ {
             locate_executable_("cqb_missing_helper_xyz", None),
             PathBuf::from("cqb_missing_helper_xyz")
         );
+    }
+
+    /// 测试目标：`--no-initial-scan` 被识别且默认不启用。
+    /// Test goal: `--no-initial-scan` is recognized and is off by default.
+    ///
+    /// - 手段：用空参数与带 `--no-initial-scan` 的参数分别调用 `parse_args_`。
+    /// - 判定：默认 `no_initial_scan_` 为 false；显式传入后为 true。
+    /// - Method: call `parse_args_` with empty arguments and with `--no-initial-scan`.
+    /// - Verdict: `no_initial_scan_` defaults to false and becomes true when passed.
+    #[test]
+    fn parse_args_reads_no_initial_scan_() {
+        let alloc: ServerAlloc =
+            BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, PageSize::P4K)
+                .expect("P4K 应受支持");
+        let defaults =
+            parse_args_(std::iter::empty(), &alloc).expect("默认参数应解析成功");
+        assert!(!defaults.no_initial_scan_);
+        let args = parse_args_(
+            ["--no-initial-scan"].into_iter().map(str::to_string),
+            &alloc,
+        )
+        .expect("参数应解析成功");
+        assert!(args.no_initial_scan_);
     }
 }

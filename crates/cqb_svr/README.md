@@ -30,6 +30,9 @@ socket 绑定到：
 `POST /index` 提交 `IndexRequest::Snapshot`。可用 `--rs-scan <path>` 指定可执行文件。
 服务退出时回收子进程并清理 socket。
 
+传入 `--no-initial-scan` 可跳过启动时的初始快照子进程，适用于由外部调用方自行启动并
+跟踪 `rs_scan`（例如 `cqb_navi` 的图形界面）的场景；不传时行为保持不变。
+
 索引保存在 `.cqb/cidb.db` 中，按版本保留当前与历史快照；不主动监听文件变化，等待
 `rs_scan --incremental` 主动推送增量（常驻进程的增量触发通知尚未实现）。
 

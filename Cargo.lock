@@ -1043,19 +1043,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cqb_graph"
-version = "0.1.0"
-dependencies = [
- "abs_denco",
- "abs_str",
- "compio",
- "cqb_core",
- "cqb_http",
- "json_denco",
- "serde_json",
-]
-
-[[package]]
 name = "cqb_http"
 version = "0.1.0"
 dependencies = [

@@ -4,8 +4,8 @@
 网络传输使用 `cqb_http` 的 compio 异步 UDS 客户端（入口运行在 compio 运行时；CPU/报告
 逻辑保持同步），默认输出一张声明架构 SVG。无头模式承接原 `cqb_graph` 的全部 12 个参数、
 默认输出与退出码；`cqb_graph` 已在验收后移除，`cqb_svr` 的分析 worker 默认由 `cqb_navi`
-运行。启用 Cargo feature `gui` 时另提供 nsh 图形界面（工作区浏览、代码搜索、只读文档与
-SVG 查看）。
+运行。启用 Cargo feature `gui` 时另提供 nsh 图形界面（工作区浏览、代码搜索、标签审查、
+只读文档与 SVG 查看）。
 
 ## 构建与运行
 
@@ -199,8 +199,8 @@ domain。所有检查只报告证据，不自动改写源码中的标签。
 - **应用菜单**：顶部左上角的菜单按钮默认隐藏 `File`、`Edit`、`View`、`Help`，点击后展开。
   `File` 收纳 `Open Folder…`、`Recent Workspaces`（切换侧栏最近历史列表）与 `Quit`；
   `Edit` 对当前只读代码/文本查看器提供 `Copy`、`Select All`（撤销、重做、剪切、粘贴在
-  只读查看器中禁用）；`View` 提供 WebKit 兼容模式开关；`Help` 显示关于对话框。顶部栏
-  显示当前工作区名称。
+  只读查看器中禁用）；`View` 提供 WebKit 兼容模式开关与 `Tag Review`；`Help` 显示关于
+  对话框。顶部栏显示当前工作区名称。
 - **工作区**：根为 `.cqb` 的父目录，传入 `.cqb` 本身或其父目录都可打开。访问历史记录
   MRU，支持切换、移除与清空；无参数启动时优先打开上次有效工作区。
 - **用户数据**：历史与设置保存在用户级数据目录（Linux 通常为
@@ -214,6 +214,13 @@ domain。所有检查只报告证据，不自动改写源码中的标签。
   “全量索引”按钮。
 - **搜索**：搜索框把查询提交到 `cqb_svr /query`（上限 100 条），展示符号与关系结果；
   点击结果打开对应文件并跳到符号源位置。不索引源码正文，不提供历史 revision 选择。
+- **标签审查**：`View → Tag Review` 打开侧栏标签审查面板。面板通过 `POST /tags` 查看
+  “待审”或“全部”标签（显示标签文本、符号、状态），对每条标签提供“批准”“锁定”“删除”
+  按钮并调用 `POST /tags/review`；“缺失标签”模式调用 `POST /tags/gaps`，按默认建模对象
+  （类型与函数）与 `@ability/@domain/@layer` 要求列出缺失标签的符号。列表单次最多显示
+  1000 条并显示总数（服务端响应支持 `limit`/`offset` 分页）。点击条目跳到源位置；服务
+  未就绪或请求失败时显示错误。面板只修改 `cqb_svr` 中的审核决策，不改源码注释；索引
+  完成后若面板打开会自动刷新。
 - **文件树**：基于 nsh 官方 `Tree` 组件，行内容通过其 `render_item` 按深度缩进并按目录
   展开状态旋转箭头，带悬停、选中与键盘焦点样式；遵循 `.gitignore`、隐藏 `.git`/`.cqb`、
   按需加载子目录，单击文件打开。
@@ -239,11 +246,13 @@ python3 ../format_use_imports.py --check .
 ```
 
 `--features gui` 下的 `gui::window_tests_` 用 nsh-testing 无窗口引擎驱动真实 App，覆盖
-顶部主菜单与 File 入口、从 File 菜单打开历史并切换工作区、嵌套文件树缩进与懒加载、
-Edit 菜单的 Select All / Copy、空历史启动以及 WebKit 兼容模式持久化。Linux 人工验证
-覆盖服务托管与退出清理、初始/增量/全量索引、搜索符号与关系跳转、文件树、多标签查看
-以及 SVG 渲染/交互/缩放/平移。设计定稿与待办事项见
-[Issue #7](https://github.com/ljsnogard/cqb-rs/issues/7)。
+顶部主菜单与 File/View 入口、从 File 菜单打开历史并切换工作区、嵌套文件树缩进与懒加载、
+Edit 菜单的 Select All / Copy、空历史启动、标签审查面板入口与服务不可用提示以及 WebKit
+兼容模式持久化。`gui::tags` 的测试通过临时 UDS HTTP 服务验证 `/tags`、`/tags/review`、
+`/tags/gaps` 请求编码与响应解析。Linux 人工验证覆盖服务托管与退出清理、初始/增量/全量
+索引、搜索符号与关系跳转、文件树、多标签查看以及 SVG 渲染/交互/缩放/平移。标签审核
+协议、GUI 行为与验收标准见 [Issue #8](https://github.com/ljsnogard/cqb-rs/issues/8)；
+原 GUI 需求见 [Issue #7](https://github.com/ljsnogard/cqb-rs/issues/7)。
 
 无头 CLI 集成测试检查 `--help` 列出全部 12 个无头选项，以及非法参数以非零退出码失败。
 验收阶段曾在小型工作区对原 `cqb_graph` 与 `cqb_navi` 使用相同参数（覆盖

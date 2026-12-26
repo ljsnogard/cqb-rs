@@ -43,7 +43,8 @@ socket 绑定到：
 
 - `POST /index`：接收 `IndexRequest`（`{"Snapshot": ...}` 或 `{"Delta": ...}`），
   交给 cidb 事务应用并原子切换当前版本；返回 `IndexResponse`（版本、符号/关系数、
-  应用变化数）。
+  应用变化数）。快照/增量中的标签作为原始扫描证据保存，默认处于待审状态，需经标签审核
+  才作为有效标签生效。
 - `POST /query`：接收 `QueryRequest`：
 
   ```bash
@@ -67,6 +68,21 @@ socket 绑定到：
   终点，外部 crate 不继续展开）与 `revision`。响应 `DepsResponse` 回显方向/深度/外部参数，
   `entries` 每项含 `symbol`、`degree`（最短度数）、`path`（含起止点）、最后一条边的
   `kind` 与 `resolution`。unresolved 边不参与遍历；环与自环不会导致无限循环。
+- `POST /tags`：标签审核列表，请求
+  `TagListRequest { revision?, status?, limit?, offset? }`；`status` 可取 `pending`、
+  `approved`、`locked`、`deleted`，缺省返回全部状态。响应 `TagListResponse` 的
+  `entries` 每项包含符号快照、标签出现与状态；当前版本已扫描标签与决策记录合并展示，
+  锁定但当前未扫描的标签也可列出。
+- `POST /tags/review`：审核动作，请求
+  `TagReviewRequest { revision?, symbol, tag, action }`，`action` 为 `approve`、`lock`
+  或 `delete`；响应 `TagReviewResponse { revision, status }`。批准（`approved`）仅在
+  当前版本仍存在同一原始标签时生效；锁定（`locked`）不受后续扫描是否继续产出影响；
+  删除（`deleted`）抑制标签生效。审核只修改 cidb 决策，不修改源码注释。
+- `POST /tags/gaps`：缺失标签查询，请求
+  `TagGapRequest { revision?, kinds?, required?, limit?, offset? }`；`kinds` 缺省为
+  `struct/enum/union/trait/type_alias/function`，`required` 缺省为
+  `@ability/@domain/@layer`。响应 `TagGapResponse` 的每项给出符号与缺少的元标签类别，
+  只把有效标签计入已有标签。
 - `POST /analysis/jobs`：提交异步架构分析任务，请求 `{revision, params, contract}`，返回
   `job_id`、`status`、`version_id`、`params_hash`、`algorithm_version` 与 `cached`；
   同一 `(version_id, algorithm_version, params/contract 哈希)` 直接复用缓存（`cached:true`）。
@@ -87,8 +103,9 @@ socket 绑定到：
 
 - 空白或 `AND` 为与，`OR` 为或，`-`/`NOT` 为非，`(...)` 分组；
 - 裸词走全文搜索（`symbols` 的 name/full_path/signature/doc/tags_text FTS 索引）；
-- 字段：`kind:`、`name:`、`path:`、`crate:`、`module:`、`file:`、`tag:`
-  （`@role::define`、`@domain label`）、`references:`、`referenced-by:`、`calls:`、
+- 字段：`kind:`、`name:`、`path:`、`crate:`、`module:`、`file:`、`tag:`（只匹配有效
+  标签：`approved` 且当前版本仍有原始标签，或 `locked`；待审与已删除标签不会命中；
+  写法如 `@role::define`、`@domain label`）、`references:`、`referenced-by:`、`calls:`、
   `called-by:`、`implements:`、`implemented-by:`、`contains:`、`contained-by:`、
   `depends:`、`depended-by:`、`nests:`、`nested-by:`、`external-depends:`、
   `external-depended-by:`、`resolution:`、`external:`、`relation-kind:`、`rev:`；
@@ -108,12 +125,15 @@ socket 绑定到：
 - 默认 `limit=100`，上限 1000；结果按文件/行列稳定排序。Turso 0.9 的 FTS 固定查询模式
   暂不支持与版本过滤组合后的分值排序。
 - 历史匹配按符号名或全路径查找，尚未自动沿改名链追踪。
+- 标签审核决策按 `(symbol_key, tag)` 全局保存并作用于各版本查询；符号改名/移动产生新
+  身份时不迁移旧决策；锁定标签的位置取决策记录，因此历史版本中也可能显示该标签。
 
 ## 测试方法
 
 `crates/cqb_svr/tests/curl_uds.rs` 使用真实 `curl` 通过 UDS 覆盖初始化快照/增量、
 `POST /query` 的布尔/括号/标签/关系/历史版本/类型化查询、`POST /history`、
-`GET /health`、`Expect: 100-continue` 与 400 错误：
+`POST /tags`、`POST /tags/review`、`POST /tags/gaps`、`GET /health`、
+`Expect: 100-continue` 与 400 错误：
 
 ```bash
 cargo build --workspace

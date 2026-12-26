@@ -10,7 +10,9 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
   created_at、workspace、check_status、`is_current` 当前指针；
 - `symbols`：每个版本一行，键为 `(file, kind, path)` 的稳定编码，含 name、full_path、
   crate/module 路径、visibility、signature、doc、tags_text、fingerprint 与完整位置；
-- `tags`：符号关联的标签类别、MetaLabel、用户标签名与标签位置；
+- `tags`：符号关联的原始扫描标签（类别、MetaLabel、用户标签名与标签位置），默认待审；
+- `tag_decisions`：按 `(symbol_key, kind, meta, label_key)` 保存的标签审核决策
+  （`approved`/`locked`/`deleted`）与最近标签位置；查询时与 `tags` 合并为有效标签；
 - `relations`：source、kind、target（内部符号或外部路径）、resolution 与关系位置；
 - FTS：`CREATE INDEX symbols_fts ON symbols USING fts (name, full_path, signature, doc,
   tags_text)`，使用 Turso 的 FTS 索引方法（非 SQLite FTS5 虚拟表）。标签文本折叠进
@@ -22,7 +24,7 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
 
 schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使用
 `CREATE ... IF NOT EXISTS`；`IndexDb::open` 与 `migrate()` 会重复执行 `ensure_schema_()`。
-当前共有 4 张表、1 个 FTS 索引和 5 个普通索引。
+当前共有 5 张表、1 个 FTS 索引和 6 个普通索引。
 
 ### `versions`
 
@@ -59,7 +61,25 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 
 - `symbol_key` 引用 `symbols.key`；`kind` 为 `meta`（元标签）或 `user`（用户标签）；
 - `meta` 是 `MetaLabel` 线上名（如 `role::define`、`arch::domain`）；
-- `label` 是用户标签名（元标签为 NULL），位置列记录标签原文 span。
+- `label` 是用户标签名（元标签为 NULL），位置列记录标签原文 span；
+- 这些行只保存扫描原始证据，**默认不作为有效标签**；有效标签由 `tag_decisions` 决定。
+
+### `tag_decisions`
+
+列：`symbol_key`、`kind`、`meta`、`label`、`label_key`、`status`、`file`、
+`start_byte`、`end_byte`、`start_line`、`start_col`、`end_line`、`end_col`。
+主键 `(symbol_key, kind, meta, label_key)`，其中 `label_key` 使用空字符串表示元标签的
+空用户标签名，避免 SQLite 主键中 NULL 的语义问题。
+
+- 决策没有 `version_id`，按符号与标签身份跨版本保留；符号改名/移动产生新
+  `symbol_key` 时旧决策不迁移；
+- `status` 为 `approved`、`locked` 或 `deleted`；没有记录即待审；
+- `approved` 仅当所查版本的 `tags` 中仍存在同一 `(symbol_key, tag)` 时有效；
+- `locked` 不受当前扫描是否继续产出该标签影响，缺失原始标签时使用决策列保存的最近位置；
+- `deleted` 抑制标签生效，即使扫描再次产出同一标签也不生效；
+- 决策更新会刷新相关符号在所有版本中的 `symbols.tags_text`，使 FTS 与有效标签一致；
+  首次创建 `tag_decisions` 表的旧数据库会清空既有 `tags_text`，把升级前的标签统一置为
+  待审证据。
 
 ### `relations`
 
@@ -90,6 +110,7 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 | `symbols_file` | `symbols (version_id, file)` |
 | `tags_symbol` | `tags (version_id, symbol_key)` |
 | `relations_source` | `relations (version_id, source_key)` |
+| `tag_decisions_status` | `tag_decisions (status)` |
 
 ### 格式稳定性
 
@@ -108,6 +129,8 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 - 查询：`search(QuerySpec)`、`relations(RelationQuery)`、`history(HistoryRequest)`、
   `deps(DepsRequest)`、`diff(base, head)`、`health()`、`version(revision)`（按提交号或
   `v<编号>` 解析版本，供异步分析缓存键使用）；
+- 标签审核：`tag_list(TagListRequest)`、`tag_review(TagReviewRequest)`、
+  `tag_gaps(TagGapRequest)`；返回的符号标签与 `tag:` 过滤均为有效标签；
 - 关系查询字段覆盖 `references`、`calls`、`implements`、`contains`（TypeContains）、
   `depends`（SignatureDepends+TypeDepends）、`nests`（Contains）、`external-depends`
   （ExternalDepends）及对应入向字段，并支持 `resolution`、`external`、`relation-kind`
@@ -136,4 +159,5 @@ cargo test -p cidb
 ```
 
 集成测试覆盖快照/增量应用、字段/标签/全文/关系/历史版本查询、健康信息、符号历史、
-版本 diff 与错误基线拒绝。
+版本 diff 与错误基线拒绝，以及标签待审/批准/锁定/删除、有效标签查询和缺失标签过滤与
+分页。

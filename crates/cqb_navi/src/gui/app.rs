@@ -10,7 +10,7 @@ use std::{
 
 use nsh_base::{
     Editor, EditorApi, EditorCommand, TreeEntry, TreeItem, TreeItemPress, alert_dialog, editor,
-    input, menu, menu_item, menu_separator, submenu, theme, tree,
+    h_resizable, input, menu, menu_item, menu_separator, resizable_panel, submenu, theme, tree,
 };
 use nsh_core::{
     desktop::MenuRole,
@@ -18,6 +18,7 @@ use nsh_core::{
         StyleRefinement,
         desktop::{perform_menu_role, window as app_window},
     },
+    geometry::Points,
     prelude::*,
 };
 
@@ -32,6 +33,7 @@ use super::{
     search::{HealthInfo_, SearchItem_, SearchResponse_, health_, search_},
     settings::{Settings_, load_ as load_settings_, save_ as save_settings_},
     svg,
+    tabs::{DocKind_, DocumentTab_, NavEntry_, PaneId_, PaneNav_, SearchTab_, TabKind_, Tab_},
     tags::{
         GapItem_, OccurrenceItem_, OccurrenceResult_, TagGapResult_, TagItem_, TagListResult_,
         TagSelection_, gaps_ as tag_gaps_, list_ as tag_list_, lock_ as tag_lock_,
@@ -112,32 +114,13 @@ enum TagPanelResult_ {
     Gaps(TagGapResult_),
 }
 
-/// 文档类型。
+/// 打开文件时如何放置文档标签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DocKind_ {
-    /// 代码/文本，使用 Editor。
-    Code,
-    /// SVG，使用 WebView。
-    Svg,
-    /// 不支持的二进制。
-    Binary,
-}
-
-/// 一个打开的标签页。
-#[derive(Clone, PartialEq)]
-struct Tab_ {
-    /// 标签页编号。
-    id_: u64,
-    /// 文档绝对路径。
-    path_: PathBuf,
-    /// 标签显示名。
-    title_: SharedString,
-    /// 查看方式。
-    kind_: DocKind_,
-    /// 文本内容。
-    content_: SharedString,
-    /// Editor 语法语言。
-    language_: Option<SharedString>,
+enum OpenMode_ {
+    /// 在目标栏新建或聚焦文档标签。
+    NewTab,
+    /// 用文档替换指定标签。
+    ReplaceTab(u64),
 }
 
 /// GUI 共享状态。
@@ -165,28 +148,24 @@ struct AppState_ {
     tree_items_: Signal<Vec<TreeItem>>,
     /// 已加载子项的目录。
     loaded_dirs_: Rc<RefCell<HashSet<PathBuf>>>,
-    /// 搜索输入框。
-    search_query_: Signal<String>,
-    /// 搜索结果列表。
-    search_items_: Signal<Vec<SearchItem_>>,
-    /// 结果总数。
-    search_total_: Signal<u64>,
-    /// 是否正在查询。
-    search_running_: Signal<bool>,
-    /// 查询错误。
-    search_error_: Signal<Option<String>>,
-    /// 搜索请求代数，用于丢弃过期结果。
-    search_generation_: Signal<u64>,
-    /// 打开的标签页。
+    /// 所有标签页。
     tabs_: Signal<Vec<Tab_>>,
-    /// 当前标签页编号。
-    active_tab_: Signal<Option<u64>>,
+    /// 左栏活动标签页编号。
+    active_left_: Signal<Option<u64>>,
+    /// 右栏活动标签页编号。
+    active_right_: Signal<Option<u64>>,
+    /// 当前获得焦点的栏。
+    active_pane_: Signal<PaneId_>,
     /// 下一个标签页编号。
     next_tab_: Signal<u64>,
-    /// 是否在左侧显示最近工作区。
-    show_history_: Signal<bool>,
-    /// 是否显示标签审查面板。
-    show_tags_: Signal<bool>,
+    /// 左栏导航历史。
+    nav_left_: Signal<PaneNav_>,
+    /// 右栏导航历史。
+    nav_right_: Signal<PaneNav_>,
+    /// 左栏是否显示。
+    sidebar_visible_: Signal<bool>,
+    /// 左栏宽度。
+    sidebar_width_: Signal<f32>,
     /// 标签面板当前模式。
     tag_mode_: Signal<TagPanelMode_>,
     /// 标签列表条目。
@@ -215,8 +194,10 @@ struct AppState_ {
     tag_generation_: Signal<u64>,
     /// 最近一次操作的提示或错误。
     status_: Signal<Option<String>>,
-    /// 主 Editor 的组件引用。
-    editor_ref_: ComponentRef<Editor>,
+    /// 左栏 Editor 的组件引用。
+    editor_ref_left_: ComponentRef<Editor>,
+    /// 右栏 Editor 的组件引用。
+    editor_ref_right_: ComponentRef<Editor>,
     /// 当前进程托管的子进程表。
     processes_: Processes_,
 }
@@ -242,7 +223,8 @@ fn new_state_() -> AppState_ {
         }
     };
     let history_entries = history_store.entries_().to_vec();
-    let editor_ref = component_ref::<Editor>();
+    let editor_ref_left = component_ref::<Editor>();
+    let editor_ref_right = component_ref::<Editor>();
     AppState_ {
         owner_: owner,
         data_dir_: data_dir,
@@ -255,17 +237,15 @@ fn new_state_() -> AppState_ {
         index_: signal(IndexState_::Idle),
         tree_items_: signal(Vec::<TreeItem>::new()),
         loaded_dirs_: Rc::new(RefCell::new(HashSet::new())),
-        search_query_: signal(String::new()),
-        search_items_: signal(Vec::<SearchItem_>::new()),
-        search_total_: signal(0u64),
-        search_running_: signal(false),
-        search_error_: signal(None),
-        search_generation_: signal(0u64),
         tabs_: signal(Vec::<Tab_>::new()),
-        active_tab_: signal(None),
+        active_left_: signal(None),
+        active_right_: signal(None),
+        active_pane_: signal(PaneId_::Left),
         next_tab_: signal(0u64),
-        show_history_: signal(false),
-        show_tags_: signal(false),
+        nav_left_: signal(PaneNav_::default()),
+        nav_right_: signal(PaneNav_::default()),
+        sidebar_visible_: signal(true),
+        sidebar_width_: signal(360.0_f32),
         tag_mode_: signal(TagPanelMode_::Pending),
         tag_items_: signal(Vec::<TagItem_>::new()),
         tag_total_: signal(0u64),
@@ -280,7 +260,8 @@ fn new_state_() -> AppState_ {
         tag_error_: signal(None),
         tag_generation_: signal(0u64),
         status_: signal((!errors.is_empty()).then(|| errors.join("；"))),
-        editor_ref_: editor_ref,
+        editor_ref_left_: editor_ref_left,
+        editor_ref_right_: editor_ref_right,
         processes_: processes_().clone(),
     }
 }
@@ -377,45 +358,115 @@ fn spawn_app_(owner: Owner, future: impl std::future::Future<Output = ()> + 'sta
     });
 }
 
-/// 当前活动的标签页。
-fn active_tab_(state: &AppState_) -> Option<Tab_> {
-    let active = state.active_tab_.get()?;
-    let tabs = state.tabs_.get();
-    tabs.into_iter().find(|tab| tab.id_ == active)
+/// 返回指定栏的活动标签编号。
+fn active_tab_id_(state: &AppState_, pane: PaneId_) -> Option<u64> {
+    match pane {
+        PaneId_::Left => state.active_left_.get(),
+        PaneId_::Right => state.active_right_.get(),
+    }
 }
 
-/// 当前活动标签页的查看方式。
-fn active_kind_(state: &AppState_) -> Option<DocKind_> {
-    active_tab_(state).map(|tab| tab.kind_)
+/// 设置指定栏的活动标签编号（不改变焦点栏）。
+fn set_active_tab_id_(state: &AppState_, pane: PaneId_, id: Option<u64>) {
+    match pane {
+        PaneId_::Left => state.active_left_.set(id),
+        PaneId_::Right => state.active_right_.set(id),
+    }
 }
 
-/// 当前活动代码标签页的文本。
-fn active_code_text_(state: &AppState_) -> Option<SharedString> {
-    let tab = active_tab_(state)?;
-    (tab.kind_ == DocKind_::Code).then(|| tab.content_.clone())
+/// 激活指定栏的一个标签页并把焦点移到该栏。
+fn set_active_tab_(state: &AppState_, pane: PaneId_, id: Option<u64>) {
+    set_active_tab_id_(state, pane, id);
+    state.active_pane_.set(pane);
 }
 
-/// 当前活动代码标签页的语言。
-fn active_code_language_(state: &AppState_) -> Option<SharedString> {
-    let tab = active_tab_(state)?;
-    (tab.kind_ == DocKind_::Code)
-        .then(|| tab.language_.clone())
+/// 按编号查找标签页快照。
+fn find_tab_(state: &AppState_, id: u64) -> Option<Tab_> {
+    state
+        .tabs_
+        .get()
+        .into_iter()
+        .find(|tab| tab.id_ == id)
+}
+
+/// 返回指定栏的全部标签页。
+fn pane_tabs_(state: &AppState_, pane: PaneId_) -> Vec<Tab_> {
+    state
+        .tabs_
+        .get()
+        .into_iter()
+        .filter(|tab| tab.pane_ == pane)
+        .collect()
+}
+
+/// 返回指定栏的活动标签页。
+fn active_tab_for_pane_(state: &AppState_, pane: PaneId_) -> Option<Tab_> {
+    let id = active_tab_id_(state, pane)?;
+    find_tab_(state, id).filter(|tab| tab.pane_ == pane)
+}
+
+/// 返回当前焦点栏的活动标签页。
+fn active_pane_tab_(state: &AppState_) -> Option<Tab_> {
+    active_tab_for_pane_(state, state.active_pane_.get())
+}
+
+/// 返回指定栏的活动文档。
+fn active_document_(state: &AppState_, pane: PaneId_) -> Option<DocumentTab_> {
+    active_tab_for_pane_(state, pane)?
+        .document_()
+        .cloned()
+}
+
+/// 返回指定栏活动文档的查看方式。
+fn active_kind_(state: &AppState_, pane: PaneId_) -> Option<DocKind_> {
+    active_document_(state, pane).map(|document| document.kind_)
+}
+
+/// 返回指定栏活动代码文档的文本。
+fn active_code_text_(state: &AppState_, pane: PaneId_) -> Option<SharedString> {
+    let document = active_document_(state, pane)?;
+    (document.kind_ == DocKind_::Code).then(|| document.content_.clone())
+}
+
+/// 返回指定栏活动代码文档的语言。
+fn active_code_language_(state: &AppState_, pane: PaneId_) -> Option<SharedString> {
+    let document = active_document_(state, pane)?;
+    (document.kind_ == DocKind_::Code)
+        .then(|| document.language_.clone())
         .flatten()
 }
 
-/// 当前活动 SVG 标签页的视口页面 HTML。
-fn active_svg_html_(state: &AppState_) -> String {
+/// 返回指定栏活动 SVG 文档的视口页面 HTML。
+fn active_svg_html_(state: &AppState_, pane: PaneId_) -> String {
     let Some(workspace) = state.workspace_.get() else {
         return svg::viewer_html_("", None);
     };
-    let Some(tab) = active_tab_(state) else {
+    let Some(document) = active_document_(state, pane) else {
         return svg::viewer_html_("", None);
     };
-    if tab.kind_ != DocKind_::Svg {
+    if document.kind_ != DocKind_::Svg {
         return svg::viewer_html_("", None);
     }
-    let base = svg::svg_url_(&workspace.root_, &tab.path_).ok();
-    svg::viewer_html_(tab.content_.as_str(), base.as_deref())
+    let base = svg::svg_url_(&workspace.root_, &document.path_).ok();
+    svg::viewer_html_(document.content_.as_str(), base.as_deref())
+}
+
+/// 修改一个标签页；标签不存在时不做任何事。
+fn update_tab_(state: &AppState_, id: u64, update: impl FnOnce(&mut Tab_)) {
+    let mut tabs = state.tabs_.get_untracked();
+    let Some(tab) = tabs.iter_mut().find(|tab| tab.id_ == id) else {
+        return;
+    };
+    update(tab);
+    state.tabs_.set(tabs);
+}
+
+/// 返回指定栏的 Editor 组件引用。
+fn editor_ref_(state: &AppState_, pane: PaneId_) -> ComponentRef<Editor> {
+    match pane {
+        PaneId_::Left => state.editor_ref_left_,
+        PaneId_::Right => state.editor_ref_right_,
+    }
 }
 
 /// 记录一次工作区访问并持久化。
@@ -500,16 +551,10 @@ fn open_history_entry_(state: &AppState_, root: &Path) {
         .get()
         .is_some_and(|workspace| workspace.root_ == root)
     {
-        state.show_history_.set(false);
+        open_file_tree_tab_(state);
         return;
     }
     open_workspace_(state, root);
-}
-
-/// 在侧栏文件树与最近工作区列表之间切换。
-fn toggle_history_(state: &AppState_) {
-    let show = state.show_history_.get_untracked();
-    state.show_history_.set(!show);
 }
 
 /// 规范化并打开一个工作区。
@@ -525,10 +570,8 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     let has_index = has_index_(&root);
     let has_cargo = has_cargo_(&root);
     let generation = state.workspace_generation_.get_untracked() + 1u64;
-    let search_generation = state.search_generation_.get_untracked() + 1u64;
     let tag_generation = state.tag_generation_.get_untracked() + 1u64;
     state.workspace_generation_.set(generation);
-    state.search_generation_.set(search_generation);
     state.tag_generation_.set(tag_generation);
     state.workspace_.set(Some(Workspace_ {
         root_: root.clone(),
@@ -539,15 +582,21 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     state.server_.set(ServerState_::Disconnected);
     state.index_.set(IndexState_::Idle);
     state.tabs_.set(Vec::new());
-    state.active_tab_.set(None);
+    state.active_left_.set(None);
+    state.active_right_.set(None);
+    state.active_pane_.set(PaneId_::Left);
     state.next_tab_.set(0u64);
-    state.search_query_.set(String::new());
-    state.search_items_.set(Vec::new());
-    state.search_total_.set(0u64);
-    state.search_running_.set(false);
-    state.search_error_.set(None);
-    state.show_history_.set(false);
-    state.show_tags_.set(false);
+    state.nav_left_.set(PaneNav_::default());
+    state.nav_right_.set(PaneNav_::default());
+    let file_tree_id = state.next_tab_.get_untracked() + 1u64;
+    state.next_tab_.set(file_tree_id);
+    state.tabs_.set(vec![Tab_ {
+        id_: file_tree_id,
+        pane_: PaneId_::Left,
+        kind_: TabKind_::FileTree,
+    }]);
+    state.active_left_.set(Some(file_tree_id));
+    state.sidebar_visible_.set(true);
     state.tag_mode_.set(TagPanelMode_::Pending);
     state.tag_items_.set(Vec::new());
     state.tag_total_.set(0u64);
@@ -736,7 +785,7 @@ fn spawn_health_wait_(
                     let commit = health.commit_.clone();
                     state.server_.set(ServerState_::Connected(health));
                     set_workspace_index_flag_(&state, &root, true);
-                    if state.show_tags_.get_untracked() {
+                    if vocabulary_tab_exists_(&state) {
                         request_tag_refresh_(&state);
                     }
                     if let Some(kind) = then_scan {
@@ -927,7 +976,7 @@ fn handle_process_events_(state: &AppState_, events: Vec<ProcessEvent_>) {
                     workspace.root_.clone(),
                     state.workspace_generation_.get_untracked(),
                 );
-                if state.show_tags_.get_untracked() {
+                if vocabulary_tab_exists_(state) {
                     request_tag_refresh_(state);
                 }
             }
@@ -946,18 +995,22 @@ fn exit_detail_(success: bool, code: Option<i32>) -> String {
     }
 }
 
-/// 更新搜索输入；清空时同时清除旧结果。
-fn update_search_query_(state: &AppState_, value: String) {
+/// 更新一个搜索标签的输入；清空时同时清除旧结果。
+fn update_search_query_(state: &AppState_, tab_id: u64, value: String) {
     let empty = value.trim().is_empty();
-    state.search_query_.set(value);
-    if empty {
-        let generation = state.search_generation_.get_untracked() + 1u64;
-        state.search_generation_.set(generation);
-        state.search_running_.set(false);
-        state.search_items_.set(Vec::new());
-        state.search_total_.set(0u64);
-        state.search_error_.set(None);
-    }
+    update_tab_(state, tab_id, |tab| {
+        let Some(search) = tab.search_mut_() else {
+            return;
+        };
+        search.query_ = value;
+        if empty {
+            search.generation_ = search.generation_.saturating_add(1);
+            search.running_ = false;
+            search.items_.clear();
+            search.total_ = 0;
+            search.error_ = None;
+        }
+    });
 }
 
 /// 判断当前是否可搜索。
@@ -968,74 +1021,93 @@ fn can_search_(state: &AppState_) -> bool {
     )
 }
 
-/// 执行一次搜索。
-fn run_search_(state: &AppState_) {
-    let query = state.search_query_.get_untracked().trim().to_owned();
-    let generation = state.search_generation_.get_untracked() + 1u64;
-    state.search_generation_.set(generation);
+/// 当前是否存在标签词汇表标签页。
+fn vocabulary_tab_exists_(state: &AppState_) -> bool {
+    state
+        .tabs_
+        .get_untracked()
+        .iter()
+        .any(|tab| matches!(tab.kind_, TabKind_::Vocabulary))
+}
+
+/// 执行一个搜索标签的查询。
+fn run_search_(state: &AppState_, tab_id: u64) {
+    let Some(tab) = find_tab_(state, tab_id) else {
+        return;
+    };
+    let Some(search) = tab.search_() else {
+        return;
+    };
+    let query = search.query_.trim().to_owned();
+    let generation = search.generation_.saturating_add(1);
     if query.is_empty() {
-        state.search_running_.set(false);
-        state.search_items_.set(Vec::new());
-        state.search_total_.set(0u64);
-        state.search_error_.set(None);
+        update_tab_(state, tab_id, |tab| {
+            let Some(search) = tab.search_mut_() else {
+                return;
+            };
+            search.generation_ = generation;
+            search.running_ = false;
+            search.items_.clear();
+            search.total_ = 0;
+            search.error_ = None;
+        });
         return;
     }
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
     };
-    if !can_search_(state) {
-        state.search_running_.set(false);
-        state.search_items_.set(Vec::new());
-        state.search_total_.set(0u64);
-        state
-            .search_error_
-            .set(Some("索引尚未就绪或服务未运行".to_owned()));
+    let service_ready = can_search_(state);
+    update_tab_(state, tab_id, |tab| {
+        let Some(search) = tab.search_mut_() else {
+            return;
+        };
+        search.generation_ = generation;
+        search.running_ = service_ready;
+        search.items_.clear();
+        search.total_ = 0;
+        search.error_ = if service_ready {
+            None
+        } else {
+            Some("索引尚未就绪或服务未运行".to_owned())
+        };
+    });
+    if !service_ready {
         return;
     }
-    let state = state.clone();
+    let state_clone = state.clone();
     let socket = cqb_http::path::uds_path(&workspace.root_);
     let workspace_root = workspace.root_.clone();
-    let search_generation = state.search_generation_.get_untracked();
     let workspace_generation = state.workspace_generation_.get_untracked();
-    state.search_running_.set(true);
-    state.search_error_.set(None);
-    state.search_items_.set(Vec::new());
-    state.search_total_.set(0u64);
-    spawn_app_(state.owner_, async move {
+    spawn_app_(state_clone.owner_, async move {
         let result = search_blocking_(socket, workspace_root, query).await;
-        if state.search_generation_.get_untracked() != search_generation
-            || state.workspace_generation_.get_untracked() != workspace_generation
-        {
+        if state_clone.workspace_generation_.get_untracked() != workspace_generation {
             return;
         }
-        state.search_running_.set(false);
+        let mut tabs = state_clone.tabs_.get_untracked();
+        let Some(tab) = tabs.iter_mut().find(|tab| tab.id_ == tab_id) else {
+            return;
+        };
+        let Some(search) = tab.search_mut_() else {
+            return;
+        };
+        if search.generation_ != generation {
+            return;
+        }
+        search.running_ = false;
         match result {
             Ok(response) => {
-                state.search_items_.set(response.items_);
-                state.search_total_.set(response.total_);
+                search.items_ = response.items_;
+                search.total_ = response.total_;
+                search.error_ = None;
             }
             Err(error) => {
-                state.search_items_.set(Vec::new());
-                state.search_total_.set(0u64);
-                state.search_error_.set(Some(error));
+                search.items_.clear();
+                search.total_ = 0;
+                search.error_ = Some(error);
             }
         }
+        state_clone.tabs_.set(tabs);
     });
-}
-
-/// 切换标签审查面板的显示。
-fn toggle_tags_panel_(state: &AppState_) {
-    let show = !state.show_tags_.get_untracked();
-    state.show_tags_.set(show);
-    if show {
-        state.show_history_.set(false);
-        request_tag_refresh_(state);
-    } else {
-        let generation = state.tag_generation_.get_untracked() + 1u64;
-        state.tag_generation_.set(generation);
-        state.tag_running_.set(false);
-        clear_tag_selection_(state);
-    }
 }
 
 /// 切换标签面板模式并重新加载。
@@ -1182,7 +1254,7 @@ fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
                 };
                 state.tag_locked_.set(result.locked_);
                 set_status_(&state, message);
-                if state.show_tags_.get_untracked() {
+                if vocabulary_tab_exists_(&state) {
                     request_tag_refresh_(&state);
                 }
             }
@@ -1222,7 +1294,7 @@ fn set_tag_locked_(state: &AppState_, locked: bool) {
                         "用户标签词汇表已解锁"
                     },
                 );
-                if state.show_tags_.get_untracked() {
+                if vocabulary_tab_exists_(&state) {
                     request_tag_refresh_(&state);
                 }
             }
@@ -1375,100 +1447,571 @@ fn expand_tree_dir_(state: &AppState_, id: &str) {
     });
 }
 
-/// 点击文件树中的文件。
-fn open_tree_path_(state: &AppState_, id: &str) {
-    let path = PathBuf::from(id);
-    if path.is_dir() {
-        return;
+/// 生成新的标签编号。
+fn new_tab_id_(state: &AppState_) -> u64 {
+    let id = state.next_tab_.get_untracked() + 1u64;
+    state.next_tab_.set(id);
+    id
+}
+
+/// 追加一个标签页并激活它。
+fn add_tab_(state: &AppState_, pane: PaneId_, kind: TabKind_) -> u64 {
+    let id = new_tab_id_(state);
+    let tab = Tab_ {
+        id_: id,
+        pane_: pane,
+        kind_: kind,
+    };
+    let mut tabs = state.tabs_.get_untracked();
+    tabs.push(tab);
+    state.tabs_.set(tabs);
+    if pane == PaneId_::Left {
+        state.sidebar_visible_.set(true);
     }
-    open_file_(state, path, None);
+    set_active_tab_(state, pane, Some(id));
+    id
+}
+
+/// 返回当前标签栏的活动标签对应的导航目标。
+fn current_nav_entry_(state: &AppState_, pane: PaneId_) -> Option<NavEntry_> {
+    let tab = active_tab_for_pane_(state, pane)?;
+    Some(NavEntry_::Tab {
+        id_: tab.id_,
+        line_: tab.document_().and_then(|document| document.line_),
+    })
+}
+
+/// 读取一栏的导航历史。
+fn nav_for_pane_(state: &AppState_, pane: PaneId_) -> PaneNav_ {
+    match pane {
+        PaneId_::Left => state.nav_left_.get(),
+        PaneId_::Right => state.nav_right_.get(),
+    }
+}
+
+/// 写入一栏的导航历史。
+fn set_nav_for_pane_(state: &AppState_, pane: PaneId_, nav: PaneNav_) {
+    match pane {
+        PaneId_::Left => state.nav_left_.set(nav),
+        PaneId_::Right => state.nav_right_.set(nav),
+    }
+}
+
+/// 压入一条导航历史目标并清空前進栈。
+fn push_nav_entry_(state: &AppState_, pane: PaneId_, entry: Option<NavEntry_>) {
+    let mut nav = nav_for_pane_(state, pane);
+    nav.forward_.clear();
+    if let Some(entry) = entry {
+        nav.back_.push(entry);
+        if nav.back_.len() > 100usize {
+            nav.back_.remove(0usize);
+        }
+    }
+    set_nav_for_pane_(state, pane, nav);
+}
+
+/// 记录被替换标签的快照并清空前進栈。
+fn push_nav_restore_(state: &AppState_, pane: PaneId_, tab: Tab_) {
+    let mut nav = nav_for_pane_(state, pane);
+    nav.forward_.clear();
+    nav.back_.push(NavEntry_::Restore(tab));
+    if nav.back_.len() > 100usize {
+        nav.back_.remove(0usize);
+    }
+    set_nav_for_pane_(state, pane, nav);
+}
+
+/// 返回从当前活动标签返回时应记录的目标。
+fn nav_return_entry_(state: &AppState_, pane: PaneId_, target: &NavEntry_) -> Option<NavEntry_> {
+    let current = active_tab_for_pane_(state, pane)?;
+    match target {
+        NavEntry_::Restore(_) => Some(NavEntry_::Restore(current)),
+        NavEntry_::Tab { .. } => Some(NavEntry_::Tab {
+            id_: current.id_,
+            line_: current.document_().and_then(|document| document.line_),
+        }),
+    }
+}
+
+/// 应用一条导航目标；目标失效时返回 false。
+fn apply_nav_entry_(state: &AppState_, pane: PaneId_, entry: NavEntry_) -> bool {
+    match entry {
+        NavEntry_::Tab { id_, line_ } => {
+            let Some(tab) = find_tab_(state, id_) else {
+                return false;
+            };
+            if tab.pane_ != pane {
+                return false;
+            }
+            if let Some(line) = line_ {
+                update_tab_(state, id_, |tab| {
+                    if let TabKind_::Document(document) = &mut tab.kind_ {
+                        document.line_ = Some(line);
+                    }
+                });
+                schedule_jump_(state, id_, line);
+            }
+            set_active_tab_(state, pane, Some(id_));
+            true
+        }
+        NavEntry_::Restore(mut restored) => {
+            let id = restored.id_;
+            restored.pane_ = pane;
+            let line = restored.document_().and_then(|document| document.line_);
+            let mut tabs = state.tabs_.get_untracked();
+            if let Some(existing) = tabs.iter_mut().find(|tab| tab.id_ == id) {
+                *existing = restored;
+            } else {
+                tabs.push(restored);
+            }
+            state.tabs_.set(tabs);
+            set_active_tab_(state, pane, Some(id));
+            if let Some(line) = line {
+                schedule_jump_(state, id, line);
+            }
+            true
+        }
+    }
+}
+
+/// 后退一栏的导航历史。
+fn navigate_back_(state: &AppState_, pane: PaneId_) {
+    loop {
+        let mut nav = nav_for_pane_(state, pane);
+        let Some(target) = nav.back_.pop() else {
+            set_nav_for_pane_(state, pane, nav);
+            return;
+        };
+        let forward = nav_return_entry_(state, pane, &target);
+        if apply_nav_entry_(state, pane, target) {
+            if let Some(entry) = forward {
+                nav.forward_.push(entry);
+            }
+            set_nav_for_pane_(state, pane, nav);
+            return;
+        }
+        set_nav_for_pane_(state, pane, nav);
+    }
+}
+
+/// 前进一栏的导航历史。
+fn navigate_forward_(state: &AppState_, pane: PaneId_) {
+    loop {
+        let mut nav = nav_for_pane_(state, pane);
+        let Some(target) = nav.forward_.pop() else {
+            set_nav_for_pane_(state, pane, nav);
+            return;
+        };
+        let back = nav_return_entry_(state, pane, &target);
+        if apply_nav_entry_(state, pane, target) {
+            if let Some(entry) = back {
+                nav.back_.push(entry);
+            }
+            set_nav_for_pane_(state, pane, nav);
+            return;
+        }
+        set_nav_for_pane_(state, pane, nav);
+    }
+}
+
+/// 返回导航条目引用的标签编号。
+fn nav_entry_tab_id_(entry: &NavEntry_) -> u64 {
+    match entry {
+        NavEntry_::Tab { id_, .. } => *id_,
+        NavEntry_::Restore(tab) => tab.id_,
+    }
+}
+
+/// 从两栏导航历史中清理引用某个标签的条目。
+fn prune_nav_tab_(state: &AppState_, id: u64) {
+    for pane in [PaneId_::Left, PaneId_::Right] {
+        let mut nav = nav_for_pane_(state, pane);
+        nav.back_.retain(|entry| nav_entry_tab_id_(entry) != id);
+        nav.forward_.retain(|entry| nav_entry_tab_id_(entry) != id);
+        set_nav_for_pane_(state, pane, nav);
+    }
 }
 
 /// 激活一个标签页。
 fn activate_tab_(state: &AppState_, id: u64) {
-    if state.tabs_.get_untracked().iter().any(|tab| tab.id_ == id) {
-        state.active_tab_.set(Some(id));
+    let Some(tab) = find_tab_(state, id) else {
+        return;
+    };
+    set_active_tab_(state, tab.pane_, Some(id));
+    if matches!(tab.kind_, TabKind_::Vocabulary) {
+        request_tag_refresh_(state);
     }
 }
 
 /// 关闭一个标签页。
 fn close_tab_(state: &AppState_, id: u64) {
-    let mut tabs = state.tabs_.get_untracked();
-    let Some(index) = tabs.iter().position(|tab| tab.id_ == id) else {
+    let Some(tab) = find_tab_(state, id) else {
         return;
     };
-    let was_active = state.active_tab_.get_untracked() == Some(id);
-    tabs.remove(index);
+    let pane = tab.pane_;
+    let mut tabs = state.tabs_.get_untracked();
+    let pane_ids: Vec<u64> = tabs
+        .iter()
+        .filter(|tab| tab.pane_ == pane)
+        .map(|tab| tab.id_)
+        .collect();
+    let was_active = active_tab_id_(state, pane) == Some(id);
+    tabs.retain(|tab| tab.id_ != id);
+    state.tabs_.set(tabs);
     if was_active {
-        let next_active = if tabs.is_empty() {
+        let position = pane_ids.iter().position(|value| *value == id).unwrap_or(0);
+        let remaining: Vec<u64> = pane_ids
+            .into_iter()
+            .filter(|value| *value != id)
+            .collect();
+        let next = if remaining.is_empty() {
             None
         } else {
-            let next_index = index.min(tabs.len() - 1);
-            Some(tabs[next_index].id_)
+            Some(remaining[position.min(remaining.len() - 1usize)])
         };
-        state.active_tab_.set(next_active);
+        set_active_tab_id_(state, pane, next);
+        if next.is_none() && state.active_pane_.get_untracked() == pane {
+            let other = pane.other_();
+            if active_tab_id_(state, other).is_some() {
+                state.active_pane_.set(other);
+            }
+        }
     }
-    state.tabs_.set(tabs);
+    prune_nav_tab_(state, id);
+    if matches!(tab.kind_, TabKind_::Vocabulary) {
+        let generation = state.tag_generation_.get_untracked() + 1u64;
+        state.tag_generation_.set(generation);
+        state.tag_running_.set(false);
+        state.tag_occurrences_running_.set(false);
+    }
 }
 
-/// 打开文件；文本/二进制在后台读取，SVG 直接以 URL 打开。
-fn open_file_(state: &AppState_, path: PathBuf, line: Option<u32>) {
+/// 把一个标签移动到另一栏；移动会清空两栏导航历史。
+fn move_active_tab_(state: &AppState_, from: PaneId_) {
+    let Some(active) = active_tab_id_(state, from) else {
+        return;
+    };
+    if find_tab_(state, active).is_none() {
+        return;
+    }
+    let to = from.other_();
+    let mut tabs = state.tabs_.get_untracked();
+    let from_ids: Vec<u64> = tabs
+        .iter()
+        .filter(|tab| tab.pane_ == from)
+        .map(|tab| tab.id_)
+        .collect();
+    let position = from_ids.iter().position(|value| *value == active).unwrap_or(0);
+    let Some(tab_mut) = tabs.iter_mut().find(|tab| tab.id_ == active) else {
+        return;
+    };
+    tab_mut.pane_ = to;
+    state.tabs_.set(tabs);
+    let remaining: Vec<u64> = from_ids
+        .into_iter()
+        .filter(|value| *value != active)
+        .collect();
+    let next_from = if remaining.is_empty() {
+        None
+    } else {
+        Some(remaining[position.min(remaining.len() - 1usize)])
+    };
+    set_active_tab_id_(state, from, next_from);
+    set_active_tab_(state, to, Some(active));
+    state.nav_left_.set(PaneNav_::default());
+    state.nav_right_.set(PaneNav_::default());
+    if to == PaneId_::Left {
+        state.sidebar_visible_.set(true);
+    }
+}
+
+/// 把当前焦点栏的活动标签移动到另一栏。
+fn move_active_pane_tab_(state: &AppState_) {
+    let pane = state.active_pane_.get_untracked();
+    move_active_tab_(state, pane);
+}
+
+/// 打开一个新的搜索标签页。
+fn open_search_tab_(state: &AppState_, pane: PaneId_) {
     if state.workspace_.get_untracked().is_none() {
+        set_status_(state, "请先打开工作区");
+        return;
+    }
+    let entry = current_nav_entry_(state, pane);
+    push_nav_entry_(state, pane, entry);
+    add_tab_(state, pane, TabKind_::Search(SearchTab_::new_()));
+}
+
+/// 打开或聚焦标签词汇表标签页。
+fn open_vocabulary_tab_(state: &AppState_) {
+    if state.workspace_.get_untracked().is_none() {
+        set_status_(state, "请先打开工作区");
         return;
     }
     if let Some(tab) = state
         .tabs_
         .get_untracked()
         .into_iter()
-        .find(|tab| tab.path_ == path)
+        .find(|tab| matches!(tab.kind_, TabKind_::Vocabulary))
     {
-        state.active_tab_.set(Some(tab.id_));
-        if let Some(line) = line {
-            schedule_jump_(state, tab.id_, line);
+        if tab.pane_ == PaneId_::Left {
+            state.sidebar_visible_.set(true);
+        }
+        if active_tab_id_(state, tab.pane_) != Some(tab.id_) {
+            let entry = current_nav_entry_(state, tab.pane_);
+            push_nav_entry_(state, tab.pane_, entry);
+            set_active_tab_(state, tab.pane_, Some(tab.id_));
+        } else {
+            state.active_pane_.set(tab.pane_);
+        }
+        request_tag_refresh_(state);
+        return;
+    }
+    let pane = PaneId_::Right;
+    let entry = current_nav_entry_(state, pane);
+    push_nav_entry_(state, pane, entry);
+    add_tab_(state, pane, TabKind_::Vocabulary);
+    request_tag_refresh_(state);
+}
+
+/// 打开或聚焦最近工作区标签页。
+fn open_history_tab_(state: &AppState_) {
+    if let Some(tab) = state
+        .tabs_
+        .get_untracked()
+        .into_iter()
+        .find(|tab| matches!(tab.kind_, TabKind_::History))
+    {
+        if tab.pane_ == PaneId_::Left {
+            state.sidebar_visible_.set(true);
+        }
+        if active_tab_id_(state, tab.pane_) != Some(tab.id_) {
+            let entry = current_nav_entry_(state, tab.pane_);
+            push_nav_entry_(state, tab.pane_, entry);
+            set_active_tab_(state, tab.pane_, Some(tab.id_));
+        } else {
+            state.active_pane_.set(tab.pane_);
         }
         return;
     }
-    let state = state.clone();
-    let workspace_generation = state.workspace_generation_.get_untracked();
-    spawn_app_(state.owner_, async move {
-        let result = load_document_blocking_(path.clone()).await;
-        if state.workspace_generation_.get_untracked() != workspace_generation {
-            return;
-        }
-        let document = match result {
-            Ok(document) => document,
-            Err(error) => {
-                set_status_(&state, error);
-                return;
-            }
-        };
-        if let Some(tab) = state
-            .tabs_
-            .get_untracked()
-            .into_iter()
-            .find(|tab| tab.path_ == path)
-        {
-            state.active_tab_.set(Some(tab.id_));
-            if let Some(line) = line {
-                schedule_jump_(&state, tab.id_, line);
-            }
-            return;
-        }
-        let Some(tab) = make_tab_(&state, path.clone(), document) else {
-            return;
-        };
-        let mut tabs = state.tabs_.get_untracked();
-        tabs.push(tab.clone());
-        state.tabs_.set(tabs);
-        state.active_tab_.set(Some(tab.id_));
-        if let Some(line) = line {
-            schedule_jump_(&state, tab.id_, line);
-        }
-    });
+    let pane = PaneId_::Left;
+    let entry = current_nav_entry_(state, pane);
+    push_nav_entry_(state, pane, entry);
+    add_tab_(state, pane, TabKind_::History);
 }
 
-/// 为一个已读取的文档创建标签页。
-fn make_tab_(state: &AppState_, path: PathBuf, document: LoadedDocument_) -> Option<Tab_> {
+/// 打开或聚焦文件树标签页。
+fn open_file_tree_tab_(state: &AppState_) {
+    if state.workspace_.get_untracked().is_none() {
+        set_status_(state, "请先打开工作区");
+        return;
+    }
+    if let Some(tab) = state
+        .tabs_
+        .get_untracked()
+        .into_iter()
+        .find(|tab| matches!(tab.kind_, TabKind_::FileTree))
+    {
+        if tab.pane_ == PaneId_::Left {
+            state.sidebar_visible_.set(true);
+        }
+        if active_tab_id_(state, tab.pane_) != Some(tab.id_) {
+            let entry = current_nav_entry_(state, tab.pane_);
+            push_nav_entry_(state, tab.pane_, entry);
+            set_active_tab_(state, tab.pane_, Some(tab.id_));
+        } else {
+            state.active_pane_.set(tab.pane_);
+        }
+        return;
+    }
+    let pane = PaneId_::Left;
+    let entry = current_nav_entry_(state, pane);
+    push_nav_entry_(state, pane, entry);
+    add_tab_(state, pane, TabKind_::FileTree);
+}
+
+/// 切换左栏显示；隐藏时把焦点交回右栏。
+fn toggle_sidebar_(state: &AppState_) {
+    let visible = !state.sidebar_visible_.get_untracked();
+    state.sidebar_visible_.set(visible);
+    if !visible && state.active_pane_.get_untracked() == PaneId_::Left {
+        state.active_pane_.set(PaneId_::Right);
+    }
+}
+
+/// 切换搜索结果的打开模式并持久化。
+fn toggle_search_results_new_tab_(state: &AppState_) {
+    let mut settings = state.settings_.get_untracked();
+    settings.search_results_new_tab_ = !settings.search_results_new_tab_;
+    if let Err(error) = save_settings_(state.data_dir_.as_deref(), &settings) {
+        set_status_(state, error);
+        return;
+    }
+    let message = if settings.search_results_new_tab_ {
+        "搜索结果将新开标签页"
+    } else {
+        "搜索结果将替换当前搜索标签页"
+    };
+    state.settings_.set(settings);
+    set_status_(state, message);
+}
+
+/// 点击文件树中的文件：默认在右栏打开。
+fn open_tree_path_(state: &AppState_, id: &str) {
+    let path = PathBuf::from(id);
+    if path.is_dir() {
+        return;
+    }
+    open_file_(state, PaneId_::Right, path, None, OpenMode_::NewTab);
+}
+
+/// 点击搜索标签中的一条结果，按设置新开标签或替换搜索标签。
+fn open_search_result_(state: &AppState_, search_tab_id: u64, item: &SearchItem_) {
+    let Some(tab) = find_tab_(state, search_tab_id) else {
+        return;
+    };
+    let mode = if state.settings_.get_untracked().search_results_new_tab_ {
+        OpenMode_::NewTab
+    } else {
+        OpenMode_::ReplaceTab(search_tab_id)
+    };
+    open_file_(
+        state,
+        tab.pane_,
+        item.file_.clone(),
+        Some(item.line_),
+        mode,
+    );
+}
+
+/// 打开文件；NewTab 新建/聚焦文档标签，ReplaceTab 用文档替换指定标签。
+fn open_file_(
+    state: &AppState_,
+    pane: PaneId_,
+    path: PathBuf,
+    line: Option<u32>,
+    mode: OpenMode_,
+) {
+    if state.workspace_.get_untracked().is_none() {
+        return;
+    }
+    match mode {
+        OpenMode_::NewTab => {
+            if let Some(tab) = state.tabs_.get_untracked().into_iter().find(|tab| {
+                tab.pane_ == pane
+                    && matches!(&tab.kind_, TabKind_::Document(document) if document.path_ == path)
+            }) {
+                if active_tab_id_(state, pane) != Some(tab.id_) {
+                    let entry = current_nav_entry_(state, pane);
+                    push_nav_entry_(state, pane, entry);
+                    set_active_tab_(state, pane, Some(tab.id_));
+                } else {
+                    state.active_pane_.set(pane);
+                }
+                if let Some(line) = line {
+                    update_tab_(state, tab.id_, |tab| {
+                        if let TabKind_::Document(document) = &mut tab.kind_ {
+                            document.line_ = Some(line);
+                        }
+                    });
+                    schedule_jump_(state, tab.id_, line);
+                }
+                return;
+            }
+            let state_clone = state.clone();
+            let workspace_generation = state.workspace_generation_.get_untracked();
+            spawn_app_(state.owner_, async move {
+                let result = load_document_blocking_(path.clone()).await;
+                if state_clone.workspace_generation_.get_untracked() != workspace_generation {
+                    return;
+                }
+                let document = match result {
+                    Ok(document) => document,
+                    Err(error) => {
+                        set_status_(&state_clone, error);
+                        return;
+                    }
+                };
+                if let Some(tab) = state_clone.tabs_.get_untracked().into_iter().find(|tab| {
+                    tab.pane_ == pane
+                        && matches!(&tab.kind_, TabKind_::Document(document) if document.path_ == path)
+                }) {
+                    if active_tab_id_(&state_clone, pane) != Some(tab.id_) {
+                        let entry = current_nav_entry_(&state_clone, pane);
+                        push_nav_entry_(&state_clone, pane, entry);
+                        set_active_tab_(&state_clone, pane, Some(tab.id_));
+                    } else {
+                        state_clone.active_pane_.set(pane);
+                    }
+                    if let Some(line) = line {
+                        update_tab_(&state_clone, tab.id_, |tab| {
+                            if let TabKind_::Document(document) = &mut tab.kind_ {
+                                document.line_ = Some(line);
+                            }
+                        });
+                        schedule_jump_(&state_clone, tab.id_, line);
+                    }
+                    return;
+                }
+                let document_tab = make_document_tab_(&path, document, line);
+                let id = new_tab_id_(&state_clone);
+                let entry = current_nav_entry_(&state_clone, pane);
+                let mut tabs = state_clone.tabs_.get_untracked();
+                tabs.push(Tab_ {
+                    id_: id,
+                    pane_: pane,
+                    kind_: TabKind_::Document(document_tab),
+                });
+                state_clone.tabs_.set(tabs);
+                push_nav_entry_(&state_clone, pane, entry);
+                set_active_tab_(&state_clone, pane, Some(id));
+                if let Some(line) = line {
+                    schedule_jump_(&state_clone, id, line);
+                }
+            });
+        }
+        OpenMode_::ReplaceTab(tab_id) => {
+            let Some(old_tab) = find_tab_(state, tab_id) else {
+                return;
+            };
+            let pane = old_tab.pane_;
+            let state_clone = state.clone();
+            let workspace_generation = state.workspace_generation_.get_untracked();
+            spawn_app_(state.owner_, async move {
+                let result = load_document_blocking_(path.clone()).await;
+                if state_clone.workspace_generation_.get_untracked() != workspace_generation {
+                    return;
+                }
+                let document = match result {
+                    Ok(document) => document,
+                    Err(error) => {
+                        set_status_(&state_clone, error);
+                        return;
+                    }
+                };
+                if find_tab_(&state_clone, tab_id).is_none() {
+                    return;
+                }
+                let document_tab = make_document_tab_(&path, document, line);
+                update_tab_(&state_clone, tab_id, |tab| {
+                    tab.kind_ = TabKind_::Document(document_tab);
+                });
+                push_nav_restore_(&state_clone, pane, old_tab);
+                set_active_tab_(&state_clone, pane, Some(tab_id));
+                if let Some(line) = line {
+                    schedule_jump_(&state_clone, tab_id, line);
+                }
+            });
+        }
+    }
+}
+
+/// 为一个已读取的文档创建标签数据。
+fn make_document_tab_(
+    path: &Path,
+    document: LoadedDocument_,
+    line: Option<u32>,
+) -> DocumentTab_ {
     let (kind, content, language) = match document {
         LoadedDocument_::Code { text_, language_ } => (
             DocKind_::Code,
@@ -1478,21 +2021,19 @@ fn make_tab_(state: &AppState_, path: PathBuf, document: LoadedDocument_) -> Opt
         LoadedDocument_::Svg { text_ } => (DocKind_::Svg, SharedString::from(text_), None),
         LoadedDocument_::Binary => (DocKind_::Binary, SharedString::default(), None),
     };
-    let id = state.next_tab_.get_untracked() + 1u64;
-    state.next_tab_.set(id);
     let title = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| path.display().to_string());
-    Some(Tab_ {
-        id_: id,
-        path_: path,
+    DocumentTab_ {
+        path_: path.to_path_buf(),
         title_: SharedString::from(title),
         kind_: kind,
         content_: content,
         language_: language,
-    })
+        line_: line,
+    }
 }
 
 /// 在界面刷新后把 Editor 滚动到指定行。
@@ -1502,16 +2043,19 @@ fn schedule_jump_(state: &AppState_, tab_id: u64, line: u32) {
         let line = line.saturating_sub(1);
         for _ in 0..20u32 {
             let _ = timer(Duration::from_millis(16u64)).await;
-            if state.active_tab_.get_untracked() != Some(tab_id) {
-                return;
-            }
-            let Some(tab) = active_tab_(&state) else {
+            let Some(tab) = find_tab_(&state, tab_id) else {
                 return;
             };
-            if tab.kind_ != DocKind_::Code {
+            let Some(document) = tab.document_() else {
+                return;
+            };
+            if document.kind_ != DocKind_::Code {
                 return;
             }
-            if let Some(api) = state.editor_ref_.api::<EditorApi>() {
+            if active_tab_id_(&state, tab.pane_) != Some(tab_id) {
+                return;
+            }
+            if let Some(api) = editor_ref_(&state, tab.pane_).api::<EditorApi>() {
                 api.go_to_line(line);
                 return;
             }
@@ -1521,7 +2065,8 @@ fn schedule_jump_(state: &AppState_, tab_id: u64, line: u32) {
 
 /// 当前是否显示可由菜单操作的只读代码文档。
 fn editor_commands_available_(state: &AppState_) -> bool {
-    active_kind_(state) == Some(DocKind_::Code)
+    let pane = state.active_pane_.get();
+    active_kind_(state, pane) == Some(DocKind_::Code)
 }
 
 /// 对当前只读 Editor 执行菜单命令。
@@ -1529,7 +2074,8 @@ fn run_editor_command_(state: &AppState_, command: EditorCommand) {
     if !editor_commands_available_(state) {
         return;
     }
-    if let Some(api) = state.editor_ref_.api::<EditorApi>() {
+    let pane = state.active_pane_.get();
+    if let Some(api) = editor_ref_(state, pane).api::<EditorApi>() {
         api.run(command);
     }
 }
@@ -1613,13 +2159,6 @@ fn search_placeholder_(state: &AppState_) -> String {
     }
 }
 
-/// 当前是否显示搜索结果区。
-fn has_search_view_(state: &AppState_) -> bool {
-    !state.search_query_.get().trim().is_empty()
-        || state.search_running_.get()
-        || state.search_error_.get().is_some()
-}
-
 /// 启动进程轮询任务。
 fn spawn_process_poll_(state: &AppState_) {
     let state = state.clone();
@@ -1637,6 +2176,8 @@ fn open_initial_workspace_(state: &AppState_) {
         super::initial_workspace_().or_else(|| state.history_store_.borrow().last_valid_());
     if let Some(path) = initial {
         open_workspace_(state, &path);
+    } else {
+        open_history_tab_(state);
     }
 }
 
@@ -1818,20 +2359,15 @@ fn menu_separator_() -> impl IntoElement {
 /// File 菜单：打开目录、查看最近工作区历史、退出。
 fn menu_file_(state: AppState_) -> impl IntoElement {
     let open_state = state.clone();
-    let recent_state = state.clone();
-    let recent_checked = state.clone();
+    let recent_state = state;
     submenu()
         .trigger(menu_submenu_trigger_("File"))
         .child(menu_action_("Open Folder…", None, move || {
             choose_workspace_(&open_state)
         }))
-        .child(menu_checkable_(
-            "Recent Workspaces",
-            move || recent_checked.show_history_.get(),
-            move || state.workspace_.get().is_none(),
-            true,
-            move || toggle_history_(&recent_state),
-        ))
+        .child(menu_action_("Recent Workspaces", None, move || {
+            open_history_tab_(&recent_state)
+        }))
         .child(menu_separator_())
         .child(menu_role_action_("Quit", MenuRole::Quit))
 }
@@ -1886,28 +2422,70 @@ fn menu_edit_(state: AppState_) -> impl IntoElement {
         ))
 }
 
-/// View 菜单：WebKit 兼容模式开关。
+/// View 菜单：标签页、左栏与 WebKit 兼容模式开关。
 fn menu_view_(state: AppState_) -> impl IntoElement {
     let webkit_state = state.clone();
     let webkit_toggle_state = state.clone();
-    let tag_state = state.clone();
-    let tag_checked = state.clone();
-    let tag_disabled = state.clone();
+    let search_state = state.clone();
+    let search_disabled = state.clone();
+    let vocabulary_state = state.clone();
+    let vocabulary_disabled = state.clone();
+    let tree_state = state.clone();
+    let tree_disabled = state.clone();
+    let move_state = state.clone();
+    let move_disabled = state.clone();
+    let sidebar_state = state.clone();
+    let sidebar_checked = state.clone();
+    let search_mode_state = state.clone();
+    let search_mode_checked = state.clone();
     submenu()
         .trigger(menu_submenu_trigger_("View"))
+        .child(menu_action_with_(
+            "New Search Tab",
+            None,
+            move || search_disabled.workspace_.get().is_none(),
+            move || open_search_tab_(&search_state, PaneId_::Right),
+        ))
+        .child(menu_action_with_(
+            "Tag Vocabulary",
+            None,
+            move || vocabulary_disabled.workspace_.get().is_none(),
+            move || open_vocabulary_tab_(&vocabulary_state),
+        ))
+        .child(menu_action_with_(
+            "File Tree",
+            None,
+            move || tree_disabled.workspace_.get().is_none(),
+            move || open_file_tree_tab_(&tree_state),
+        ))
+        .child(menu_action_with_(
+            "Move Active Tab to Other Pane",
+            None,
+            move || active_pane_tab_(&move_disabled).is_none(),
+            move || move_active_pane_tab_(&move_state),
+        ))
+        .child(menu_separator_())
+        .child(menu_checkable_(
+            "Show Sidebar",
+            move || sidebar_checked.sidebar_visible_.get(),
+            || false,
+            true,
+            move || toggle_sidebar_(&sidebar_state),
+        ))
+        .child(menu_checkable_(
+            "Search Results in New Tab",
+            move || search_mode_checked.settings_.get().search_results_new_tab_,
+            || false,
+            true,
+            move || toggle_search_results_new_tab_(&search_mode_state),
+        ))
+        .child(menu_separator_())
         .child(menu_checkable_(
             "WebKit Compatibility Mode",
             move || webkit_state.settings_.get().webkit_disable_sandbox_,
             || false,
             false,
             move || toggle_webkit_compat_(&webkit_toggle_state),
-        ))
-        .child(menu_checkable_(
-            "Tag Review",
-            move || tag_checked.show_tags_.get(),
-            move || tag_disabled.workspace_.get().is_none(),
-            true,
-            move || toggle_tags_panel_(&tag_state),
         ))
 }
 
@@ -1945,9 +2523,12 @@ fn app_menu_(state: AppState_) -> impl IntoElement {
         .child(menu_help_(state))
 }
 
-/// 应用顶部栏：左上角菜单按钮与当前工作区名称。
+/// 应用顶部栏：菜单按钮、工作区名称与常用入口。
 fn top_bar_(state: AppState_) -> impl IntoElement {
     let title_state = state.clone();
+    let search_state = state.clone();
+    let vocabulary_state = state.clone();
+    let sidebar_state = state.clone();
     view()
         .flex_none()
         .w_full()
@@ -1979,6 +2560,18 @@ fn top_bar_(state: AppState_) -> impl IntoElement {
                     .number_of_lines(1),
                 ),
         )
+        .child(action_button_(
+            || "搜索".to_owned(),
+            move || open_search_tab_(&search_state, PaneId_::Right),
+        ))
+        .child(action_button_(
+            || "词汇表".to_owned(),
+            move || open_vocabulary_tab_(&vocabulary_state),
+        ))
+        .child(action_button_(
+            || "侧栏".to_owned(),
+            move || toggle_sidebar_(&sidebar_state),
+        ))
 }
 
 /// 左侧栏头部：打开工作区时显示路径、服务状态与索引按钮。
@@ -2083,94 +2676,102 @@ fn action_buttons_(state: AppState_) -> impl IntoElement {
     row
 }
 
-/// 左侧主体（搜索 + 文件树）。
-fn normal_sidebar_(state: AppState_) -> impl IntoElement {
-    let input_state = state.clone();
-    let results_cond_state = state.clone();
-    let results_state = state.clone();
-    let tree_state = state.clone();
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .flex_col()
-        .gap_2()
-        .p(px(12.0))
-        .child(search_box_(input_state))
-        .child(when(
-            move || has_search_view_(&results_cond_state),
-            move || search_results_(results_state.clone()),
-        ))
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .flex_col()
-                .gap_1()
-                .child(
-                    text("文件")
-                        .text_size(px(11.0))
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(file_tree_(tree_state)),
-        )
+/// 读取指定栏活动搜索标签的编号。
+fn active_search_tab_id_(state: &AppState_, pane: PaneId_) -> Option<u64> {
+    let tab = active_tab_for_pane_(state, pane)?;
+    tab.search_().map(|_| tab.id_)
 }
 
-/// 查询输入框。
-fn search_box_(state: AppState_) -> impl IntoElement {
-    let value_state = state.clone();
+/// 读取指定栏活动搜索标签的状态。
+fn active_search_tab_(state: &AppState_, pane: PaneId_) -> Option<SearchTab_> {
+    active_tab_for_pane_(state, pane)?.search_().cloned()
+}
+
+/// 一个搜索标签页的完整内容。
+fn search_tab_view_(state: AppState_, pane: PaneId_) -> impl IntoElement {
+    let input_state = state.clone();
     let placeholder_state = state.clone();
     let readonly_state = state.clone();
     let background_state = state.clone();
     let change_state = state.clone();
     let submit_state = state.clone();
-    input()
-        .value(move || value_state.search_query_.get())
-        .placeholder(move || search_placeholder_(&placeholder_state))
-        .readonly(move || !can_search_(&readonly_state))
-        .on_change(move |text: &str| update_search_query_(&change_state, text.to_owned()))
-        .on_submit(move |_text: &str| run_search_(&submit_state))
-        .w_full()
-        .flex_none()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .bg(move || {
-            if can_search_(&background_state) {
-                theme().background
-            } else {
-                theme().muted
-            }
-        })
-        .text_color(move || theme().foreground)
-        .text_size(px(12.0))
-        .border(px(1.0))
-        .border_color(move || theme().border)
-}
-
-/// 搜索结果和状态提示。
-fn search_results_(state: AppState_) -> impl IntoElement {
     let count_state = state.clone();
     let error_cond_state = state.clone();
     let error_text_state = state.clone();
-    let items_state = state.clone();
     let row_state = state.clone();
+    let items = computed({
+        let state = state.clone();
+        move || {
+            active_search_tab_(&state, pane)
+                .map(|search| search.items_)
+                .unwrap_or_default()
+        }
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
+        .min_w(px(0.0))
         .flex_col()
-        .gap_1()
+        .gap_2()
+        .p(px(12.0))
         .child(
-            text(move || search_count_text_(&count_state))
+            input()
+                .value(move || {
+                    active_search_tab_(&input_state, pane)
+                        .map(|search| search.query_)
+                        .unwrap_or_default()
+                })
+                .placeholder(move || search_placeholder_(&placeholder_state))
+                .readonly(move || !can_search_(&readonly_state))
+                .on_change(move |text: &str| {
+                    if let Some(tab_id) = active_search_tab_id_(&change_state, pane) {
+                        update_search_query_(&change_state, tab_id, text.to_owned());
+                    }
+                })
+                .on_submit(move |_text: &str| {
+                    if let Some(tab_id) = active_search_tab_id_(&submit_state, pane) {
+                        run_search_(&submit_state, tab_id);
+                    }
+                })
+                .test_id("search-input")
+                .w_full()
+                .flex_none()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(6.0))
+                .bg(move || {
+                    if can_search_(&background_state) {
+                        theme().background
+                    } else {
+                        theme().muted
+                    }
+                })
+                .text_color(move || theme().foreground)
+                .text_size(px(12.0))
+                .border(px(1.0))
+                .border_color(move || theme().border),
+        )
+        .child(
+            text(move || search_count_text_(&count_state, pane))
                 .text_size(px(11.0))
                 .text_color(move || theme().muted_foreground),
         )
         .child(when(
-            move || error_cond_state.search_error_.get().is_some(),
             move || {
-                text(move || error_text_state.search_error_.get().unwrap_or_default())
-                    .text_size(px(11.0))
-                    .text_color(move || theme().destructive)
-                    .number_of_lines(3)
+                active_search_tab_(&error_cond_state, pane)
+                    .and_then(|search| search.error_)
+                    .is_some()
+            },
+            move || {
+                let error_text_state = error_text_state.clone();
+                text(move || {
+                    active_search_tab_(&error_text_state, pane)
+                        .and_then(|search| search.error_)
+                        .unwrap_or_default()
+                })
+                .text_size(px(11.0))
+                .text_color(move || theme().destructive)
+                .number_of_lines(3)
             },
         ))
         .child(
@@ -2178,7 +2779,7 @@ fn search_results_(state: AppState_) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .child(view().flex_col().gap_1().w_full().child(each(
-                    items_state.search_items_,
+                    items,
                     |item: &SearchItem_| item.id_,
                     move |item, _| {
                         let open_state = row_state.clone();
@@ -2190,7 +2791,9 @@ fn search_results_(state: AppState_) -> impl IntoElement {
                             .rounded(px(4.0))
                             .on_press(move || {
                                 let value = item.get_untracked();
-                                open_file_(&open_state, value.file_.clone(), Some(value.line_));
+                                if let Some(tab_id) = active_search_tab_id_(&open_state, pane) {
+                                    open_search_result_(&open_state, tab_id, &value);
+                                }
                             })
                             .child(
                                 view()
@@ -2597,8 +3200,10 @@ fn tag_inventory_view_(state: AppState_) -> impl IntoElement {
                                 .on_press(move || {
                                     open_file_(
                                         &open_state,
+                                        PaneId_::Right,
                                         open_file.clone(),
                                         Some(open_line),
+                                        OpenMode_::NewTab,
                                     );
                                 })
                                 .child(
@@ -2686,8 +3291,10 @@ fn tag_occurrences_view_(state: AppState_) -> impl IntoElement {
                             .on_press(move || {
                                 open_file_(
                                     &open_state,
+                                    PaneId_::Right,
                                     open_file.clone(),
                                     Some(open_line),
+                                    OpenMode_::NewTab,
                                 );
                             })
                             .child(
@@ -2842,52 +3449,208 @@ fn footer_(state: AppState_) -> impl IntoElement {
         )
 }
 
-/// 左侧栏。
-fn sidebar_(state: AppState_) -> impl IntoElement {
-    let tag_cond_state = state.clone();
-    let tag_state = state.clone();
-    let history_cond_state = state.clone();
-    let history_state = state.clone();
-    let normal_state = state.clone();
+/// 左栏：工作区头部、标签页、底部状态。
+fn left_pane_(state: AppState_) -> impl IntoElement {
     view()
-        .w(px(360.0))
+        .w_full()
         .h_full()
+        .min_w(px(0.0))
         .flex_col()
         .bg(move || theme().sidebar)
         .text_color(move || theme().sidebar_foreground)
-        .border_r(px(1.0))
-        .border_color(move || theme().border)
         .child(header_(state.clone()))
-        .child(
-            when(
-                move || {
-                    tag_cond_state.show_tags_.get()
-                        && tag_cond_state.workspace_.get().is_some()
-                        && !tag_cond_state.show_history_.get()
-                },
-                move || tags_panel_(tag_state.clone()),
-            )
-            .otherwise(move || {
-                let history_state = history_state.clone();
-                let normal_state = normal_state.clone();
-                when(
-                    move || {
-                        history_cond_state.workspace_.get().is_none()
-                            || history_cond_state.show_history_.get()
-                    },
-                    move || history_panel_(history_state.clone()),
-                )
-                .otherwise(move || normal_sidebar_(normal_state.clone()))
-            }),
-        )
+        .child(pane_tab_bar_(state.clone(), PaneId_::Left))
+        .child(pane_content_(state.clone(), PaneId_::Left))
         .child(footer_(state))
 }
 
-/// 右侧内容区。
-fn main_panel_(state: AppState_) -> impl IntoElement {
-    let bar_cond_state = state.clone();
-    let bar_state = state.clone();
-    let hint_cond_state = state.clone();
+/// 右栏：标签页与内容区。
+fn right_pane_(state: AppState_) -> impl IntoElement {
+    view()
+        .w_full()
+        .h_full()
+        .min_w(px(0.0))
+        .flex_col()
+        .bg(move || theme().background)
+        .text_color(move || theme().foreground)
+        .child(pane_tab_bar_(state.clone(), PaneId_::Right))
+        .child(pane_content_(state, PaneId_::Right))
+}
+
+/// 一栏标签栏左侧的前进或后退按钮。
+fn pane_nav_button_(state: &AppState_, pane: PaneId_, back: bool) -> impl IntoElement {
+    let enabled_state = state.clone();
+    let press_state = state.clone();
+    let label = if back { "←" } else { "→" };
+    let aria = if back { "后退" } else { "前进" };
+    let test_id = match (pane, back) {
+        (PaneId_::Left, true) => "nav-back-left",
+        (PaneId_::Left, false) => "nav-forward-left",
+        (PaneId_::Right, true) => "nav-back-right",
+        (PaneId_::Right, false) => "nav-forward-right",
+    };
+    view()
+        .flex_none()
+        .w(px(26.0))
+        .h(px(26.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .text_color(move || theme().muted_foreground)
+        .opacity(move || {
+            let nav = nav_for_pane_(&enabled_state, pane);
+            let has = if back {
+                !nav.back_.is_empty()
+            } else {
+                !nav.forward_.is_empty()
+            };
+            if has { 1.0_f32 } else { 0.35_f32 }
+        })
+        .role(AccessibilityRole::Button)
+        .label(aria)
+        .test_id(test_id)
+        .on_press(move || {
+            let nav = nav_for_pane_(&press_state, pane);
+            let has = if back {
+                !nav.back_.is_empty()
+            } else {
+                !nav.forward_.is_empty()
+            };
+            if !has {
+                return;
+            }
+            if back {
+                navigate_back_(&press_state, pane);
+            } else {
+                navigate_forward_(&press_state, pane);
+            }
+        })
+        .child(text(label).text_size(px(14.0)))
+}
+
+/// 一栏标签栏末尾的“移到另一栏”按钮。
+fn pane_move_button_(state: &AppState_, pane: PaneId_) -> impl IntoElement {
+    let enabled_state = state.clone();
+    let press_state = state.clone();
+    let target = pane.other_();
+    let label = if target == PaneId_::Left { "←" } else { "→" };
+    let aria = if target == PaneId_::Left {
+        "移至左栏"
+    } else {
+        "移至右栏"
+    };
+    let test_id = if pane == PaneId_::Left {
+        "move-pane-left"
+    } else {
+        "move-pane-right"
+    };
+    view()
+        .flex_none()
+        .w(px(26.0))
+        .h(px(26.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .text_color(move || theme().muted_foreground)
+        .opacity(move || {
+            if active_tab_id_(&enabled_state, pane).is_some() {
+                1.0_f32
+            } else {
+                0.35_f32
+            }
+        })
+        .role(AccessibilityRole::Button)
+        .label(aria)
+        .test_id(test_id)
+        .on_press(move || {
+            if active_tab_id_(&press_state, pane).is_some() {
+                move_active_tab_(&press_state, pane);
+            }
+        })
+        .child(text(label).text_size(px(14.0)))
+}
+
+/// 一栏的标签栏：前进/后退、标签列表与移到另一栏按钮。
+fn pane_tab_bar_(state: AppState_, pane: PaneId_) -> impl IntoElement {
+    let tabs_state = state.clone();
+    let row_state = state.clone();
+    let tabs = computed(move || pane_tabs_(&tabs_state, pane));
+    view()
+        .flex_none()
+        .w_full()
+        .h(px(36.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px(px(6.0))
+        .bg(move || theme().muted)
+        .border_b(px(1.0))
+        .border_color(move || theme().border)
+        .child(pane_nav_button_(&state, pane, true))
+        .child(pane_nav_button_(&state, pane, false))
+        .child(
+            scroll()
+                .horizontal()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .child(view().flex_row().items_center().h_full().child(each(
+                    tabs,
+                    |tab: &Tab_| tab.id_,
+                    move |tab, _| {
+                        let id = tab.get_untracked().id_;
+                        let active_state = row_state.clone();
+                        let activate_state = row_state.clone();
+                        let close_state = row_state.clone();
+                        let tab_test_id = format!("tab-{id}");
+                        view()
+                            .flex_none()
+                            .flex_row()
+                            .items_center()
+                            .h(px(30.0))
+                            .test_id(&tab_test_id)
+                            .rounded(px(4.0))
+                            .bg(move || {
+                                if active_tab_id_(&active_state, pane) == Some(id) {
+                                    theme().background
+                                } else {
+                                    theme().muted
+                                }
+                            })
+                            .text_color(move || theme().foreground)
+                            .child(
+                                view()
+                                    .h_full()
+                                    .items_center()
+                                    .px(px(10.0))
+                                    .max_w(px(220.0))
+                                    .overflow_hidden()
+                                    .on_press(move || activate_tab_(&activate_state, id))
+                                    .child(
+                                        text(move || tab.get().title_())
+                                            .text_size(px(12.0))
+                                            .number_of_lines(1),
+                                    ),
+                            )
+                            .child(icon_button_("×", "关闭标签页", move || {
+                                close_tab_(&close_state, id)
+                            }))
+                    },
+                ))),
+        )
+        .child(pane_move_button_(&state, pane))
+}
+
+/// 一栏当前活动标签的内容。
+fn pane_content_(state: AppState_, pane: PaneId_) -> impl IntoElement {
+    let tree_cond_state = state.clone();
+    let tree_state = state.clone();
+    let history_cond_state = state.clone();
+    let history_state = state.clone();
+    let search_cond_state = state.clone();
+    let search_state = state.clone();
+    let vocabulary_cond_state = state.clone();
+    let vocabulary_state = state.clone();
     let code_cond_state = state.clone();
     let code_state = state.clone();
     let svg_cond_state = state.clone();
@@ -2897,154 +3660,140 @@ fn main_panel_(state: AppState_) -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
-        .h_full()
+        .min_w(px(0.0))
         .flex_col()
-        .bg(move || theme().background)
-        .text_color(move || theme().foreground)
         .child(when(
-            move || !bar_cond_state.tabs_.get().is_empty(),
-            move || tab_bar_(bar_state.clone()),
-        ))
-        .child(when(
-            move || active_kind_(&hint_cond_state) == Some(DocKind_::Svg),
             move || {
+                active_tab_for_pane_(&tree_cond_state, pane)
+                    .is_some_and(|tab| matches!(tab.kind_, TabKind_::FileTree))
+            },
+            move || {
+                let tree_state = tree_state.clone();
                 view()
-                    .flex_none()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .bg(move || theme().muted)
-                    .child(
-                        text("SVG 视图：Ctrl+滚轮缩放，中键拖动平移，Ctrl+0 复位")
-                            .text_size(px(10.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .p(px(8.0))
+                    .child(file_tree_(tree_state))
             },
         ))
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .flex_col()
-                .child(when(
-                    move || active_kind_(&code_cond_state) == Some(DocKind_::Code),
-                    move || {
-                        let value_state = code_state.clone();
-                        let language_state = code_state.clone();
-                        let ref_state = code_state.clone();
-                        editor()
-                            .value(move || active_code_text_(&value_state))
-                            .language(move || active_code_language_(&language_state))
-                            .read_only(true)
-                            .line_numbers(true)
-                            .soft_wrap(false)
-                            .component_ref(&ref_state.editor_ref_)
-                            .flex_1()
-                            .min_h(px(0.0))
-                    },
-                ))
-                .child(when(
-                    move || active_kind_(&svg_cond_state) == Some(DocKind_::Svg),
-                    move || {
-                        let html_state = svg_state.clone();
-                        web_view_html(move || active_svg_html_(&html_state), None)
+        .child(when(
+            move || {
+                active_tab_for_pane_(&history_cond_state, pane)
+                    .is_some_and(|tab| matches!(tab.kind_, TabKind_::History))
+            },
+            move || history_panel_(history_state.clone()),
+        ))
+        .child(when(
+            move || {
+                active_tab_for_pane_(&search_cond_state, pane)
+                    .is_some_and(|tab| matches!(tab.kind_, TabKind_::Search(_)))
+            },
+            move || {
+                let search_state = search_state.clone();
+                search_tab_view_(search_state, pane)
+            },
+        ))
+        .child(when(
+            move || {
+                active_tab_for_pane_(&vocabulary_cond_state, pane)
+                    .is_some_and(|tab| matches!(tab.kind_, TabKind_::Vocabulary))
+            },
+            move || tags_panel_(vocabulary_state.clone()),
+        ))
+        .child(when(
+            move || active_kind_(&code_cond_state, pane) == Some(DocKind_::Code),
+            move || {
+                let value_state = code_state.clone();
+                let language_state = code_state.clone();
+                let editor_ref = editor_ref_(&code_state, pane);
+                editor()
+                    .value(move || active_code_text_(&value_state, pane))
+                    .language(move || active_code_language_(&language_state, pane))
+                    .read_only(true)
+                    .line_numbers(true)
+                    .soft_wrap(false)
+                    .component_ref(&editor_ref)
+                    .flex_1()
+                    .min_h(px(0.0))
+            },
+        ))
+        .child(when(
+            move || active_kind_(&svg_cond_state, pane) == Some(DocKind_::Svg),
+            move || {
+                let html_state = svg_state.clone();
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .child(
+                        view()
+                            .flex_none()
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .bg(move || theme().muted)
+                            .child(
+                                text("SVG 视图：Ctrl+滚轮缩放，中键拖动平移，Ctrl+0 复位")
+                                    .text_size(px(10.0))
+                                    .text_color(move || theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        web_view_html(move || active_svg_html_(&html_state, pane), None)
                             .url_scheme(svg::SCHEME_, svg::serve_)
                             .injected_java_script(svg::VIEWER_JS_)
                             .flex_1()
-                            .min_h(px(0.0))
-                    },
-                ))
-                .child(when(
-                    move || {
-                        !matches!(
-                            active_kind_(&other_cond_state),
-                            Some(DocKind_::Code) | Some(DocKind_::Svg)
-                        )
-                    },
-                    move || {
-                        let text_state = other_state.clone();
-                        view()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .p(px(24.0))
-                            .child(
-                                text(move || placeholder_text_(&text_state))
-                                    .text_size(px(15.0))
-                                    .text_color(move || theme().muted_foreground)
-                                    .number_of_lines(6),
-                            )
-                    },
-                )),
-        )
-}
-
-/// 标签栏。
-fn tab_bar_(state: AppState_) -> impl IntoElement {
-    let tabs_state = state.clone();
-    let row_state = state.clone();
-    scroll()
-        .horizontal()
-        .flex_none()
-        .h(px(36.0))
-        .w_full()
-        .bg(move || theme().muted)
-        .border_b(px(1.0))
-        .border_color(move || theme().border)
-        .child(view().flex_row().items_center().h_full().child(each(
-            tabs_state.tabs_,
-            |tab: &Tab_| tab.id_,
-            move |tab, _| {
-                let id = tab.get_untracked().id_;
-                let active_state = row_state.clone();
-                let activate_state = row_state.clone();
-                let close_state = row_state.clone();
-                view()
-                    .flex_none()
-                    .flex_row()
-                    .items_center()
-                    .h(px(36.0))
-                    .bg(move || {
-                        if active_state.active_tab_.get() == Some(id) {
-                            theme().background
-                        } else {
-                            theme().muted
-                        }
-                    })
-                    .text_color(move || theme().foreground)
-                    .child(
-                        view()
-                            .h_full()
-                            .items_center()
-                            .px(px(10.0))
-                            .max_w(px(220.0))
-                            .overflow_hidden()
-                            .on_press(move || activate_tab_(&activate_state, id))
-                            .child(
-                                text(move || tab.get().title_.clone())
-                                    .text_size(px(12.0))
-                                    .number_of_lines(1),
-                            ),
+                            .min_h(px(0.0)),
                     )
-                    .child(icon_button_("×", "关闭标签页", move || {
-                        close_tab_(&close_state, id)
-                    }))
             },
-        )))
+        ))
+        .child(when(
+            move || other_condition_(&other_cond_state, pane),
+            move || {
+                let text_state = other_state.clone();
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.0))
+                    .child(
+                        text(move || placeholder_text_(&text_state, pane))
+                            .text_size(px(15.0))
+                            .text_color(move || theme().muted_foreground)
+                            .number_of_lines(6),
+                    )
+            },
+        ))
 }
 
-/// 搜索结果的计数/状态文本。
-fn search_count_text_(state: &AppState_) -> String {
-    if state.search_running_.get() {
+/// 当前一栏是否应显示空/二进制占位。
+fn other_condition_(state: &AppState_, pane: PaneId_) -> bool {
+    match active_tab_for_pane_(state, pane).map(|tab| tab.kind_) {
+        None => true,
+        Some(TabKind_::Document(document)) => document.kind_ == DocKind_::Binary,
+        Some(_) => false,
+    }
+}
+
+/// 一个搜索标签的计数/状态文本。
+fn search_count_text_(state: &AppState_, pane: PaneId_) -> String {
+    let Some(search) = active_search_tab_(state, pane) else {
+        return "没有结果".to_owned();
+    };
+    if search.running_ {
         return "搜索中…".to_owned();
     }
-    if state.search_error_.get().is_some() {
+    if search.error_.is_some() {
         return "查询失败".to_owned();
     }
-    let total = state.search_total_.get();
-    let shown = state.search_items_.get().len();
+    if search.query_.trim().is_empty() {
+        return "输入查询后按回车".to_owned();
+    }
+    let total = search.total_;
+    let shown = search.items_.len();
     if total == 0u64 {
         return "没有结果".to_owned();
     }
@@ -3055,39 +3804,61 @@ fn search_count_text_(state: &AppState_) -> String {
     }
 }
 
-/// 右侧空状态文本。
-fn placeholder_text_(state: &AppState_) -> String {
+/// 一栏的空状态/二进制占位文本。
+fn placeholder_text_(state: &AppState_, pane: PaneId_) -> String {
     let Some(workspace) = state.workspace_.get() else {
         return "打开一个工作区开始浏览".to_owned();
     };
-    let Some(tab) = active_tab_(state) else {
+    let Some(tab) = active_tab_for_pane_(state, pane) else {
         return format!(
-            "工作区：{}\n从左侧选择文件，或在搜索框输入查询后按回车。",
+            "工作区：{}\n从文件树打开文件，或新建搜索/标签词汇表标签页。",
             workspace.name_
         );
     };
-    match tab.kind_ {
-        DocKind_::Binary => format!("二进制文件不预览：{}", tab.path_.display()),
-        DocKind_::Code | DocKind_::Svg => String::new(),
+    match &tab.kind_ {
+        TabKind_::Document(document) if document.kind_ == DocKind_::Binary => {
+            format!("二进制文件不预览：{}", document.path_.display())
+        }
+        _ => String::new(),
     }
 }
 
-/// 根视图。
+/// 根视图：顶部栏、可隐藏/可调宽度的左栏与右栏。
 fn root_view_(state: AppState_) -> impl IntoElement {
+    let left_state = state.clone();
+    let right_state = state.clone();
+    let width_state = state.clone();
+    let resize_state = state.clone();
+    let visible_state = state.clone();
     view()
         .size_full()
         .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(top_bar_(state.clone()))
+        .child(top_bar_(state))
         .child(
             view()
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
-                .flex_row()
-                .child(sidebar_(state.clone()))
-                .child(main_panel_(state)),
+                .child(
+                    h_resizable()
+                        .w_full()
+                        .h_full()
+                        .handle_class("w-px bg-border")
+                        .child(
+                            resizable_panel()
+                                .test_id("left-pane")
+                                .size(move || Some(px(width_state.sidebar_width_.get())))
+                                .size_range(px(220.0)..px(640.0))
+                                .visible(move || visible_state.sidebar_visible_.get())
+                                .on_resize(move |size: &Points| {
+                                    resize_state.sidebar_width_.set(size.0);
+                                })
+                                .child(left_pane_(left_state.clone())),
+                        )
+                        .child(resizable_panel().child(right_pane_(right_state.clone()))),
+                ),
         )
 }
 

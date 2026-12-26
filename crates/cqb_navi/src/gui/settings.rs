@@ -10,12 +10,29 @@ use serde::{Deserialize, Serialize};
 /// 环境变量：在创建 WebView 前禁用它。
 pub(super) const WEBKIT_SANDBOX_ENV_: &str = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS";
 
+/// 布尔设置的默认值：开启。
+fn default_true_() -> bool {
+    true
+}
+
 /// 持久化的 GUI 设置。
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct Settings_ {
     /// 是否在下次启动时禁用 WebKit 沙箱。
     #[serde(rename = "webkit_disable_sandbox", default)]
     pub(super) webkit_disable_sandbox_: bool,
+    /// 点击搜索结果时是否新开标签页；关闭时替换触发搜索的标签页。
+    #[serde(rename = "search_results_new_tab", default = "default_true_")]
+    pub(super) search_results_new_tab_: bool,
+}
+
+impl Default for Settings_ {
+    fn default() -> Self {
+        Self {
+            webkit_disable_sandbox_: false,
+            search_results_new_tab_: true,
+        }
+    }
 }
 
 /// cqb_navi 的用户数据目录。
@@ -83,6 +100,7 @@ mod tests_ {
         fs::create_dir_all(&dir).expect("临时目录应可创建");
         let settings = Settings_ {
             webkit_disable_sandbox_: true,
+            search_results_new_tab_: false,
         };
         save_(Some(&dir), &settings).expect("设置应可保存");
         assert_eq!(load_(Some(&dir)).expect("设置应可加载"), settings);
@@ -91,6 +109,31 @@ mod tests_ {
             load_(Some(&missing)).expect("缺失设置应返回默认值"),
             Settings_::default()
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 测试目标：旧设置文件缺少搜索打开模式字段时默认新开标签页。
+    /// Test goal: an old settings file without the search open-mode field defaults to new tabs.
+    ///
+    /// - 手段：在临时目录写入只含 `webkit_disable_sandbox` 的旧设置文件并加载。
+    /// - 判定：搜索打开模式为 `true`（新开标签页），WebKit 开关按文件值读取。
+    /// - Method: write an old settings file containing only `webkit_disable_sandbox` and load it.
+    /// - Verdict: the search open mode is `true` (new tab) and the WebKit flag follows the file.
+    #[test]
+    fn settings_defaults_search_open_mode_to_new_tab_() {
+        let id = NEXT_TEMP_.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("cqb_navi_settings_old_{}_{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("临时目录应可创建");
+        fs::write(
+            dir.join("settings.json"),
+            br#"{"webkit_disable_sandbox":true}"#,
+        )
+        .expect("旧设置应可写入");
+        let settings = load_(Some(&dir)).expect("旧设置应可加载");
+        assert!(settings.webkit_disable_sandbox_);
+        assert!(settings.search_results_new_tab_);
         let _ = fs::remove_dir_all(&dir);
     }
 }

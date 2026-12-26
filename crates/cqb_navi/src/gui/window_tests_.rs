@@ -1,17 +1,27 @@
 //! 无窗口 GUI 验收测试。
 
 use std::{
+    alloc::Global,
     fs,
+    io::{Read, Write},
+    os::unix::net::UnixListener,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
+use abs_str::String as AbsString;
+use cqb_core::indexing::{
+    CheckStatus, DeclKind, HealthResponse, QueryResponse, QueryResult, SourcePos, SourceSpan,
+    SymbolHit, SymbolId, SymbolSnapshot, TextRange, VersionInfo, VersionMeta, Visibility,
+};
 use nsh_core::{
     element::Root,
+    geometry::point,
     prelude::{Size, px},
 };
 use nsh_engine::EngineConfig;
-use nsh_testing::Headless;
+use nsh_testing::{DragOptions, Headless};
 use serde_json::json;
 
 use super::App;
@@ -114,13 +124,12 @@ fn headless_switches_workspace_from_history_() {
 /// open-folder, recent-workspaces and quit actions.
 ///
 /// - 手段：使用空数据目录启动无窗口引擎，点击主菜单，等待四个顶层分类，进入 File 子菜单，
-///   检查“Open Folder…”“Recent Workspaces”“Quit”入口与无工作区时的禁用状态。
-/// - 判定：四个顶层分类与三个 File 子项均出现；没有工作区时 Recent Workspaces 复选框禁用。
+///   检查“Open Folder…”“Recent Workspaces”“Quit”入口。
+/// - 判定：四个顶层分类与三个 File 子项均出现。
 /// - Method: start the headless engine with an empty data directory, press the main menu,
 ///   wait for the four top-level categories, open the File submenu and check Open Folder…,
-///   Recent Workspaces, Quit and the disabled state without a workspace.
-/// - Verdict: the four categories and three File actions appear; Recent Workspaces is a
-///   disabled checkbox while no workspace is open.
+///   Recent Workspaces and Quit.
+/// - Verdict: the four categories and three File actions appear.
 #[test]
 fn headless_top_menu_exposes_file_edit_view_help_() {
     let temp = temp_dir_("menu");
@@ -140,12 +149,6 @@ fn headless_top_menu_exposes_file_edit_view_help_() {
         .expect("File 子菜单应显示最近工作区入口");
     app.wait_for("text:Quit")
         .expect("File 子菜单应显示退出入口");
-    assert_eq!(
-        app.screen()
-            .enabled("role:menuitemcheckbox[Recent Workspaces]"),
-        Ok(false),
-        "无工作区时最近工作区入口应禁用"
-    );
     drop(app);
 }
 
@@ -376,10 +379,10 @@ fn headless_opens_tag_review_panel_() {
     app.press("id:main-menu").expect("应能打开左上角主菜单");
     app.wait_for("text:View").expect("主菜单应显示 View");
     app.press("text:View").expect("应能打开 View 子菜单");
-    app.wait_for("text:Tag Review")
-        .expect("View 子菜单应显示 Tag Review");
-    app.press("text:Tag Review")
-        .expect("应能打开标签审查面板");
+    app.wait_for("text:Tag Vocabulary")
+        .expect("View 子菜单应显示标签词汇表入口");
+    app.press("text:Tag Vocabulary")
+        .expect("应能打开标签词汇表标签页");
     app.wait_for("text:标签词汇表")
         .expect("应显示标签词汇表面板标题");
     app.wait_for("text:词汇表：未锁定")
@@ -392,3 +395,405 @@ fn headless_opens_tag_review_panel_() {
         .expect("切换模式后仍应显示提示");
     drop(app);
 }
+
+/// 打开主菜单中的 View 子菜单并点击指定项。
+fn open_view_item_(app: &mut Headless, label: &str) {
+    app.press("id:main-menu")
+        .expect("应能打开左上角主菜单");
+    app.wait_for("text:View").expect("主菜单应显示 View");
+    app.press("text:View").expect("应能打开 View 子菜单");
+    app.wait_for(&format!("text:{label}"))
+        .unwrap_or_else(|_| panic!("View 子菜单应显示 {label}"));
+    app.press(&format!("text:{label}"))
+        .unwrap_or_else(|_| panic!("应能点击 {label}"));
+}
+
+/// 读取一次 HTTP/1.1 请求的路径。
+fn read_http_path_(stream: &mut std::os::unix::net::UnixStream) -> Option<String> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+    loop {
+        let read = stream.read(&mut buf).ok()?;
+        if read == 0usize {
+            break;
+        }
+        data.extend_from_slice(&buf[..read]);
+        if header_end.is_none()
+            && let Some(pos) = data.windows(4usize).position(|window| window == b"\r\n\r\n")
+        {
+            header_end = Some(pos);
+            let head = String::from_utf8_lossy(&data[..pos]);
+            for line in head.lines() {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse::<usize>().unwrap_or(usize::MAX);
+                }
+            }
+        }
+        if let Some(pos) = header_end
+            && data.len() >= pos + 4usize + content_length
+        {
+            break;
+        }
+    }
+    let pos = header_end?;
+    let head = String::from_utf8_lossy(&data[..pos]);
+    head.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1usize))
+        .map(str::to_owned)
+}
+
+/// 启动一个只服务 `/health` 与 `/query` 的假 cqb_svr。
+fn start_fake_server_(socket: PathBuf) {
+    let listener = UnixListener::bind(&socket).expect("绑定假 cqb_svr socket 应成功");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let Some(path) = read_http_path_(&mut stream) else {
+                continue;
+            };
+            let (status, body) = match path.as_str() {
+                "/health" => (
+                    "200 OK",
+                    cqb_http::wire::encode_json(&fake_health_()).expect("health 应可编码"),
+                ),
+                "/query" => (
+                    "200 OK",
+                    cqb_http::wire::encode_json(&fake_query_()).expect("query 应可编码"),
+                ),
+                _ => ("404 Not Found", Vec::new()),
+            };
+            let header = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+}
+
+/// 构造假服务的健康响应。
+fn fake_health_() -> HealthResponse<Global> {
+    let meta = VersionMeta {
+        repo: AbsString::from_str_in("fake", Global),
+        branch: AbsString::from_str_in("main", Global),
+        commit: Some(AbsString::from_str_in("fakecommit", Global)),
+        parent: None,
+        created_at: 0,
+        workspace: false,
+        check: CheckStatus::Passed,
+    };
+    HealthResponse {
+        indexed: true,
+        version: Some(VersionInfo {
+            id: 1,
+            meta,
+            current: true,
+        }),
+        symbols: 1,
+        relations: 0,
+        versions: 1,
+        check: CheckStatus::Passed,
+    }
+}
+
+/// 构造假服务的查询响应，固定返回 `src/a.rs` 中的 `demo::alpha`。
+fn fake_query_() -> QueryResponse<Global> {
+    let file = AbsString::from_str_in("src/a.rs", Global);
+    let symbol = SymbolSnapshot {
+        id: SymbolId {
+            file: file.clone(),
+            kind: DeclKind::Function,
+            path: vec![AbsString::from_str_in("alpha", Global)],
+        },
+        name: AbsString::from_str_in("alpha", Global),
+        full_path: AbsString::from_str_in("demo::alpha", Global),
+        crate_name: Some(AbsString::from_str_in("demo", Global)),
+        module_path: Vec::new(),
+        visibility: Visibility::Public,
+        signature: AbsString::from_str_in("fn alpha()", Global),
+        doc: AbsString::from_str_in("", Global),
+        span: SourceSpan {
+            file,
+            range: TextRange { start: 0, end: 1 },
+            start: SourcePos { line: 3, column: 1 },
+            end: SourcePos { line: 3, column: 2 },
+        },
+        tags: Vec::new(),
+        fingerprint: 1,
+    };
+    QueryResponse {
+        query: None,
+        revision: Some(AbsString::from_str_in("v1", Global)),
+        results: vec![QueryResult::Symbol(SymbolHit {
+            symbol,
+            revision: Some(AbsString::from_str_in("v1", Global)),
+        })],
+        total: 1,
+    }
+}
+
+/// 准备带假 cqb_svr 的搜索工作区。
+fn search_workspace_(label: &str) -> (TempDir_, PathBuf) {
+    let temp = temp_dir_(label);
+    let base = temp.path_();
+    let workspace = base.join("ws_search");
+    let data_dir = base.join("data").join("cqb_navi");
+    fs::create_dir_all(workspace.join(".cqb")).expect("应创建 .cqb 目录");
+    fs::create_dir_all(workspace.join("src")).expect("应创建源码目录");
+    fs::create_dir_all(&data_dir).expect("应创建数据目录");
+    fs::write(
+        workspace.join("src").join("a.rs"),
+        "fn alpha_unique() {\n    // body\n}\n",
+    )
+    .expect("应写入源文件");
+    let history = json!({
+        "workspaces": [{"path": workspace, "opened_at": 1}],
+    });
+    fs::write(
+        data_dir.join("workspaces.json"),
+        serde_json::to_vec(&history).expect("应编码历史"),
+    )
+    .expect("应写入历史");
+    start_fake_server_(workspace.join(".cqb").join("cqb_svr.http.uds"));
+    (temp, data_dir)
+}
+
+/// 测试目标：搜索标签可多开并共享右栏，结果在默认配置下新开文档标签且可前进后退。
+/// Test goal: search tabs can be opened multiple times in the shared right pane, results
+/// open a new document tab by default, and back/forward navigates between them.
+///
+/// - 手段：用假 cqb_svr 启动工作区，通过 View 菜单打开两个搜索标签并分别输入查询；点击结果
+///   打开文档，检查两个搜索标签仍保留；使用右栏后退回到搜索标签、前进回到文档。
+/// - 判定：两个查询标题同时可见；结果打开后文件内容显示且搜索标签仍在；后退出现搜索输入，
+///   前进重新显示文档内容。
+/// - Method: start a workspace with a fake cqb_svr, open two search tabs from the View menu
+///   and type different queries; press a result to open the document and confirm both search
+///   tabs remain; use the right-pane back and forward buttons.
+/// - Verdict: both query titles remain visible; the file content appears while the search
+///   tabs stay; back shows the search input and forward shows the document again.
+#[test]
+fn headless_search_tabs_open_result_in_new_tab_() {
+    let (_temp, data_dir) = search_workspace_("search_new_tab");
+    let mut app = start_app_(data_dir);
+    app.wait_for("text:/已连接/")
+        .expect("应连接假 cqb_svr");
+    open_view_item_(&mut app, "New Search Tab");
+    app.wait_for("id:search-input")
+        .expect("应显示搜索输入框");
+    app.type_text("id:search-input", "alpha")
+        .expect("应能输入查询");
+    app.submit("id:search-input").expect("应能提交查询");
+    app.wait_for("text:demo::alpha")
+        .expect("应显示搜索结果");
+    app.wait_for("text:搜索: alpha")
+        .expect("搜索标签标题应显示查询");
+
+    open_view_item_(&mut app, "New Search Tab");
+    app.wait_for("id:search-input")
+        .expect("新搜索标签应显示输入框");
+    app.type_text("id:search-input", "beta")
+        .expect("应能输入第二个查询");
+    app.submit("id:search-input").expect("应能提交第二个查询");
+    app.wait_for("text:demo::alpha")
+        .expect("第二个搜索标签应显示结果");
+    app.wait_for("text:搜索: beta")
+        .expect("第二个搜索标签标题应显示查询");
+    assert!(app.shows("搜索: alpha"), "两个搜索标签应同时保留");
+
+    app.press("text:demo::alpha")
+        .expect("应能点击搜索结果");
+    app.wait_for("text:/alpha_unique/")
+        .expect("应打开文档内容");
+    app.wait_for("text:搜索: beta")
+        .expect("结果打开后搜索标签仍应保留");
+    assert!(app.shows("搜索: alpha"), "另一个搜索标签也应保留");
+
+    app.press("id:nav-back-right").expect("应能点击右栏后退");
+    app.wait_for("id:search-input")
+        .expect("后退应回到搜索标签");
+    app.wait_for("text:搜索: beta")
+        .expect("后退应激活原搜索标签");
+    app.press("id:nav-forward-right")
+        .expect("应能点击右栏前进");
+    app.wait_for("text:/alpha_unique/")
+        .expect("前进应回到文档标签");
+    drop(app);
+}
+
+/// 测试目标：关闭“搜索结果新开标签”后，结果替换搜索标签且后退能恢复搜索标签。
+/// Test goal: with new-tab mode off, a result replaces the search tab and back restores it.
+///
+/// - 手段：用假 cqb_svr 打开搜索标签并搜索；在 View 菜单切换 Search Results in New Tab，
+///   确认设置落盘为 false；点击结果、后退、前进。
+/// - 判定：设置文件为 false；点击结果后查询标题消失并显示文档；后退恢复查询标题与搜索输入；
+///   前进再次显示文档。
+/// - Method: search from a search tab with the fake server, turn off Search Results in New
+///   Tab in the View menu and confirm the setting is saved as false, then press a result,
+///   go back and go forward.
+/// - Verdict: the setting is false; after the press the query title disappears and the
+///   document shows; back restores the query title and search input; forward shows the
+///   document again.
+#[test]
+fn headless_search_replace_mode_restores_search_tab_() {
+    let (_temp, data_dir) = search_workspace_("search_replace");
+    let data_dir_clone = data_dir.clone();
+    let mut app = start_app_(data_dir);
+    app.wait_for("text:/已连接/")
+        .expect("应连接假 cqb_svr");
+    open_view_item_(&mut app, "New Search Tab");
+    app.wait_for("id:search-input")
+        .expect("应显示搜索输入框");
+    app.type_text("id:search-input", "gamma")
+        .expect("应能输入查询");
+    app.submit("id:search-input").expect("应能提交查询");
+    app.wait_for("text:demo::alpha")
+        .expect("应显示搜索结果");
+    app.wait_for("text:搜索: gamma")
+        .expect("搜索标签标题应显示查询");
+
+    open_view_item_(&mut app, "Search Results in New Tab");
+    let settings: serde_json::Value = serde_json::from_slice(
+        &fs::read(data_dir_clone.join("settings.json")).expect("应写入设置文件"),
+    )
+    .expect("设置应是合法 JSON");
+    assert_eq!(settings["search_results_new_tab"].as_bool(), Some(false));
+
+    app.press("text:demo::alpha")
+        .expect("应能点击搜索结果");
+    app.wait_for("text:/alpha_unique/")
+        .expect("应打开文档内容");
+    assert!(!app.shows("搜索: gamma"), "替换后搜索标签标题应消失");
+    app.press("id:nav-back-right").expect("应能点击右栏后退");
+    app.wait_for("text:搜索: gamma")
+        .expect("后退应恢复搜索标签");
+    app.wait_for("id:search-input")
+        .expect("后退应恢复搜索输入框");
+    app.wait_for("text:demo::alpha")
+        .expect("后退应恢复搜索结果");
+    app.press("id:nav-forward-right")
+        .expect("应能点击右栏前进");
+    app.wait_for("text:/alpha_unique/")
+        .expect("前进应回到文档");
+    drop(app);
+}
+
+/// 测试目标：标签词汇表可作为标签移动到另一栏，左栏支持隐藏和拖动调宽。
+/// Test goal: the tag vocabulary tab moves between panes, and the left pane hides and
+/// resizes by dragging.
+///
+/// - 手段：打开带文件树的工作区，打开标签词汇表标签，读取其 x 坐标；点击右栏标签栏的
+///   移至左栏按钮后读取新 x 坐标；再移回右栏；用顶栏“侧栏”按钮隐藏并重新显示左栏；
+///   拖动可调分隔条后读取左栏宽度。
+/// - 判定：标签在右栏时 x 大于左栏宽度、移到左栏后 x 变小，能移回；隐藏后文件树消失、
+///   再显示后恢复；拖动后左栏宽度增大。
+/// - Method: open a workspace with a file tree and the tag vocabulary tab and read its x
+///   coordinate; press the right pane's move-to-left button and read the new x; move it
+///   back; hide and show the left pane with the top-bar button; drag the adjustable handle
+///   and read the left pane width.
+/// - Verdict: the tab starts right of the left pane, moves left and back; hiding removes the
+///   file tree and showing restores it; dragging increases the left pane width.
+#[test]
+fn headless_moves_tabs_and_resizes_sidebar_() {
+    let temp = temp_dir_("panes");
+    let base = temp.path_();
+    let workspace = base.join("ws_panes");
+    let data_dir = base.join("data").join("cqb_navi");
+    fs::create_dir_all(workspace.join("src")).expect("应创建工作区");
+    fs::create_dir_all(&data_dir).expect("应创建数据目录");
+    fs::write(workspace.join("src").join("a.rs"), "fn alpha_unique() {}\n")
+        .expect("应写入源文件");
+    let history = json!({
+        "workspaces": [{"path": workspace, "opened_at": 1}],
+    });
+    fs::write(
+        data_dir.join("workspaces.json"),
+        serde_json::to_vec(&history).expect("应编码历史"),
+    )
+    .expect("应写入历史");
+    let mut app = start_app_(data_dir);
+    app.wait_for("text:src").expect("应显示文件树");
+
+    open_view_item_(&mut app, "Tag Vocabulary");
+    app.wait_for("text:标签词汇表")
+        .expect("应显示标签词汇表标签");
+    let before_move = app
+        .screen()
+        .layout("id:tab-2")
+        .expect("应能查询标签布局")
+        .expect("应存在标签")
+        .bounds
+        .origin
+        .x
+        .0;
+    assert!(before_move > 360.0, "标签词汇表默认应在右栏：{before_move}");
+    app.press("id:move-pane-right")
+        .expect("应能把标签移到左栏");
+    let after_move = app
+        .screen()
+        .layout("id:tab-2")
+        .expect("应能查询标签布局")
+        .expect("应存在标签")
+        .bounds
+        .origin
+        .x
+        .0;
+    assert!(after_move < 360.0, "标签词汇表应位于左栏：{after_move}");
+    app.press("id:move-pane-left")
+        .expect("应能把标签移回右栏");
+    let moved_back = app
+        .screen()
+        .layout("id:tab-2")
+        .expect("应能查询标签布局")
+        .expect("应存在标签")
+        .bounds
+        .origin
+        .x
+        .0;
+    assert!(moved_back > 360.0, "标签词汇表应移回右栏：{moved_back}");
+
+    let width_before = app
+        .screen()
+        .layout("id:left-pane")
+        .expect("应能查询左栏布局")
+        .expect("应存在左栏")
+        .bounds
+        .size
+        .width
+        .0;
+    app.press("text:侧栏").expect("应能隐藏左栏");
+    app.wait_for_gone("text:a.rs", Duration::from_secs(2))
+        .expect("隐藏左栏后文件树应消失");
+    app.press("text:侧栏").expect("应能重新显示左栏");
+    app.wait_for("text:src")
+        .expect("重新显示后文件树应恢复");
+    app.drag(
+        "role:adjustable",
+        point(px(60.0), px(5.0)),
+        DragOptions::default(),
+    )
+    .expect("应能拖动分隔条");
+    let width_after = app
+        .screen()
+        .layout("id:left-pane")
+        .expect("应能查询左栏布局")
+        .expect("应存在左栏")
+        .bounds
+        .size
+        .width
+        .0;
+    assert!(
+        width_after > width_before,
+        "拖动后左栏应更宽：{width_before} -> {width_after}"
+    );
+    drop(app);
+}
+

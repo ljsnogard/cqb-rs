@@ -189,6 +189,10 @@ struct AppState_ {
     tag_total_: Signal<u64>,
     /// 用户标签词汇表是否锁定。
     tag_locked_: Signal<bool>,
+    /// 标签审核动作是否正在提交。
+    tag_submitting_: Signal<bool>,
+    /// 最近一次标签操作的反馈文本。
+    tag_feedback_: Signal<Option<String>>,
     /// 当前正在查看出现位置的用户标签。
     tag_selected_: Signal<Option<TagSelection_>>,
     /// 出现位置条目。
@@ -267,6 +271,8 @@ fn new_state_() -> AppState_ {
         tag_items_: signal(Vec::<TagItem_>::new()),
         tag_total_: signal(0u64),
         tag_locked_: signal(false),
+        tag_submitting_: signal(false),
+        tag_feedback_: signal(None),
         tag_selected_: signal(None),
         tag_occurrences_: signal(Vec::<OccurrenceItem_>::new()),
         tag_occurrences_total_: signal(0u64),
@@ -606,6 +612,8 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     state.tag_items_.set(Vec::new());
     state.tag_total_.set(0u64);
     state.tag_locked_.set(false);
+    state.tag_submitting_.set(false);
+    state.tag_feedback_.set(None);
     state.tag_selected_.set(None);
     state.tag_occurrences_.set(Vec::new());
     state.tag_occurrences_total_.set(0u64);
@@ -1117,7 +1125,11 @@ fn run_search_(state: &AppState_, tab_id: u64) {
 
 /// 切换标签面板模式并重新加载。
 fn set_tag_mode_(state: &AppState_, mode: TagPanelMode_) {
+    if state.tag_submitting_.get_untracked() {
+        return;
+    }
     state.tag_mode_.set(mode);
+    state.tag_feedback_.set(None);
     request_tag_refresh_(state);
 }
 
@@ -1149,6 +1161,9 @@ fn clear_tag_selection_(state: &AppState_) {
 
 /// 请求刷新标签词汇表面板。
 fn request_tag_refresh_(state: &AppState_) {
+    if state.tag_submitting_.get_untracked() {
+        return;
+    }
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
     };
@@ -1218,6 +1233,7 @@ fn request_tag_refresh_(state: &AppState_) {
                 state.tag_total_.set(0u64);
                 state.gap_items_.set(Vec::new());
                 state.gap_total_.set(0u64);
+                state.tag_feedback_.set(None);
                 state.tag_error_.set(Some(error));
             }
         }
@@ -1226,17 +1242,28 @@ fn request_tag_refresh_(state: &AppState_) {
 
 /// 提交一次词汇表标签审核动作并在成功后刷新列表。
 fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
+    if state.tag_submitting_.get_untracked() {
+        return;
+    }
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
     };
     if !can_search_(state) {
         set_status_(state, "索引尚未就绪或服务未运行");
+        state
+            .tag_error_
+            .set(Some("索引尚未就绪或服务未运行".to_owned()));
         return;
     }
     let socket = cqb_http::path::uds_path(&workspace.root_);
     let meta = item.meta_;
     let label = item.label_.clone();
     let workspace_generation = state.workspace_generation_.get_untracked();
+    state.tag_submitting_.set(true);
+    state
+        .tag_feedback_
+        .set(Some("正在提交标签审核…".to_owned()));
+    state.tag_error_.set(None);
     let state = state.clone();
     spawn_app_(state.owner_, async move {
         let result = match blocking(move || {
@@ -1250,6 +1277,7 @@ fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
         if state.workspace_generation_.get_untracked() != workspace_generation {
             return;
         }
+        state.tag_submitting_.set(false);
         match result {
             Ok(result) => {
                 let message = if result.status_.is_some() {
@@ -1258,27 +1286,43 @@ fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
                     "标签已从词汇表删除"
                 };
                 state.tag_locked_.set(result.locked_);
+                state.tag_feedback_.set(Some(message.to_owned()));
                 set_status_(&state, message);
                 if vocabulary_tab_exists_(&state) {
                     request_tag_refresh_(&state);
                 }
             }
-            Err(error) => set_status_(&state, error),
+            Err(error) => {
+                state.tag_feedback_.set(None);
+                state.tag_error_.set(Some(error.clone()));
+                set_status_(&state, error);
+            }
         }
     });
 }
 
 /// 锁定或解锁用户标签词汇表。
 fn set_tag_locked_(state: &AppState_, locked: bool) {
+    if state.tag_submitting_.get_untracked() {
+        return;
+    }
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
     };
     if !can_search_(state) {
         set_status_(state, "索引尚未就绪或服务未运行");
+        state
+            .tag_error_
+            .set(Some("索引尚未就绪或服务未运行".to_owned()));
         return;
     }
     let socket = cqb_http::path::uds_path(&workspace.root_);
     let workspace_generation = state.workspace_generation_.get_untracked();
+    state.tag_submitting_.set(true);
+    state
+        .tag_feedback_
+        .set(Some("正在提交词汇表锁定状态…".to_owned()));
+    state.tag_error_.set(None);
     let state = state.clone();
     spawn_app_(state.owner_, async move {
         let result = match blocking(move || tag_lock_(&socket, locked)).await {
@@ -1288,28 +1332,35 @@ fn set_tag_locked_(state: &AppState_, locked: bool) {
         if state.workspace_generation_.get_untracked() != workspace_generation {
             return;
         }
+        state.tag_submitting_.set(false);
         match result {
             Ok(locked) => {
                 state.tag_locked_.set(locked);
-                set_status_(
-                    &state,
-                    if locked {
-                        "用户标签词汇表已锁定"
-                    } else {
-                        "用户标签词汇表已解锁"
-                    },
-                );
+                let message = if locked {
+                    "用户标签词汇表已锁定"
+                } else {
+                    "用户标签词汇表已解锁"
+                };
+                state.tag_feedback_.set(Some(message.to_owned()));
+                set_status_(&state, message);
                 if vocabulary_tab_exists_(&state) {
                     request_tag_refresh_(&state);
                 }
             }
-            Err(error) => set_status_(&state, error),
+            Err(error) => {
+                state.tag_feedback_.set(None);
+                state.tag_error_.set(Some(error.clone()));
+                set_status_(&state, error);
+            }
         }
     });
 }
 
 /// 打开一个用户标签的出现位置列表。
 fn view_tag_occurrences_(state: &AppState_, item: &TagItem_) {
+    if state.tag_submitting_.get_untracked() {
+        return;
+    }
     let Some(workspace) = state.workspace_.get_untracked() else {
         return;
     };
@@ -1688,6 +1739,9 @@ fn close_tab_(state: &AppState_, id: u64) {
         state.tag_generation_.set(generation);
         state.tag_running_.set(false);
         state.tag_occurrences_running_.set(false);
+        state.tag_submitting_.set(false);
+        state.tag_feedback_.set(None);
+        state.tag_error_.set(None);
     }
 }
 
@@ -3248,11 +3302,15 @@ fn tag_occurrences_view_(state: AppState_) -> impl IntoElement {
 /// 标签词汇表面板。
 fn tags_panel_(state: AppState_) -> impl IntoElement {
     let refresh_state = state.clone();
+    let submitting_cond_state = state.clone();
+    let feedback_cond_state = state.clone();
+    let feedback_text_state = state.clone();
+    let error_cond_state = state.clone();
+    let error_text_state = state.clone();
     let lock_cond_state = state.clone();
     let lock_label_state = state.clone();
     let lock_toggle_state = state.clone();
-    let error_cond_state = state.clone();
-    let error_text_state = state.clone();
+    let content_opacity_state = state.clone();
     let selected_cond_state = state.clone();
     let occurrence_state = state.clone();
     let inventory_state = state.clone();
@@ -3277,36 +3335,35 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
                     move || request_tag_refresh_(&refresh_state),
                 )),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text(move || {
-                        if lock_cond_state.tag_locked_.get() {
-                            "词汇表：已锁定".to_owned()
-                        } else {
-                            "词汇表：未锁定".to_owned()
-                        }
-                    })
+        .child(when(
+            move || submitting_cond_state.tag_submitting_.get(),
+            move || {
+                view()
+                    .flex_none()
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(move || theme().muted)
+                    .child(
+                        text("提交中…")
+                            .text_size(px(11.0))
+                            .text_color(move || theme().foreground),
+                    )
+            },
+        ))
+        .child(when(
+            move || {
+                !feedback_cond_state.tag_submitting_.get()
+                    && feedback_cond_state.tag_feedback_.get().is_some()
+            },
+            move || {
+                text(move || feedback_text_state.tag_feedback_.get().unwrap_or_default())
                     .text_size(px(11.0))
-                    .text_color(move || theme().muted_foreground),
-                )
-                .child(action_button_(
-                    move || {
-                        if lock_label_state.tag_locked_.get() {
-                            "解锁".to_owned()
-                        } else {
-                            "锁定".to_owned()
-                        }
-                    },
-                    move || {
-                        let next = !lock_toggle_state.tag_locked_.get_untracked();
-                        set_tag_locked_(&lock_toggle_state, next);
-                    },
-                )),
-        )
+                    .text_color(move || theme().muted_foreground)
+                    .number_of_lines(2)
+            },
+        ))
         .child(when(
             move || error_cond_state.tag_error_.get().is_some(),
             move || {
@@ -3317,11 +3374,55 @@ fn tags_panel_(state: AppState_) -> impl IntoElement {
             },
         ))
         .child(
-            when(
-                move || selected_cond_state.tag_selected_.get().is_some(),
-                move || tag_occurrences_view_(occurrence_state.clone()),
-            )
-            .otherwise(move || tag_inventory_view_(inventory_state.clone())),
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex_col()
+                .gap_2()
+                .opacity(move || {
+                    if content_opacity_state.tag_submitting_.get() {
+                        0.5_f32
+                    } else {
+                        1.0_f32
+                    }
+                })
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text(move || {
+                                if lock_cond_state.tag_locked_.get() {
+                                    "词汇表：已锁定".to_owned()
+                                } else {
+                                    "词汇表：未锁定".to_owned()
+                                }
+                            })
+                            .text_size(px(11.0))
+                            .text_color(move || theme().muted_foreground),
+                        )
+                        .child(action_button_(
+                            move || {
+                                if lock_label_state.tag_locked_.get() {
+                                    "解锁".to_owned()
+                                } else {
+                                    "锁定".to_owned()
+                                }
+                            },
+                            move || {
+                                let next = !lock_toggle_state.tag_locked_.get_untracked();
+                                set_tag_locked_(&lock_toggle_state, next);
+                            },
+                        )),
+                )
+                .child(
+                    when(
+                        move || selected_cond_state.tag_selected_.get().is_some(),
+                        move || tag_occurrences_view_(occurrence_state.clone()),
+                    )
+                    .otherwise(move || tag_inventory_view_(inventory_state.clone())),
+                ),
         )
 }
 

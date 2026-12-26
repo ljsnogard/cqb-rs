@@ -6,14 +6,21 @@ use std::{
     io::{Read, Write},
     os::unix::net::UnixListener,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
 use abs_str::String as AbsString;
-use cqb_core::indexing::{
-    CheckStatus, DeclKind, HealthResponse, QueryResponse, QueryResult, SourcePos, SourceSpan,
-    SymbolHit, SymbolId, SymbolSnapshot, TextRange, VersionInfo, VersionMeta, Visibility,
+use cqb_core::{
+    indexing::{
+        CheckStatus, DeclKind, HealthResponse, QueryResponse, QueryResult, SourcePos, SourceSpan,
+        SymbolHit, SymbolId, SymbolSnapshot, TagListResponse, TagReviewResponse, TagStatus,
+        TagVocabularyEntry, TextRange, VersionInfo, VersionMeta, Visibility,
+    },
+    labels::{ArchLabel, MetaLabel},
 };
 use nsh_core::{
     element::Root,
@@ -808,3 +815,114 @@ fn headless_sidebar_icon_views_resize_and_hide_() {
     );
     drop(app);
 }
+
+/// 启动一个带标签词汇表状态的假 cqb_svr；`/tags/review` 延迟后批准标签。
+fn start_fake_tag_server_(socket: PathBuf) {
+    let listener = UnixListener::bind(&socket).expect("绑定假 cqb_svr socket 应成功");
+    let approved = Arc::new(AtomicBool::new(false));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let Some(path) = read_http_path_(&mut stream) else {
+                continue;
+            };
+            let body = match path.as_str() {
+                "/health" => cqb_http::wire::encode_json(&fake_health_()).expect("health 应可编码"),
+                "/tags" => {
+                    let status = if approved.load(Ordering::Relaxed) {
+                        TagStatus::Approved
+                    } else {
+                        TagStatus::Pending
+                    };
+                    let response = TagListResponse::<Global> {
+                        revision: Some(AbsString::from_str_in("v1", Global)),
+                        locked: false,
+                        entries: vec![TagVocabularyEntry {
+                            meta: MetaLabel::Arch(ArchLabel::Domain),
+                            label: AbsString::from_str_in("label", Global),
+                            status,
+                            occurrences: 1,
+                            in_vocabulary: true,
+                        }],
+                        total: 1,
+                    };
+                    cqb_http::wire::encode_json(&response).expect("标签列表应可编码")
+                }
+                "/tags/review" => {
+                    std::thread::sleep(Duration::from_millis(300));
+                    approved.store(true, Ordering::Relaxed);
+                    let response = TagReviewResponse::<Global> {
+                        meta: MetaLabel::Arch(ArchLabel::Domain),
+                        label: AbsString::from_str_in("label", Global),
+                        status: Some(TagStatus::Approved),
+                        locked: false,
+                    };
+                    cqb_http::wire::encode_json(&response).expect("审核响应应可编码")
+                }
+                _ => Vec::new(),
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+}
+
+/// 测试目标：批准词汇表标签时显示提交中、禁用重复提交并自动刷新出已批准状态。
+/// Test goal: approving a vocabulary tag shows a submitting state, ignores duplicate
+/// presses and automatically refreshes to the approved status.
+///
+/// - 手段：用带 300ms 审核延迟的假 cqb_svr 打开词汇表标签，切到“全部”模式后点击“批准”；
+///   等待“提交中…”出现与消失，再等待列表中的状态变为“已批准”。
+/// - 判定：提交期间出现“提交中…”；不需要点击“刷新”，自动刷新后标签详情出现
+///   “出现 1 次 · 已批准”。
+/// - Method: open the vocabulary tab with a fake cqb_svr that delays approval by 300 ms,
+///   switch to the all mode and press Approve; wait for the submitting banner, then for the
+///   approved status in the list.
+/// - Verdict: the submitting banner appears; without pressing Refresh the item detail
+///   automatically becomes "出现 1 次 · 已批准".
+#[test]
+fn headless_tag_approve_shows_submitting_and_auto_refreshes_() {
+    let temp = temp_dir_("tag_feedback");
+    let base = temp.path_();
+    let workspace = base.join("ws_tag_feedback");
+    let data_dir = base.join("data").join("cqb_navi");
+    fs::create_dir_all(workspace.join(".cqb")).expect("应创建 .cqb 目录");
+    fs::create_dir_all(&data_dir).expect("应创建数据目录");
+    let history = json!({
+        "workspaces": [{"path": workspace, "opened_at": 1}],
+    });
+    fs::write(
+        data_dir.join("workspaces.json"),
+        serde_json::to_vec(&history).expect("应编码历史"),
+    )
+    .expect("应写入历史");
+    start_fake_tag_server_(workspace.join(".cqb").join("cqb_svr.http.uds"));
+
+    let mut app = start_app_(data_dir);
+    app.wait_for("text:● 服务")
+        .expect("假服务应连接成功");
+    open_view_item_(&mut app, "Tag Vocabulary");
+    app.wait_for("text:@domain label")
+        .expect("应显示待审标签");
+    app.press("text:全部").expect("应能切换到全部模式");
+    app.wait_for("text:出现 1 次 · 待审")
+        .expect("全部模式应显示待审状态");
+    app.press("text:批准").expect("应能点击批准");
+    app.wait_for("text:提交中…")
+        .expect("提交期间应显示提交中提示");
+    app.wait_for("text:出现 1 次 · 已批准")
+        .expect("提交完成后应自动刷新为已批准");
+    assert!(
+        !app.shows("提交中…"),
+        "自动刷新完成后提交中提示应消失"
+    );
+    drop(app);
+}
+

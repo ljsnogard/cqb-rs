@@ -6,7 +6,8 @@
 
 ## 启动与 socket 位置
 
-先构建整个 workspace（生成 `cqb_svr`、`rs_scan` 等可执行文件），再在目标仓库内启动：
+先构建整个 workspace（生成 `cqb_svr`、`rs_scan` 与 `cqb_navi` 等可执行文件），再在目标
+仓库内启动：
 
 ```bash
 cargo build --workspace
@@ -69,14 +70,15 @@ socket 绑定到：
 - `POST /analysis/jobs`：提交异步架构分析任务，请求 `{revision, params, contract}`，返回
   `job_id`、`status`、`version_id`、`params_hash`、`algorithm_version` 与 `cached`；
   同一 `(version_id, algorithm_version, params/contract 哈希)` 直接复用缓存（`cached:true`）。
-  任务由独立 worker 线程运行 `cqb_graph`，不阻塞 `/query`、`/deps` 与 cidb 单 worker。
+  任务由独立 worker 线程运行 `cqb_navi`，不阻塞 `/query`、`/deps` 与 cidb 单 worker。
 - `GET /analysis/jobs/{job_id}`：查询任务状态/进度/错误；`DELETE /analysis/jobs/{job_id}`
   请求取消；`GET /analysis/jobs/{job_id}/result?format=json|sarif` 读取已完成结果；
   `GET /analysis/latest?revision=...` 读取该版本最近缓存报告。
 - `/analysis/*` HTTP 接口公开但**不推荐 Agent 直接调用**；推荐使用
-  `cqb_graph --report <path> --async --params <json> [--format json|sarif|both]`，由
-  `cqb_graph` 负责提交、轮询与落盘。启动服务时可用 `--cqb-graph <path>` 指定 worker 使用
-  的可执行文件（默认取同目录或 PATH 中的 `cqb_graph`）。
+  `cqb_navi --report <path> --async --params <json> [--format json|sarif|both]`，由
+  `cqb_navi` 负责提交、轮询与落盘。启动服务时可用 `--cqb-navi <path>` 指定 worker 使用
+  的可执行文件（默认取同目录或 PATH 中的 `cqb_navi`）；`--cqb-graph <path>` 作为过渡
+  兼容别名保留。
 - `GET /health`：返回当前版本、索引状态、符号数、关系数、版本数与检查状态。
 
 ### 查询语法
@@ -114,9 +116,11 @@ socket 绑定到：
 `GET /health`、`Expect: 100-continue` 与 400 错误：
 
 ```bash
+cargo build --workspace
 cargo test -p cqb_svr
 ```
 
+异步分析集成测试需要服务二进制同目录存在 `cqb_navi` worker，因此先构建整个 workspace。
 手动验证时，在项目根启动 `cqb_svr` 后运行上面的 curl 命令，或使用 `cqb` 小工具。
 
 ## 实现辅助与 allocator

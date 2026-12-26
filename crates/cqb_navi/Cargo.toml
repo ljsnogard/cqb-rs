@@ -3,7 +3,7 @@ edition = "2024"
 name = "cqb_navi"
 version = "0.1.0"
 
-description = "CQB code search and browser: headless cqb_graph-compatible CLI plus an nsh GUI"
+description = "CQB code search and browser: headless graph/architecture CLI plus an nsh GUI"
 repository = "https://github.com/ljsnogard/cqb-rs"
 
 [features]

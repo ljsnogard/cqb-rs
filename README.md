@@ -28,9 +28,8 @@ $k$-跳邻域查询与图聚类进行候选反推与一致性校验。
 - `crates/cqb_http`：共享 UDS HTTP/JSON 辅助（hyper + compio 异步客户端、服务端响应与查询参数、仓库根/UDS 路径）；
 - `crates/cqb_query`：GitHub/Lucene 风格查询语法适配与 schema；
 - `crates/cqb`：查询小工具（`query`/`refs`/`uses`/`calls`/`history`/`deps`/`schema`）；
-- `crates/cqb_navi`：`cqb_graph` 的后继；默认保持兼容的无头 CLI，启用 `gui` feature 时
-  提供 nsh 图形界面（工作区/搜索/只读查看器）；
-- `crates/cqb_graph`：原有的类型图/架构报告 CLI；已冻结，待 `cqb_navi` 验收后切换并移除。
+- `crates/cqb_navi`：类型图/架构报告 CLI（承接原 `cqb_graph` 的无头参数与输出），启用
+  `gui` feature 时提供 nsh 图形界面（工作区/搜索/只读查看器）；
 
 ## 快速开始
 
@@ -55,15 +54,15 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 
 ```bash
 # 默认生成单张声明架构 SVG（layer 环 / ability 扇区 / domain 着色）
-./target/debug/cqb_graph --output docs/type-graph.svg
+./target/debug/cqb_navi --output docs/type-graph.svg
 # 旧版径向事实图（可选）
-./target/debug/cqb_graph --output docs/type-graph-radial.svg --layout radial --color-by kind
+./target/debug/cqb_navi --output docs/type-graph-radial.svg --layout radial --color-by kind
 # 生成架构分析 JSON/SARIF
-./target/debug/cqb_graph --output docs/type-graph.svg \
+./target/debug/cqb_navi --output docs/type-graph.svg \
   --report architecture.json --format json --cluster scc
-./target/debug/cqb_graph --report architecture.sarif --format sarif
-# 重型分析推荐走异步任务并由 cqb_graph 驱动（HTTP 接口公开但不推荐直接调用）
-./target/debug/cqb_graph --report architecture.json --async --cluster leiden
+./target/debug/cqb_navi --report architecture.sarif --format sarif
+# 重型分析推荐走异步任务并由 cqb_navi 驱动（HTTP 接口公开但不推荐直接调用）
+./target/debug/cqb_navi --report architecture.json --async --cluster leiden
 ```
 
 服务 socket 位于 `<repo>/.cqb/cqb_svr.http.uds`，Turso 数据库位于 `.cqb/cidb.db`。
@@ -76,7 +75,7 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 
 ## 图形界面（cqb_navi）
 
-`cqb_navi` 默认是无头 CLI，参数与输出保持与 `cqb_graph` 兼容；GUI 只在 Linux 的
+`cqb_navi` 默认是无头 CLI（承接原 `cqb_graph` 的参数与输出）；GUI 只在 Linux 的
 `gui` feature 下构建（需要 GTK 4.14+ 与 WebKitGTK 6.0，nsh 固定 0.11.0）：
 
 ```bash
@@ -95,7 +94,7 @@ cargo run -p cqb_navi --features gui -- --gui [DIR]
 ## 架构分析扩展：算法目的、调用时机与结果使用
 
 这一轮扩展的目标不是自动改写标签，而是把 Issue #1 的类型关系事实转成**可审阅的
-domain/layer/ability 候选证据**，并让架构约束可以进入工程流程。`cqb_graph` 是推荐入口：
+domain/layer/ability 候选证据**，并让架构约束可以进入工程流程。`cqb_navi` 是推荐入口：
 `--report` 输出 JSON/SARIF，重型分析用 `--async` 提交异步任务（HTTP `/analysis/*` 接口
 公开但不推荐 Agent 直接调用）。
 
@@ -123,11 +122,11 @@ domain/layer/ability 候选证据**，并让架构约束可以进入工程流程
    `violations`；决定是修改代码边界还是修正标签。不要直接覆盖人工标签。
 3. **PR/CI 架构门禁**：以 `--contract <json>` 显式声明分层/领域允许边，用
    `--format sarif` 输出违规；同版本同参数任务会命中 `.cqb/analysis/` 缓存。CI 可离线运行
-   `cqb_graph`，Agent 在线使用 `--async`。
+   `cqb_navi`，Agent 在线使用 `--async`。
 4. **定期架构巡检/版本对比**：比较不同版本的 `clusters`、`dsm`、`fan_in_out` 与
    `cochange`，识别 hub 类型、循环依赖、跨层回边和共变热点。
 5. **临时局部查询**：用 `cqb deps`/`/deps` 按符号查任意度数最短路径；全图聚类/报告不要
-   塞进同步 `/query` 请求，统一走 `cqb_graph --async` 或离线 CLI。
+   塞进同步 `/query` 请求，统一走 `cqb_navi --async` 或离线 CLI。
 
 ### 得到结果后怎么用
 
@@ -147,7 +146,7 @@ domain/layer/ability 候选证据**，并让架构约束可以进入工程流程
 - 报告不自动修改任何 `@` 文档标签；标签词表调整和 `@` 注释修改按仓库纪律先在 issue
   讨论定稿。当前对 CQB-rs 自身的聚类/分层/能力复核与标签建议示例见
   [自分析复核](dev-notes/2026-12-26-0255-self-architecture-review.md)；详细参数、报告
-  字段与缓存规则见 [cqb_graph README](crates/cqb_graph/README.md)。
+  字段与缓存规则见 [cqb_navi README](crates/cqb_navi/README.md)。
 
 ## 索引目录与版本管理
 

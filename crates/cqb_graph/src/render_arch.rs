@@ -80,7 +80,7 @@ fn build_arch_frame_(nodes_: &[TypeNode_], layout_: &ArchitectureLayout_) -> Arc
         width_,
         height_,
         center_x_,
-        center_y_: center_y_,
+        center_y_,
         node_r_: 8.5_f64,
     }
 }

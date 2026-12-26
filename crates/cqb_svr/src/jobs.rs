@@ -66,7 +66,7 @@ pub(super) struct JobTask_<A: AllocatorClone = Global> {
     pub(super) json_path_: PathBuf,
     pub(super) sarif_path_: PathBuf,
     pub(super) socket_: PathBuf,
-    pub(super) cqb_graph_: PathBuf,
+    pub(super) cqb_navi_: PathBuf,
 }
 
 /// 分析任务管理器。
@@ -90,7 +90,7 @@ pub(super) struct AnalysisJobsInner_<A: AllocatorClone = Global> {
     pub(super) sender_: Mutex<mpsc::Sender<JobTask_<A>>>,
     pub(super) analysis_dir_: PathBuf,
     pub(super) socket_: PathBuf,
-    pub(super) cqb_graph_: PathBuf,
+    pub(super) cqb_navi_: PathBuf,
     pub(super) alloc_: A,
 }
 
@@ -99,13 +99,13 @@ pub(super) struct AnalysisJobsInner_<A: AllocatorClone = Global> {
 pub(super) fn new_jobs_<A>(
     analysis_dir_: PathBuf,
     socket_: PathBuf,
-    cqb_graph_: PathBuf,
+    cqb_navi_: PathBuf,
     alloc_: A,
 ) -> AnalysisJobs_<A>
 where
     A: AllocatorClone + Send + Sync + 'static,
 {
-    AnalysisJobs_::new_(analysis_dir_, socket_, cqb_graph_, alloc_)
+    AnalysisJobs_::new_(analysis_dir_, socket_, cqb_navi_, alloc_)
 }
 
 impl<A> AnalysisJobs_<A>
@@ -116,7 +116,7 @@ where
     pub(super) fn new_(
         analysis_dir_: PathBuf,
         socket_: PathBuf,
-        cqb_graph_: PathBuf,
+        cqb_navi_: PathBuf,
         alloc_: A,
     ) -> Self {
         let (sender, receiver) = mpsc::channel::<JobTask_<A>>();
@@ -142,7 +142,7 @@ where
                     sender_: Mutex::new(sender),
                     analysis_dir_,
                     socket_,
-                    cqb_graph_,
+                    cqb_navi_,
                     alloc_,
                 },
                 inner_alloc,

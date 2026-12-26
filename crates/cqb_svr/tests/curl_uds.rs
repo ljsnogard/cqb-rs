@@ -902,21 +902,21 @@ fn analysis_jobs_over_uds_() {
     let repo = TestRepo::new_();
     let socket = repo.socket_();
     let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_cqb_svr"));
-    let cqb_graph_bin = server_bin
+    let cqb_navi_bin = server_bin
         .parent()
         .expect("服务二进制应有父目录")
-        .join("cqb_graph");
+        .join("cqb_navi");
     assert!(
-        cqb_graph_bin.exists(),
-        "cqb_graph 应存在于服务二进制同目录：{}",
-        cqb_graph_bin.display()
+        cqb_navi_bin.exists(),
+        "cqb_navi 应存在于服务二进制同目录：{}",
+        cqb_navi_bin.display()
     );
     let server = Server {
         child_: Command::new(&server_bin)
             .arg("--rs-scan")
             .arg("/bin/true")
-            .arg("--cqb-graph")
-            .arg(&cqb_graph_bin)
+            .arg("--cqb-navi")
+            .arg(&cqb_navi_bin)
             .current_dir(repo.path_())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1138,7 +1138,7 @@ fn analysis_jobs_over_uds_() {
     )
     .expect("写入参数文件应成功");
     let async_report = repo.path_().join("async-report.json");
-    let output = Command::new(&cqb_graph_bin)
+    let output = Command::new(&cqb_navi_bin)
         .arg("--socket")
         .arg(&socket)
         .arg("--async")
@@ -1149,10 +1149,10 @@ fn analysis_jobs_over_uds_() {
         .arg("--format")
         .arg("json")
         .output()
-        .expect("cqb_graph 应可执行");
+        .expect("cqb_navi 应可执行");
     assert!(
         output.status.success(),
-        "cqb_graph --async 应成功：{}",
+        "cqb_navi --async 应成功：{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let async_text =

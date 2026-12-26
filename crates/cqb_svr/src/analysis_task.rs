@@ -54,7 +54,7 @@ pub(super) fn run_analysis_task_<A>(
         state.progress_ = 5u8;
         state.started_at_ = Some(now_secs_());
     });
-    let mut command = Command::new(&task_.cqb_graph_);
+    let mut command = Command::new(&task_.cqb_navi_);
     command
         .arg("--socket")
         .arg(&task_.socket_)
@@ -78,8 +78,8 @@ pub(super) fn run_analysis_task_<A>(
                 state.status_ = AbsString::from_str_in("failed", A::clone(alloc_));
                 state.error_ = Some(AbsString::from_str_in(
                     &format!(
-                        "无法启动 cqb_graph {}：{error}",
-                        task_.cqb_graph_.display()
+                        "无法启动 cqb_navi {}：{error}",
+                        task_.cqb_navi_.display()
                     ),
                     A::clone(alloc_),
                 ));
@@ -106,7 +106,7 @@ pub(super) fn run_analysis_task_<A>(
                 update_job_(jobs_, task_.job_id_.as_str(), |state| {
                     state.status_ = AbsString::from_str_in("failed", A::clone(alloc_));
                     state.error_ = Some(AbsString::from_str_in(
-                        &format!("等待 cqb_graph 失败：{error}"),
+                        &format!("等待 cqb_navi 失败：{error}"),
                         A::clone(alloc_),
                     ));
                     state.finished_at_ = Some(now_secs_());
@@ -134,7 +134,7 @@ pub(super) fn run_analysis_task_<A>(
         update_job_(jobs_, task_.job_id_.as_str(), |state| {
             state.status_ = AbsString::from_str_in("failed", A::clone(alloc_));
             state.error_ = Some(AbsString::from_str_in(
-                &format!("cqb_graph 退出码 {:?}", exit_status.code()),
+                &format!("cqb_navi 退出码 {:?}", exit_status.code()),
                 A::clone(alloc_),
             ));
             state.finished_at_ = Some(now_secs_());

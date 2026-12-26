@@ -94,7 +94,7 @@ struct ServerArgs_<A: AllocatorClone = Global> {
     /// 显式 rs_scan 路径。
     rs_scan_: Option<AbsString<A>>,
     /// 显式 cqb_graph 路径。
-    cqb_graph_: Option<AbsString<A>>,
+    cqb_navi_: Option<AbsString<A>>,
     /// 是否跳过启动时的初始 rs_scan 子进程。
     no_initial_scan_: bool,
 }
@@ -106,7 +106,7 @@ where
     A: AllocatorClone,
 {
     let mut rs_scan = None;
-    let mut cqb_graph = None;
+    let mut cqb_navi = None;
     let mut no_initial_scan = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -116,17 +116,18 @@ where
                     .ok_or_else(|| "选项 --rs-scan 缺少参数".to_string())?;
                 rs_scan = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
             }
-            "--cqb-graph" => {
+            "--cqb-navi" | "--cqb-graph" => {
                 let value = iter
                     .next()
-                    .ok_or_else(|| "选项 --cqb-graph 缺少参数".to_string())?;
-                cqb_graph = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
+                    .ok_or_else(|| format!("选项 {arg} 缺少参数"))?;
+                cqb_navi = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
             }
             "--no-initial-scan" => no_initial_scan = true,
             "--help" | "-h" => {
                 return Err(
-                    "用法: cqb_svr [--rs-scan <path>] [--cqb-graph <path>] [--no-initial-scan]"
-                        .to_string()
+                    "用法: cqb_svr [--rs-scan <path>] [--cqb-navi <path>] [--no-initial-scan]\n\
+                     --cqb-graph <path> 是 --cqb-navi 的过渡兼容别名"
+                        .to_string(),
                 );
             }
             other => return Err(format!("未知参数：{other}")),
@@ -134,7 +135,7 @@ where
     }
     Ok(ServerArgs_ {
         rs_scan_: rs_scan,
-        cqb_graph_: cqb_graph,
+        cqb_navi_: cqb_navi,
         no_initial_scan_: no_initial_scan,
     })
 }
@@ -184,14 +185,14 @@ where
             analysis_dir.display()
         ));
     }
-    let cqb_graph_explicit = args
-        .cqb_graph_
+    let cqb_navi_explicit = args
+        .cqb_navi_
         .as_ref()
         .map(|path| Path::new(path.as_str()));
     let jobs = new_jobs_(
         analysis_dir,
         socket.clone(),
-        locate_executable_("cqb_graph", cqb_graph_explicit),
+        locate_executable_("cqb_navi", cqb_navi_explicit),
         A::clone(&alloc),
     );
     let rs_scan_explicit = args
@@ -275,16 +276,25 @@ mod tests_ {
             BumpListAlloc::with_policy::<BigPage<MostFullFirst>>(Global, PageSize::P4K)
                 .expect("P4K 应受支持");
         let args = parse_args_(
-            ["--rs-scan", "bin/rs_scan", "--cqb-graph", "bin/cqb_graph"]
+            ["--rs-scan", "bin/rs_scan", "--cqb-navi", "bin/cqb_navi"]
                 .into_iter()
                 .map(str::to_string),
             &alloc,
         )
         .expect("参数应解析成功");
         assert_eq!(args.rs_scan_.as_deref(), Some("bin/rs_scan"));
-        assert_eq!(args.cqb_graph_.as_deref(), Some("bin/cqb_graph"));
+        assert_eq!(args.cqb_navi_.as_deref(), Some("bin/cqb_navi"));
+        let legacy = parse_args_(
+            ["--cqb-graph", "bin/cqb_graph_legacy"]
+                .into_iter()
+                .map(str::to_string),
+            &alloc,
+        )
+        .expect("过渡兼容选项应解析成功");
+        assert_eq!(legacy.cqb_navi_.as_deref(), Some("bin/cqb_graph_legacy"));
         for argv in [
             vec!["--rs-scan"],
+            vec!["--cqb-navi"],
             vec!["--cqb-graph"],
             vec!["--unknown"],
             vec!["--help"],

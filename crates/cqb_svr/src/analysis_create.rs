@@ -186,7 +186,7 @@ where
         json_path_: json_path,
         sarif_path_: sarif_path,
         socket_: state.jobs_.inner_.socket_.clone(),
-        cqb_graph_: state.jobs_.inner_.cqb_graph_.clone(),
+        cqb_navi_: state.jobs_.inner_.cqb_navi_.clone(),
     };
     let sent = state
         .jobs_

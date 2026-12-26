@@ -25,6 +25,7 @@ cargo run -p cqb_navi --features gui -- --gui [DIR]
 - 未启用 `gui` feature 时传入 `--gui` 会明确报错。
 - 关闭 `gui` feature 的构建不引入 nsh/GTK。`tokio` 在本次改动之前已由
   `cqb_http`/hyper 依赖链带入，与 `gui` feature 无关。
+- 无窗口 GUI 测试使用 Linux-only 开发依赖 nsh-testing / nsh-engine，不进入默认构建。
 
 ## GUI 行为
 
@@ -63,6 +64,7 @@ cargo test -p cqb_svr
 python3 ../format_use_imports.py --check .
 ```
 
-GUI 已验证工作区打开/切换、历史、服务托管与退出清理、初始/增量/全量索引、搜索符号与
-关系跳转、文件树、多标签查看以及 SVG 渲染/交互/缩放/平移。设计定稿与待办事项见
-[Issue #7](https://github.com/ljsnogard/cqb-rs/issues/7)。
+`--features gui` 下的 `gui::window_tests_` 用 nsh-testing 无窗口引擎驱动真实 App，覆盖
+工作区切换、空历史启动与 WebKit 兼容模式持久化。Linux 人工验证覆盖服务托管与退出清理、
+初始/增量/全量索引、搜索符号与关系跳转、文件树、多标签查看以及 SVG 渲染/交互/缩放/
+平移。设计定稿与待办事项见 [Issue #7](https://github.com/ljsnogard/cqb-rs/issues/7)。

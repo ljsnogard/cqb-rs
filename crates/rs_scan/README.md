@@ -61,18 +61,19 @@ rs_scan --socket <uds> [--root <dir>] --file <file.rs> [--lines a-b | --bytes a-
 
 ## 模块
 
-- `syntax/`：tree-sitter 快速轮廓、syn 完整符号/关系解析与注释 token；
+- `syntax/`：tree-sitter 快速轮廓、syn 完整符号/关系解析与注释 token；`syntax/full/` 按
+  模型、位置/路径辅助、AST visitor、构建器、关系/遍历、解析与 use 收集拆分子模块；
 - `semantics.rs`：关系目标种类匹配、泛型/primitive 排除、prelude 与外部 crate 分类；
 - `comments/`：文档注释适配器与 `@` 标签语法；
 - `parse.rs`：组合语法、注释与符号解析，生成 `FileOutline`；
 - `context.rs`：从最近 `Cargo.toml` 推导 crate 与文件级模块路径；
 - `model.rs`：`DocBlock`、`DeclTarget`、`OutlineItem`、`LabelHit`、`FileOutline` 等扫描结果；
 - `project.rs`：compio 异步文件读取、指纹、可取消 future 与增量 `Scanner`；
-- `protocol.rs`：轮廓到共享协议快照/增量的转换与旧声明级差异；
+- `protocol/`：轮廓到共享协议快照/增量的转换、快照解析与范围过滤/索引操作；
 - `incremental.rs`：git 脏文件/版本/旧文件读取与 `cargo check` 诊断解析；
 - `span.rs` / `error.rs`：位置类型与错误；
-- `main.rs` / `scope.rs` / `http.rs`：CLI、扫描范围与 UDS 提交入口；HTTP 传输与 JSON 编解码
-  使用共享 `cqb_http`（compio 异步客户端 + `wire`）。
+- `main.rs` / `cli.rs` / `run.rs` / `scope.rs` / `http.rs`：入口、CLI、扫描执行流程、扫描范围与
+  UDS 提交入口；HTTP 传输与 JSON 编解码使用共享 `cqb_http`（compio 异步客户端 + `wire`）。
 
 ## 边界
 

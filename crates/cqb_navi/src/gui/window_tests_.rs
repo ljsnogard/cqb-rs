@@ -340,3 +340,52 @@ fn headless_persists_webkit_compatibility_mode_() {
         .expect("重启后应恢复兼容模式开启");
     drop(app);
 }
+
+/// 测试目标：View 菜单可打开标签审查面板，并在服务不可用时显示提示。
+/// Test goal: the View menu opens the tag review panel and shows a hint when the service is
+/// unavailable.
+///
+/// - 手段：准备无 `.cqb` 与 `Cargo.toml` 的工作区并写入历史，启动无窗口引擎，打开主菜单的
+///   View 子菜单并点击 Tag Review，等待标签审查面板与模式按钮出现；再点击“缺失标签”。
+/// - 判定：面板标题与“待审/全部/缺失标签”按钮出现，并显示“索引尚未就绪或服务未运行”。
+/// - Method: prepare a workspace without `.cqb` or `Cargo.toml`, write history, start the
+///   headless engine, open the main menu's View submenu and press Tag Review, wait for the
+///   panel and mode buttons, then press "缺失标签".
+/// - Verdict: the panel title and mode buttons appear together with "索引尚未就绪或服务未运行".
+#[test]
+fn headless_opens_tag_review_panel_() {
+    let temp = temp_dir_("tags");
+    let base = temp.path_();
+    let workspace = base.join("ws_tags");
+    let data_dir = base.join("data").join("cqb_navi");
+    fs::create_dir_all(&workspace).expect("应创建工作区");
+    fs::create_dir_all(&data_dir).expect("应创建数据目录");
+    fs::write(workspace.join("lib.rs"), "fn alpha_unique() {}\n").expect("应写入源文件");
+    let history = json!({
+        "workspaces": [{"path": workspace, "opened_at": 1}],
+    });
+    fs::write(
+        data_dir.join("workspaces.json"),
+        serde_json::to_vec(&history).expect("应编码历史"),
+    )
+    .expect("应写入历史");
+
+    let mut app = start_app_(data_dir);
+    app.wait_for("text:lib.rs").expect("应显示工作区文件树");
+    app.press("id:main-menu").expect("应能打开左上角主菜单");
+    app.wait_for("text:View").expect("主菜单应显示 View");
+    app.press("text:View").expect("应能打开 View 子菜单");
+    app.wait_for("text:Tag Review")
+        .expect("View 子菜单应显示 Tag Review");
+    app.press("text:Tag Review")
+        .expect("应能打开标签审查面板");
+    app.wait_for("text:标签审查")
+        .expect("应显示标签审查面板标题");
+    app.wait_for("text:/索引尚未就绪或服务未运行/")
+        .expect("服务未就绪时应显示提示");
+    app.press("text:缺失标签")
+        .expect("应能切换到缺失标签模式");
+    app.wait_for("text:/索引尚未就绪或服务未运行/")
+        .expect("切换模式后仍应显示提示");
+    drop(app);
+}

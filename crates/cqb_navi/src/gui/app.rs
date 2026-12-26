@@ -21,6 +21,8 @@ use nsh_core::{
     prelude::*,
 };
 
+use cqb_core::indexing::{TagAction, TagStatus};
+
 use super::{
     document::{LoadedDocument_, load_document_},
     process::{
@@ -30,6 +32,10 @@ use super::{
     search::{HealthInfo_, SearchItem_, SearchResponse_, health_, search_},
     settings::{Settings_, load_ as load_settings_, save_ as save_settings_},
     svg,
+    tags::{
+        GapItem_, TagGapResult_, TagItem_, TagListResult_, gaps_ as tag_gaps_,
+        list_ as tag_list_, review_ as tag_review_, status_label_,
+    },
     tree::{TreeEntry_, list_dir_},
     workspace::{
         WorkspaceEntry_, WorkspaceHistory_, has_cargo_, has_index_, normalize_workspace_path_,
@@ -39,6 +45,9 @@ use super::{
 
 /// 每次查询最多显示的结果数。
 const SEARCH_LIMIT_: u64 = 100u64;
+
+/// 每次标签查询最多显示的条目数（服务端上限 1000）。
+const TAG_LIMIT_: u64 = 1000u64;
 
 /// 启动服务时等待 `/health` 的次数。
 const SERVER_WAIT_TRIES_: u32 = 150u32;
@@ -81,6 +90,25 @@ enum IndexState_ {
         /// 任务种类。
         kind_: ScanKind_,
     },
+}
+
+/// 标签审查面板的显示模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagPanelMode_ {
+    /// 只显示待审标签。
+    Pending,
+    /// 显示全部标签状态。
+    All,
+    /// 显示缺失要求标签的符号。
+    Gaps,
+}
+
+/// 标签面板一次请求的结果。
+enum TagPanelResult_ {
+    /// 标签列表。
+    List(TagListResult_),
+    /// 缺失标签列表。
+    Gaps(TagGapResult_),
 }
 
 /// 文档类型。
@@ -156,6 +184,24 @@ struct AppState_ {
     next_tab_: Signal<u64>,
     /// 是否在左侧显示最近工作区。
     show_history_: Signal<bool>,
+    /// 是否显示标签审查面板。
+    show_tags_: Signal<bool>,
+    /// 标签面板当前模式。
+    tag_mode_: Signal<TagPanelMode_>,
+    /// 标签列表条目。
+    tag_items_: Signal<Vec<TagItem_>>,
+    /// 标签列表总数。
+    tag_total_: Signal<u64>,
+    /// 缺失标签条目。
+    gap_items_: Signal<Vec<GapItem_>>,
+    /// 缺失标签总数。
+    gap_total_: Signal<u64>,
+    /// 标签请求是否正在进行。
+    tag_running_: Signal<bool>,
+    /// 标签请求错误。
+    tag_error_: Signal<Option<String>>,
+    /// 标签请求代数，用于丢弃过期结果。
+    tag_generation_: Signal<u64>,
     /// 最近一次操作的提示或错误。
     status_: Signal<Option<String>>,
     /// 主 Editor 的组件引用。
@@ -208,6 +254,15 @@ fn new_state_() -> AppState_ {
         active_tab_: signal(None),
         next_tab_: signal(0u64),
         show_history_: signal(false),
+        show_tags_: signal(false),
+        tag_mode_: signal(TagPanelMode_::Pending),
+        tag_items_: signal(Vec::<TagItem_>::new()),
+        tag_total_: signal(0u64),
+        gap_items_: signal(Vec::<GapItem_>::new()),
+        gap_total_: signal(0u64),
+        tag_running_: signal(false),
+        tag_error_: signal(None),
+        tag_generation_: signal(0u64),
         status_: signal((!errors.is_empty()).then(|| errors.join("；"))),
         editor_ref_: editor_ref,
         processes_: processes_().clone(),
@@ -231,6 +286,33 @@ async fn search_blocking_(
     match blocking(move || search_(&socket, &workspace, &query, SEARCH_LIMIT_)).await {
         Ok(result) => result,
         Err(error) => Err(format!("搜索后台任务失败：{error}")),
+    }
+}
+
+/// 在后台阻塞线程上读取标签列表。
+async fn tag_list_blocking_(
+    socket: PathBuf,
+    workspace: PathBuf,
+    status: Option<TagStatus>,
+) -> Result<TagListResult_, String> {
+    match blocking(move || tag_list_(&socket, &workspace, status, TAG_LIMIT_)).await {
+        Ok(result) => result,
+        Err(error) => Err(format!("标签列表后台任务失败：{error}")),
+    }
+}
+
+/// 在后台阻塞线程上查找缺失标签。
+async fn tag_gaps_blocking_(
+    socket: PathBuf,
+    workspace: PathBuf,
+) -> Result<TagGapResult_, String> {
+    match blocking(move || {
+        tag_gaps_(&socket, &workspace, Vec::new(), Vec::new(), TAG_LIMIT_)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("缺失标签后台任务失败：{error}")),
     }
 }
 
@@ -411,8 +493,10 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     let has_cargo = has_cargo_(&root);
     let generation = state.workspace_generation_.get_untracked() + 1u64;
     let search_generation = state.search_generation_.get_untracked() + 1u64;
+    let tag_generation = state.tag_generation_.get_untracked() + 1u64;
     state.workspace_generation_.set(generation);
     state.search_generation_.set(search_generation);
+    state.tag_generation_.set(tag_generation);
     state.workspace_.set(Some(Workspace_ {
         root_: root.clone(),
         name_: name,
@@ -430,6 +514,14 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     state.search_running_.set(false);
     state.search_error_.set(None);
     state.show_history_.set(false);
+    state.show_tags_.set(false);
+    state.tag_mode_.set(TagPanelMode_::Pending);
+    state.tag_items_.set(Vec::new());
+    state.tag_total_.set(0u64);
+    state.gap_items_.set(Vec::new());
+    state.gap_total_.set(0u64);
+    state.tag_running_.set(false);
+    state.tag_error_.set(None);
     state.tree_items_.set(Vec::new());
     state.loaded_dirs_.borrow_mut().clear();
     state.status_.set(None);
@@ -606,6 +698,9 @@ fn spawn_health_wait_(
                     let commit = health.commit_.clone();
                     state.server_.set(ServerState_::Connected(health));
                     set_workspace_index_flag_(&state, &root, true);
+                    if state.show_tags_.get_untracked() {
+                        request_tag_refresh_(&state);
+                    }
                     if let Some(kind) = then_scan {
                         let (kind, base) = resolve_scan_(kind, commit.as_deref());
                         begin_scan_(&state, kind, base);
@@ -794,6 +889,9 @@ fn handle_process_events_(state: &AppState_, events: Vec<ProcessEvent_>) {
                     workspace.root_.clone(),
                     state.workspace_generation_.get_untracked(),
                 );
+                if state.show_tags_.get_untracked() {
+                    request_tag_refresh_(state);
+                }
             }
         }
     }
@@ -883,6 +981,156 @@ fn run_search_(state: &AppState_) {
                 state.search_total_.set(0u64);
                 state.search_error_.set(Some(error));
             }
+        }
+    });
+}
+
+/// 切换标签审查面板的显示。
+fn toggle_tags_panel_(state: &AppState_) {
+    let show = !state.show_tags_.get_untracked();
+    state.show_tags_.set(show);
+    if show {
+        state.show_history_.set(false);
+        request_tag_refresh_(state);
+    } else {
+        let generation = state.tag_generation_.get_untracked() + 1u64;
+        state.tag_generation_.set(generation);
+        state.tag_running_.set(false);
+    }
+}
+
+/// 切换标签面板模式并重新加载。
+fn set_tag_mode_(state: &AppState_, mode: TagPanelMode_) {
+    state.tag_mode_.set(mode);
+    request_tag_refresh_(state);
+}
+
+/// 标签面板模式的中文名。
+fn tag_mode_label_(mode: TagPanelMode_) -> &'static str {
+    match mode {
+        TagPanelMode_::Pending => "待审",
+        TagPanelMode_::All => "全部",
+        TagPanelMode_::Gaps => "缺失标签",
+    }
+}
+
+/// 模式按钮文本：当前模式前加勾。
+fn tag_mode_button_label_(state: &AppState_, mode: TagPanelMode_) -> String {
+    if state.tag_mode_.get() == mode {
+        format!("✓ {}", tag_mode_label_(mode))
+    } else {
+        tag_mode_label_(mode).to_owned()
+    }
+}
+
+/// 请求刷新标签面板。
+fn request_tag_refresh_(state: &AppState_) {
+    let Some(workspace) = state.workspace_.get_untracked() else {
+        return;
+    };
+    let generation = state.tag_generation_.get_untracked() + 1u64;
+    state.tag_generation_.set(generation);
+    if !can_search_(state) {
+        state.tag_running_.set(false);
+        state.tag_items_.set(Vec::new());
+        state.tag_total_.set(0u64);
+        state.gap_items_.set(Vec::new());
+        state.gap_total_.set(0u64);
+        state
+            .tag_error_
+            .set(Some("索引尚未就绪或服务未运行".to_owned()));
+        return;
+    }
+    let mode = state.tag_mode_.get_untracked();
+    let socket = cqb_http::path::uds_path(&workspace.root_);
+    let workspace_root = workspace.root_.clone();
+    let workspace_generation = state.workspace_generation_.get_untracked();
+    state.tag_running_.set(true);
+    state.tag_error_.set(None);
+    let state = state.clone();
+    spawn_app_(state.owner_, async move {
+        let result = match mode {
+            TagPanelMode_::Pending => {
+                tag_list_blocking_(socket, workspace_root, Some(TagStatus::Pending))
+                    .await
+                    .map(TagPanelResult_::List)
+            }
+            TagPanelMode_::All => {
+                tag_list_blocking_(socket, workspace_root, None)
+                    .await
+                    .map(TagPanelResult_::List)
+            }
+            TagPanelMode_::Gaps => {
+                tag_gaps_blocking_(socket, workspace_root)
+                    .await
+                    .map(TagPanelResult_::Gaps)
+            }
+        };
+        if state.tag_generation_.get_untracked() != generation
+            || state.workspace_generation_.get_untracked() != workspace_generation
+        {
+            return;
+        }
+        state.tag_running_.set(false);
+        match result {
+            Ok(TagPanelResult_::List(result)) => {
+                state.tag_items_.set(result.items_);
+                state.tag_total_.set(result.total_);
+                state.gap_items_.set(Vec::new());
+                state.gap_total_.set(0u64);
+                state.tag_error_.set(None);
+            }
+            Ok(TagPanelResult_::Gaps(result)) => {
+                state.gap_items_.set(result.items_);
+                state.gap_total_.set(result.total_);
+                state.tag_items_.set(Vec::new());
+                state.tag_total_.set(0u64);
+                state.tag_error_.set(None);
+            }
+            Err(error) => {
+                state.tag_items_.set(Vec::new());
+                state.tag_total_.set(0u64);
+                state.gap_items_.set(Vec::new());
+                state.gap_total_.set(0u64);
+                state.tag_error_.set(Some(error));
+            }
+        }
+    });
+}
+
+/// 提交一次标签审核动作并在成功后刷新列表。
+fn review_tag_(state: &AppState_, item: &TagItem_, action: TagAction) {
+    let Some(workspace) = state.workspace_.get_untracked() else {
+        return;
+    };
+    if !can_search_(state) {
+        set_status_(state, "索引尚未就绪或服务未运行");
+        return;
+    }
+    let socket = cqb_http::path::uds_path(&workspace.root_);
+    let item = item.clone();
+    let workspace_generation = state.workspace_generation_.get_untracked();
+    let state = state.clone();
+    spawn_app_(state.owner_, async move {
+        let result = match blocking(move || {
+            tag_review_(&socket, &item.symbol_id_, &item.tag_, action)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(format!("标签审核后台任务失败：{error}")),
+        };
+        if state.workspace_generation_.get_untracked() != workspace_generation {
+            return;
+        }
+        match result {
+            Ok(status) => {
+                set_status_(&state, format!("标签{}", status_label_(status)));
+                if state.show_tags_.get_untracked() {
+                    request_tag_refresh_(&state);
+                }
+            }
+            Err(error) => set_status_(&state, error),
         }
     });
 }
@@ -1482,6 +1730,10 @@ fn menu_edit_(state: AppState_) -> impl IntoElement {
 /// View 菜单：WebKit 兼容模式开关。
 fn menu_view_(state: AppState_) -> impl IntoElement {
     let webkit_state = state.clone();
+    let webkit_toggle_state = state.clone();
+    let tag_state = state.clone();
+    let tag_checked = state.clone();
+    let tag_disabled = state.clone();
     submenu()
         .trigger(menu_submenu_trigger_("View"))
         .child(menu_checkable_(
@@ -1489,7 +1741,14 @@ fn menu_view_(state: AppState_) -> impl IntoElement {
             move || webkit_state.settings_.get().webkit_disable_sandbox_,
             || false,
             false,
-            move || toggle_webkit_compat_(&state),
+            move || toggle_webkit_compat_(&webkit_toggle_state),
+        ))
+        .child(menu_checkable_(
+            "Tag Review",
+            move || tag_checked.show_tags_.get(),
+            move || tag_disabled.workspace_.get().is_none(),
+            true,
+            move || toggle_tags_panel_(&tag_state),
         ))
 }
 
@@ -1972,6 +2231,258 @@ fn history_panel_(state: AppState_) -> impl IntoElement {
         ))
 }
 
+/// 标签面板的条目计数文本。
+fn tag_count_text_(state: &AppState_) -> String {
+    if state.tag_running_.get() {
+        return "加载中…".to_owned();
+    }
+    if state.tag_error_.get().is_some() {
+        return "请求失败".to_owned();
+    }
+    let (total, shown) = if state.tag_mode_.get() == TagPanelMode_::Gaps {
+        (
+            state.gap_total_.get(),
+            state.gap_items_.get().len(),
+        )
+    } else {
+        (
+            state.tag_total_.get(),
+            state.tag_items_.get().len(),
+        )
+    };
+    if total == 0u64 {
+        return "没有条目".to_owned();
+    }
+    if total as usize > shown {
+        format!("共 {total} 条，显示前 {shown} 条")
+    } else {
+        format!("共 {total} 条")
+    }
+}
+
+/// 标签审查面板。
+fn tags_panel_(state: AppState_) -> impl IntoElement {
+    let refresh_state = state.clone();
+    let pending_state = state.clone();
+    let pending_click_state = state.clone();
+    let all_state = state.clone();
+    let all_click_state = state.clone();
+    let gaps_state = state.clone();
+    let gaps_click_state = state.clone();
+    let count_state = state.clone();
+    let error_cond_state = state.clone();
+    let error_text_state = state.clone();
+    let list_cond_state = state.clone();
+    let tag_items = state.tag_items_;
+    let tag_row_state = state.clone();
+    let gap_cond_state = state.clone();
+    let gap_items = state.gap_items_;
+    let gap_row_state = state.clone();
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_col()
+        .gap_2()
+        .p(px(12.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    text("标签审查")
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(action_button_(
+                    || "刷新".to_owned(),
+                    move || request_tag_refresh_(&refresh_state),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(action_button_(
+                    move || tag_mode_button_label_(&pending_state, TagPanelMode_::Pending),
+                    move || set_tag_mode_(&pending_click_state, TagPanelMode_::Pending),
+                ))
+                .child(action_button_(
+                    move || tag_mode_button_label_(&all_state, TagPanelMode_::All),
+                    move || set_tag_mode_(&all_click_state, TagPanelMode_::All),
+                ))
+                .child(action_button_(
+                    move || tag_mode_button_label_(&gaps_state, TagPanelMode_::Gaps),
+                    move || set_tag_mode_(&gaps_click_state, TagPanelMode_::Gaps),
+                )),
+        )
+        .child(
+            text(move || tag_count_text_(&count_state))
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(when(
+            move || error_cond_state.tag_error_.get().is_some(),
+            move || {
+                text(move || error_text_state.tag_error_.get().unwrap_or_default())
+                    .text_size(px(11.0))
+                    .text_color(move || theme().destructive)
+                    .number_of_lines(3)
+            },
+        ))
+        .child(when(
+            move || list_cond_state.tag_mode_.get() != TagPanelMode_::Gaps,
+            move || {
+                let tag_row_state = tag_row_state.clone();
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(view().flex_col().gap_1().w_full().child(each(
+                        tag_items,
+                        |item: &TagItem_| item.id_,
+                        move |item, _| {
+                            let value = item.get_untracked();
+                            let open_state = tag_row_state.clone();
+                            let open_file = value.file_.clone();
+                            let open_line = value.line_;
+                            let approve_state = tag_row_state.clone();
+                            let approve_item = value.clone();
+                            let lock_state = tag_row_state.clone();
+                            let lock_item = value.clone();
+                            let delete_state = tag_row_state.clone();
+                            let delete_item = value;
+                            view()
+                                .flex_row()
+                                .items_start()
+                                .gap_2()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(4.0))
+                                .child(
+                                    view()
+                                        .flex_col()
+                                        .gap_1()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .on_press(move || {
+                                            open_file_(
+                                                &open_state,
+                                                open_file.clone(),
+                                                Some(open_line),
+                                            );
+                                        })
+                                        .child(
+                                            text(move || item.get().tag_text_.clone())
+                                                .text_size(px(12.0))
+                                                .number_of_lines(1),
+                                        )
+                                        .child(
+                                            text(move || {
+                                                format!(
+                                                    "{} · {} · {}",
+                                                    item.get().title_.clone(),
+                                                    item.get().kind_.clone(),
+                                                    status_label_(item.get().status_),
+                                                )
+                                            })
+                                            .text_size(px(10.0))
+                                            .text_color(move || theme().muted_foreground)
+                                            .number_of_lines(2),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .flex_none()
+                                        .flex_row()
+                                        .gap_1()
+                                        .child(action_button_(
+                                            || "批准".to_owned(),
+                                            move || {
+                                                review_tag_(
+                                                    &approve_state,
+                                                    &approve_item,
+                                                    TagAction::Approve,
+                                                )
+                                            },
+                                        ))
+                                        .child(action_button_(
+                                            || "锁定".to_owned(),
+                                            move || {
+                                                review_tag_(
+                                                    &lock_state,
+                                                    &lock_item,
+                                                    TagAction::Lock,
+                                                )
+                                            },
+                                        ))
+                                        .child(action_button_(
+                                            || "删除".to_owned(),
+                                            move || {
+                                                review_tag_(
+                                                    &delete_state,
+                                                    &delete_item,
+                                                    TagAction::Delete,
+                                                )
+                                            },
+                                        )),
+                                )
+                        },
+                    )))
+            },
+        ))
+        .child(when(
+            move || gap_cond_state.tag_mode_.get() == TagPanelMode_::Gaps,
+            move || {
+                let gap_row_state = gap_row_state.clone();
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(view().flex_col().gap_1().w_full().child(each(
+                        gap_items,
+                        |item: &GapItem_| item.id_,
+                        move |item, _| {
+                            let value = item.get_untracked();
+                            let open_state = gap_row_state.clone();
+                            let open_file = value.file_;
+                            let open_line = value.line_;
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(4.0))
+                                .on_press(move || {
+                                    open_file_(
+                                        &open_state,
+                                        open_file.clone(),
+                                        Some(open_line),
+                                    );
+                                })
+                                .child(
+                                    text(move || item.get().title_.clone())
+                                        .text_size(px(12.0))
+                                        .number_of_lines(1),
+                                )
+                                .child(
+                                    text(move || {
+                                        format!(
+                                            "{} · 缺少 {}",
+                                            item.get().kind_.clone(),
+                                            item.get().missing_.clone(),
+                                        )
+                                    })
+                                    .text_size(px(10.0))
+                                    .text_color(move || theme().muted_foreground)
+                                    .number_of_lines(2),
+                                )
+                        },
+                    )))
+            },
+        ))
+}
+
 /// 左侧栏底部：提示与 WebKit 兼容模式开关。
 fn footer_(state: AppState_) -> impl IntoElement {
     let status_cond_state = state.clone();
@@ -2024,6 +2535,8 @@ fn footer_(state: AppState_) -> impl IntoElement {
 
 /// 左侧栏。
 fn sidebar_(state: AppState_) -> impl IntoElement {
+    let tag_cond_state = state.clone();
+    let tag_state = state.clone();
     let history_cond_state = state.clone();
     let history_state = state.clone();
     let normal_state = state.clone();
@@ -2039,12 +2552,24 @@ fn sidebar_(state: AppState_) -> impl IntoElement {
         .child(
             when(
                 move || {
-                    history_cond_state.workspace_.get().is_none()
-                        || history_cond_state.show_history_.get()
+                    tag_cond_state.show_tags_.get()
+                        && tag_cond_state.workspace_.get().is_some()
+                        && !tag_cond_state.show_history_.get()
                 },
-                move || history_panel_(history_state.clone()),
+                move || tags_panel_(tag_state.clone()),
             )
-            .otherwise(move || normal_sidebar_(normal_state.clone())),
+            .otherwise(move || {
+                let history_state = history_state.clone();
+                let normal_state = normal_state.clone();
+                when(
+                    move || {
+                        history_cond_state.workspace_.get().is_none()
+                            || history_cond_state.show_history_.get()
+                    },
+                    move || history_panel_(history_state.clone()),
+                )
+                .otherwise(move || normal_sidebar_(normal_state.clone()))
+            }),
         )
         .child(footer_(state))
 }

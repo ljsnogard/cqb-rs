@@ -12,6 +12,7 @@ mod process;
 mod search;
 mod settings;
 mod svg;
+mod tags;
 mod tree;
 mod workspace;
 

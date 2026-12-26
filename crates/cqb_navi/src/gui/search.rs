@@ -178,7 +178,7 @@ fn search_items_(response: QueryResponse<Global>, workspace: &Path) -> Vec<Searc
 }
 
 /// 把查询响应里的路径解析为绝对路径。
-fn resolve_file_(workspace: &Path, file: &str) -> PathBuf {
+pub(super) fn resolve_file_(workspace: &Path, file: &str) -> PathBuf {
     let path = PathBuf::from(file);
     if path.is_absolute() {
         path
@@ -188,7 +188,7 @@ fn resolve_file_(workspace: &Path, file: &str) -> PathBuf {
 }
 
 /// 解析服务端错误响应；失败时回退到响应原文。
-fn decode_error_(body: &[u8], status: u16) -> String {
+pub(super) fn decode_error_(body: &[u8], status: u16) -> String {
     cqb_http::wire::decode_json::<ErrorResponse<Global>>(body, Global)
         .map(|error| error.error.as_str().to_owned())
         .unwrap_or_else(|_| {

@@ -1,9 +1,7 @@
 //! cidb 存储层的符号、关系与快照读取。
 
-use std::collections::BTreeMap;
-
 use cqb_core::indexing::{
-    CheckStatus, RelationSnapshot, Snapshot, SymbolSnapshot, TagOccurrence,
+    CheckStatus, RelationSnapshot, Snapshot, SymbolSnapshot,
 };
 
 use crate::error::DbError;
@@ -11,25 +9,13 @@ use crate::error::DbError;
 use super::{
     rows::{
         RELATION_COLUMNS_, SYMBOL_COLUMNS_, int_, relation_from_row_, row_text_, symbol_from_row_,
-        tag_from_row_, text_,
+        text_,
     },
     state::WorkerState_,
+    tags::effective_tags_with_decisions_,
 };
 
 impl WorkerState_ {
-    /// 加载指定版本中的标签。
-    fn load_tags_(&self, version_id: i64, symbol_key: &str) -> Result<Vec<TagOccurrence>, DbError> {
-        let rows = self.rows_(
-            "SELECT kind, meta, label, file, start_byte, end_byte, start_line, start_col, end_line, end_col FROM tags WHERE version_id = ? AND symbol_key = ? ORDER BY tag_index ASC",
-            vec![int_(version_id), text_(symbol_key)],
-        )?;
-        let mut tags = Vec::new();
-        for row in &rows {
-            tags.push(tag_from_row_(row, 0usize)?);
-        }
-        Ok(tags)
-    }
-
     /// 加载指定版本中的一个符号。
     pub(crate) fn load_symbol_(
         &self,
@@ -45,7 +31,7 @@ impl WorkerState_ {
         let Some(row) = rows.first() else {
             return Ok(None);
         };
-        let tags = self.load_tags_(version_id, key)?;
+        let tags = self.load_effective_tags_(version_id, key)?;
         Ok(Some(symbol_from_row_(row, tags)?))
     }
 
@@ -73,20 +59,14 @@ impl WorkerState_ {
             ),
             vec![int_(version_id)],
         )?;
-        let tag_rows = self.rows_(
-            "SELECT symbol_key, kind, meta, label, file, start_byte, end_byte, start_line, start_col, end_line, end_col FROM tags WHERE version_id = ? ORDER BY symbol_key ASC, tag_index ASC",
-            vec![int_(version_id)],
-        )?;
-        let mut tags_by_key: BTreeMap<String, Vec<TagOccurrence>> = BTreeMap::new();
-        for row in &tag_rows {
-            let key = row_text_(row, 0usize)?;
-            let tag = tag_from_row_(row, 1usize)?;
-            tags_by_key.entry(key).or_default().push(tag);
-        }
+        let mut tags_by_key = self.load_all_raw_tags_(version_id)?;
+        let decisions_by_key = self.load_all_decisions_()?;
         let mut symbols = Vec::new();
         for row in &symbol_rows {
             let key = row_text_(row, 0usize)?;
-            let tags = tags_by_key.remove(&key).unwrap_or_default();
+            let raw_tags = tags_by_key.remove(&key).unwrap_or_default();
+            let decisions = decisions_by_key.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            let tags = effective_tags_with_decisions_(&raw_tags, decisions);
             symbols.push(symbol_from_row_(row, tags)?);
         }
         let relation_rows = self.rows_(
@@ -128,7 +108,7 @@ impl WorkerState_ {
         let mut out = Vec::new();
         for row in &rows {
             let key = row_text_(row, 0usize)?;
-            let tags = self.load_tags_(version_id, &key)?;
+            let tags = self.load_effective_tags_(version_id, &key)?;
             out.push(symbol_from_row_(row, tags)?);
         }
         Ok(out)

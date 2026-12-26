@@ -8,7 +8,9 @@ use std::{
 
 use cqb_core::indexing::{
     Delta, DepsRequest, DepsResponse, HealthResponse, HistoryRequest, HistoryResponse,
-    IndexResponse, QueryResponse, QuerySpec, RelationQuery, Snapshot, VersionInfo,
+    IndexResponse, QueryResponse, QuerySpec, RelationQuery, Snapshot, TagGapRequest,
+    TagGapResponse, TagListRequest, TagListResponse, TagReviewRequest, TagReviewResponse,
+    VersionInfo,
 };
 
 use crate::{
@@ -189,6 +191,21 @@ impl IndexDb {
         let base = base.to_string();
         let head = head.to_string();
         self.call_(move |state| state.diff_(&base, &head))
+    }
+
+    /// 列出某版本的标签及其审核状态。
+    pub fn tag_list(&self, request: TagListRequest) -> Result<TagListResponse, DbError> {
+        self.call_(move |state| state.tag_list_(&request))
+    }
+
+    /// 执行标签审核动作（批准/锁定/删除）。
+    pub fn tag_review(&self, request: TagReviewRequest) -> Result<TagReviewResponse, DbError> {
+        self.call_(move |state| state.tag_review_(&request))
+    }
+
+    /// 查找缺少要求元标签的符号。
+    pub fn tag_gaps(&self, request: TagGapRequest) -> Result<TagGapResponse, DbError> {
+        self.call_(move |state| state.tag_gaps_(&request))
     }
 
     /// 返回索引健康与当前版本信息。

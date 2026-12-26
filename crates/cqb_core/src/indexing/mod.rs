@@ -8,6 +8,7 @@ mod diff;
 mod model;
 pub mod query;
 mod symbol;
+mod tag_review;
 
 pub use diff::{changes_to_ops, diff_declarations};
 pub use model::{
@@ -26,4 +27,9 @@ pub use symbol::{
     RelationChange, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, Snapshot,
     SymbolChange, SymbolId, SymbolSnapshot, VersionInfo, VersionMeta, Visibility, delta_from_snapshots,
     diff_relations, diff_symbols, symbol_from_decl,
+};
+pub use tag_review::{
+    TagAction, TagGapEntry, TagGapRequest, TagGapResponse, TagListRequest, TagListResponse,
+    TagReviewEntry, TagReviewRequest, TagReviewResponse, TagStatus, default_tag_gap_kinds,
+    default_tag_gap_required,
 };

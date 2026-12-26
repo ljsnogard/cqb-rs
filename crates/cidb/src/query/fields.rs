@@ -1,6 +1,8 @@
 //! cidb 查询字段过滤表达式。
 
-use cqb_core::indexing::{DeclKind, QueryField, RelationKind, RelationResolution, parse_tag_filter};
+use cqb_core::indexing::{
+    DeclKind, QueryField, RelationKind, RelationResolution, TagStatus, parse_tag_filter,
+};
 use turso::Value as SqlValue;
 
 use crate::error::DbError;
@@ -47,7 +49,6 @@ fn tag_expr_(
     let Some(filter) = parse_tag_filter(value_) else {
         return Err(DbError::InvalidQuery(format!("非法标签：{value_}")));
     };
-    let v = params_.push_(SqlValue::Integer(scope_.version_id_));
     let kind = params_.push_(SqlValue::Text(
         match filter.kind {
             cqb_core::indexing::TagKind::Meta => "meta",
@@ -56,15 +57,16 @@ fn tag_expr_(
         .to_string(),
     ));
     let meta = params_.push_(SqlValue::Text(filter.meta.meta_tag_name().to_string()));
-    let mut sql = format!(
-        "EXISTS (SELECT 1 FROM tags t WHERE t.version_id = {v} AND t.symbol_key = {}.key AND t.kind = {kind} AND t.meta = {meta}",
-        scope_.alias_,
+    let label = params_.push_(SqlValue::Text(
+        filter.label.unwrap_or("").to_string(),
+    ));
+    let locked = params_.push_(SqlValue::Text(TagStatus::Locked.name().to_string()));
+    let approved = params_.push_(SqlValue::Text(TagStatus::Approved.name().to_string()));
+    let v = params_.push_(SqlValue::Integer(scope_.version_id_));
+    let sql = format!(
+        "EXISTS (SELECT 1 FROM tag_decisions d WHERE d.symbol_key = {alias}.key AND d.kind = {kind} AND d.meta = {meta} AND d.label_key = {label} AND (d.status = {locked} OR (d.status = {approved} AND EXISTS (SELECT 1 FROM tags t WHERE t.version_id = {v} AND t.symbol_key = {alias}.key AND t.kind = d.kind AND t.meta = d.meta AND COALESCE(t.label, '') = d.label_key))))",
+        alias = scope_.alias_,
     );
-    if let Some(label) = filter.label {
-        let label_ph = params_.push_(SqlValue::Text(label.to_string()));
-        sql.push_str(&format!(" AND t.label = {label_ph}"));
-    }
-    sql.push(')');
     Ok(sql)
 }
 

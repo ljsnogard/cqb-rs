@@ -4,6 +4,7 @@ mod keys;
 mod read;
 mod rows;
 mod state;
+mod tags;
 mod versions;
 mod write;
 

@@ -14,6 +14,7 @@ use super::{
     },
     rows::{int_, opt_text_, text_, u64_to_i64_},
     state::WorkerState_,
+    tags::effective_tags_with_decisions_,
 };
 
 impl WorkerState_ {
@@ -22,7 +23,9 @@ impl WorkerState_ {
         let key = encode_symbol_key_(&symbol.id);
         let path = encode_path_(&symbol.id.path);
         let module_path = encode_module_path_(&symbol.module_path);
-        let tags_text = tags_text_of_(&symbol.tags);
+        let decisions = self.load_decisions_for_symbol_(&key)?;
+        let effective_tags = effective_tags_with_decisions_(&symbol.tags, &decisions);
+        let tags_text = tags_text_of_(&effective_tags);
         self.exec_(
             "INSERT INTO symbols (version_id, key, file, kind, path, name, full_path, crate_name, module_path, visibility, signature, doc, tags_text, fingerprint, span_start_byte, span_end_byte, start_line, start_col, end_line, end_col) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![

@@ -52,6 +52,22 @@ pub(crate) const SCHEMA_SQL: &[&str] = &[
         end_col INTEGER NOT NULL,
         PRIMARY KEY (version_id, symbol_key, tag_index)
     )",
+    "CREATE TABLE IF NOT EXISTS tag_decisions (
+        symbol_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        meta TEXT NOT NULL,
+        label TEXT,
+        label_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        file TEXT NOT NULL,
+        start_byte INTEGER NOT NULL,
+        end_byte INTEGER NOT NULL,
+        start_line INTEGER NOT NULL,
+        start_col INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        end_col INTEGER NOT NULL,
+        PRIMARY KEY (symbol_key, kind, meta, label_key)
+    )",
     "CREATE TABLE IF NOT EXISTS relations (
         version_id INTEGER NOT NULL,
         relation_key TEXT NOT NULL,
@@ -75,4 +91,5 @@ pub(crate) const SCHEMA_SQL: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS symbols_file ON symbols (version_id, file)",
     "CREATE INDEX IF NOT EXISTS tags_symbol ON tags (version_id, symbol_key)",
     "CREATE INDEX IF NOT EXISTS relations_source ON relations (version_id, source_key)",
+    "CREATE INDEX IF NOT EXISTS tag_decisions_status ON tag_decisions (status)",
 ];

@@ -33,9 +33,21 @@ impl WorkerState_ {
     }
 
     /// 确保 schema 存在。
+    ///
+    /// 首次创建 `tag_decisions` 时，旧数据库里已折叠进 `symbols.tags_text` 的标签都是
+    /// 未审核证据；清空这些文本，使升级后的待审标签不参与全文标签检索。
     pub(crate) fn ensure_schema_(&self) -> Result<(), DbError> {
+        let had_tag_decisions = !self
+            .rows_(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                vec![text_("tag_decisions")],
+            )?
+            .is_empty();
         for sql in SCHEMA_SQL {
             self.exec_(sql, Vec::new())?;
+        }
+        if !had_tag_decisions {
+            self.exec_("UPDATE symbols SET tags_text = ''", Vec::new())?;
         }
         Ok(())
     }

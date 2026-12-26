@@ -1,0 +1,46 @@
+[package]
+edition = "2024"
+name = "cqb_navi"
+version = "0.1.0"
+
+description = "CQB code search and browser: headless cqb_graph-compatible CLI plus an nsh GUI"
+repository = "https://github.com/ljsnogard/cqb-rs"
+
+[features]
+default = []
+gui = [
+    "dep:env_logger",
+    "dep:nsh-base",
+    "dep:nsh-core",
+    "dep:nsh-platform-linux",
+]
+
+[dependencies]
+cqb_http = { path = "../cqb_http" }
+compio = { version = "0.19.*", features = ["io", "net", "runtime", "time"] }
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+    "driver-std",
+] }
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+] }
+cqb_core = { path = "../cqb_core" }
+env_logger = { version = "0.11", optional = true }
+json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+nsh-base = { version = "=0.11.0", default-features = false, features = [
+    "editor",
+    "highlight",
+], optional = true }
+nsh-core = { version = "=0.11.0", optional = true }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.11.0", default-features = false, features = [
+    "editor",
+    "highlight",
+    "webview",
+], optional = true }
+
+[[bin]]
+name = "cqb_navi"
+path = "src/main.rs"

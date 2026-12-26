@@ -233,7 +233,8 @@ domain。所有检查只报告证据，不自动改写源码中的标签。
   直接显示“支持的查询语法”帮助：基础 AND/OR/NOT、括号、引号、`*` 前缀、`field:value`
   语法，从 `cqb_query::fields()` 生成的全部字段/取值/示例，以及可点击后填入并执行的常用
   示例（含 `refs`/`uses`/`calls` 对应的 `referenced-by`/`references`/`called-by`、tag、
-  关系过滤与 rev）。查询非空时右上角可在“语法帮助/返回结果”间切换。输入后回车提交
+  关系过滤与 rev；含 `::` 的字段值加引号后，引号内词尾 `*` 仍按前缀匹配）。查询非空时
+  右上角可在“语法帮助/返回结果”间切换。输入后回车提交
   `cqb_svr /query`（上限 100 条）；提交前用 `cqb_query::parse_query` 本地校验，错误
   信息与 `cqb_svr`/`cqb` 一致。历史版本可在表达式中写 `rev:<commit|vN>`，不提供单独的
   版本下拉。点击结果时按 `search_results_new_tab` 配置：开启时在右栏新建/聚焦文档标签，

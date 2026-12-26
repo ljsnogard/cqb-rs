@@ -14,7 +14,7 @@ GitHub/Lucene 风格查询文本，校验字段与取值，并生成 `cqb_core::
 ## 语法与字段
 
 - 空白或 `AND` 为与，`OR` 为或，`-`/`NOT` 为非，`(...)` 分组；
-- 裸词为全文搜索（带引号为短语，词尾 `*` 为前缀）；
+- 裸词为全文搜索（带引号为短语，词尾 `*` 为前缀；字段值加引号时引号内的词尾 `*` 同样按前缀处理）；
 - 字段：`kind`、`name`、`path`、`crate`、`module`、`file`、`tag`、`references`、
   `referenced-by`、`calls`、`called-by`、`implements`、`implemented-by`、`contains`、
   `contained-by`、`depends`、`depended-by`、`nests`、`nested-by`、`external-depends`、

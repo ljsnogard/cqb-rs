@@ -83,9 +83,11 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 cargo run -p cqb_navi --features gui -- --gui [DIR]
 ```
 
-界面提供工作区最近历史、遵循 `.gitignore` 的懒加载文件树、向 `cqb_svr /query` 提交的
-符号/关系搜索、只读多标签查看器（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），
-以及服务/索引状态和增量/全量索引按钮。未运行服务时可提示启动并托管；托管服务以
+界面提供顶部左上角默认收起的 `File`/`Edit`/`View`/`Help` 应用菜单（打开目录与最近
+工作区入口在 `File` 中）、带缩进和展开箭头的 nsh Tree 懒加载文件树（遵循
+`.gitignore`）、工作区最近历史、向 `cqb_svr /query` 提交的符号/关系搜索、只读多标签
+查看器（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），以及服务/索引状态和
+增量/全量索引按钮。未运行服务时可提示启动并托管；托管服务以
 `cqb_svr --no-initial-scan` 启动，初始/增量/全量扫描由 `cqb_navi` 启动并清理
 `rs_scan --once`。详细行为、WebKit 兼容模式开关、数据文件位置与限制见
 [cqb_navi README](crates/cqb_navi/README.md)。

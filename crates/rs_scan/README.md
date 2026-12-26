@@ -23,8 +23,8 @@
   泛型参数/`Self`/primitive 不产生语义边，未解析本地名称保持 `unresolved` 诊断；
   并补充 `mod foo;` 到 `foo.rs` 根模块的跨文件 contains 关系。
 - 标签与文档：`@` 标签展开为 `TagKind::Meta` / `TagKind::User`，保留字节范围与 1-based 行列。
-  扫描器只提交标签证据；`cidb` 默认把它们保存为待审标签，经 `cqb_svr` 审核为
-  `approved`/`locked` 后才作为有效标签参与查询与分析。
+  扫描器只提交标签出现位置；用户标签由 `cidb` 收录进唯一词汇表，默认未批准，只有词汇表
+  中已批准的标签才作为有效标签参与查询与分析。元标签是引擎内置枚举，不进入词汇表。
 - 增量：文件内容指纹缓存；`refresh_async` 只重建变化文件；`set_file` 可在内存中更新单文件。
 - 版本协议：`Snapshot` / `Delta` / `IndexRequest` / `IndexResponse`（共享类型定义在
   `cqb_core::indexing`），旧 `DeclSnapshot` / `DeclChange` / `IndexOp` 转换函数保留兼容。

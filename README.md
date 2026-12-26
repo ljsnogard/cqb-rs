@@ -86,8 +86,9 @@ cargo run -p cqb_navi --features gui -- --gui [DIR]
 工作区入口在 `File` 中）、带缩进和展开箭头的 nsh Tree 懒加载文件树（遵循
 `.gitignore`）、工作区最近历史、向 `cqb_svr /query` 提交的符号/关系搜索、只读多标签
 查看器（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），以及服务/索引状态和
-增量/全量索引按钮。`View → Tag Review` 打开标签审查面板：可查看待审/全部标签、
-执行批准/锁定/删除，并通过 `cqb_svr` 查找缺少 `@ability/@domain/@layer` 的类型与函数。
+增量/全量索引按钮。`View → Tag Review` 打开标签词汇表面板：可查看唯一的用户标签
+词汇表与锁定状态、锁定/解锁词汇表、批准/删除词汇表标签、查看标签出现位置，并通过
+`cqb_svr` 查找缺少 `@ability/@domain/@layer` 的类型与函数。
 未运行服务时可提示启动并托管；托管服务以
 `cqb_svr --no-initial-scan` 启动，初始/增量/全量扫描由 `cqb_navi` 启动并清理
 `rs_scan --once`。详细行为、WebKit 兼容模式开关、数据文件位置与限制见
@@ -95,15 +96,21 @@ cargo run -p cqb_navi --features gui -- --gui [DIR]
 
 ### 标签生命周期
 
-- `rs_scan` 扫描到的 `@role/@ability/@domain/@layer` 标签先进入 `cidb` 的原始证据表，
-  默认状态为**待审**；待审标签不出现在 `/query` 返回的符号标签中，也不参与 `tag:` 过滤、
-  全文标签文本与架构分析。
-- 审核决策保存在 `cidb` 的 `tag_decisions` 表（按符号与标签身份跨版本复用）：
-  `approved`（原始标签仍存在时生效）、`locked`（不受后续扫描是否继续产出影响）、
-  `deleted`（抑制标签生效）。`cqb_svr` 通过 `POST /tags`、`POST /tags/review` 与
-  `POST /tags/gaps` 暴露列表、审核动作与缺失标签查询；`cqb_navi` GUI 的标签审查面板
-  调用这些接口。标签审核不修改源码中的 `@` 文档注释，只修改索引侧决策。
-- 删除 `.cqb/` 会同时丢失这些审核决策，重建索引后需要重新审核；详见
+- `cidb` 维护**用户标签词汇表**（`tag_vocabulary`），汇总所有搜集上来的用户标签
+  （`@ability`/`@domain`/`@layer` 的具体标签名），每个 `(元标签类别, 标签名)` 只出现
+  一次；元标签（如 `@role::define`）是引擎内置枚举，不进入该词汇表，始终有效。
+- `rs_scan` 扫描到的标签先写入版本化 `tags` 表记录出现位置；词汇表未锁定时，应用快照/增量
+  会自动把出现过的用户标签收录为未批准条目。词汇表锁定（`tag_vocabulary_state`）期间
+  不允许新增词汇表条目，新扫描标签只记录位置并按未批准处理。
+- 有效标签 = 元标签 + 词汇表中已批准的用户标签。未批准或未收录的用户标签不出现在
+  `/query` 返回的符号标签中，也不参与 `tag:` 过滤、`tags_text` 全文标签文本与架构分析。
+- 批准是词汇表级的：批准一个用户标签后，代码/索引中该标签的所有出现一并生效；删除词汇表
+  条目会使其出现不再生效，但 `tags` 中的出现位置仍保留。解锁词汇表时会补收已经记录但
+  尚未收录的用户标签。`cqb_navi` 的 GUI 只修改这些词汇表/批准状态，不修改源码注释。
+- `cqb_svr` 通过 `POST /tags`（唯一标签列表与锁定状态、未收录标签）、`POST /tags/review`
+  （批准/删除）、`POST /tags/lock`（锁定/解锁）、`POST /tags/occurrences`（出现位置）与
+  `POST /tags/gaps`（缺失标签）暴露标签词汇表接口。删除 `.cqb/` 会同时丢失词汇表与批准
+  状态，重建索引后用户标签回到未批准；详见
   [Issue #8](https://github.com/ljsnogard/cqb-rs/issues/8)、
   [cqb_svr README](crates/cqb_svr/README.md) 与
   [cqb_navi README](crates/cqb_navi/README.md)。
@@ -174,7 +181,7 @@ domain/layer/ability 候选证据**，并让架构约束可以进入工程流程
 删除 `.cqb/` 后：
 
 - 当前版本可通过启动 `cqb_svr`（自动拉起 `rs_scan` 初始化）或运行 `rs_scan` 重建；
-  标签审核决策也保存在该数据库中，重建后新扫描标签重新回到待审状态；
+  用户标签词汇表与批准状态也保存在该数据库中，重建后用户标签重新回到未批准状态；
 - `cqb history`/跨版本 diff/历史版本查询需要按 Git 提交区间回填快照（当前尚无一条命令
   完成全历史回填，见 Issue #4 的后续建议）；
 - `.cqb/analysis/` 是可丢弃的分析缓存，按新的 `version_id` 重算即可；需要长期留档的架构

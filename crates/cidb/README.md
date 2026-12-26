@@ -10,13 +10,14 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
   created_at、workspace、check_status、`is_current` 当前指针；
 - `symbols`：每个版本一行，键为 `(file, kind, path)` 的稳定编码，含 name、full_path、
   crate/module 路径、visibility、signature、doc、tags_text、fingerprint 与完整位置；
-- `tags`：符号关联的原始扫描标签（类别、MetaLabel、用户标签名与标签位置），默认待审；
-- `tag_decisions`：按 `(symbol_key, kind, meta, label_key)` 保存的标签审核决策
-  （`approved`/`locked`/`deleted`）与最近标签位置；查询时与 `tags` 合并为有效标签；
+- `tags`：符号关联的原始扫描标签（类别、MetaLabel、用户标签名与标签位置）；元标签
+  始终有效，用户标签默认未批准；
+- `tag_vocabulary`：唯一用户标签词汇表（`(meta, label)` 一行、`approved` 标志）；
+- `tag_vocabulary_state`：用户标签词汇表的锁定状态（锁定期间禁止新增词汇表条目）；
 - `relations`：source、kind、target（内部符号或外部路径）、resolution 与关系位置；
 - FTS：`CREATE INDEX symbols_fts ON symbols USING fts (name, full_path, signature, doc,
-  tags_text)`，使用 Turso 的 FTS 索引方法（非 SQLite FTS5 虚拟表）。标签文本折叠进
-  `tags_text` 参与全文搜索，`tag:` 过滤仍走结构化 `tags` 表。
+  tags_text)`，使用 Turso 的 FTS 索引方法（非 SQLite FTS5 虚拟表）。有效标签文本折叠进
+  `tags_text` 参与全文搜索，`tag:` 过滤走结构化 `tags` 表与用户标签词汇表。
 - 每个版本保存完整行集；增量通过克隆父版本行再应用键级幂等的 Added/Removed/Updated/
   Moved/Renamed 变化实现，事务内原子切换当前版本。
 
@@ -24,7 +25,7 @@ CQB 的代码索引数据库，是 Turso 的唯一入口：SQL、表、FTS 索�
 
 schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使用
 `CREATE ... IF NOT EXISTS`；`IndexDb::open` 与 `migrate()` 会重复执行 `ensure_schema_()`。
-当前共有 5 张表、1 个 FTS 索引和 6 个普通索引。
+当前共有 6 张表、1 个 FTS 索引和 6 个普通索引。
 
 ### `versions`
 
@@ -62,24 +63,29 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 - `symbol_key` 引用 `symbols.key`；`kind` 为 `meta`（元标签）或 `user`（用户标签）；
 - `meta` 是 `MetaLabel` 线上名（如 `role::define`、`arch::domain`）；
 - `label` 是用户标签名（元标签为 NULL），位置列记录标签原文 span；
-- 这些行只保存扫描原始证据，**默认不作为有效标签**；有效标签由 `tag_decisions` 决定。
+- 这些行保存扫描原始证据与位置；元标签立即有效，用户标签只有在词汇表中
+  `approved = 1` 时才有效；
+- 词汇表锁定期间新扫描到的用户标签只写在本表，不进入词汇表，仍为未批准。
 
-### `tag_decisions`
+### `tag_vocabulary`
 
-列：`symbol_key`、`kind`、`meta`、`label`、`label_key`、`status`、`file`、
-`start_byte`、`end_byte`、`start_line`、`start_col`、`end_line`、`end_col`。
-主键 `(symbol_key, kind, meta, label_key)`，其中 `label_key` 使用空字符串表示元标签的
-空用户标签名，避免 SQLite 主键中 NULL 的语义问题。
+列：`meta`、`label`、`approved`，主键 `(meta, label)`。
 
-- 决策没有 `version_id`，按符号与标签身份跨版本保留；符号改名/移动产生新
-  `symbol_key` 时旧决策不迁移；
-- `status` 为 `approved`、`locked` 或 `deleted`；没有记录即待审；
-- `approved` 仅当所查版本的 `tags` 中仍存在同一 `(symbol_key, tag)` 时有效；
-- `locked` 不受当前扫描是否继续产出该标签影响，缺失原始标签时使用决策列保存的最近位置；
-- `deleted` 抑制标签生效，即使扫描再次产出同一标签也不生效；
-- 决策更新会刷新相关符号在所有版本中的 `symbols.tags_text`，使 FTS 与有效标签一致；
-  首次创建 `tag_decisions` 表的旧数据库会清空既有 `tags_text`，把升级前的标签统一置为
-  待审证据。
+- 只收录用户标签（`@ability xxx`/`@domain xxx`/`@layer xxx` 等），每个
+  `(元标签类别, 标签名)` 只出现一次；元标签是引擎内置枚举，不进入词汇表且始终有效；
+- `approved` 为 0/1；批准是词汇表级的，批准后该标签在所有符号、所有版本中的出现一并
+  生效，批准/删除会刷新受影响符号的 `symbols.tags_text`；
+- 词汇表未锁定时，应用快照/增量后会把新版本中出现的用户标签自动收录为未批准；锁定期间
+  跳过收录；解锁时补收 `tags` 表中已经记录的全部用户标签；
+- 删除词汇表条目会移除该标签并使所有出现不再生效，但 `tags` 中的出现记录保留；锁定时
+  不会因再次扫描重新收录，解锁后可由扫描/解锁重新收集；
+- 首次创建该表的旧数据库会把既有用户标签收录为未批准，并按“元标签有效、未批准用户标签
+  无效”重算 `symbols.tags_text`。
+
+### `tag_vocabulary_state`
+
+列：`id`（固定为 1）、`locked`（0/1）。无行或 `locked = 0` 表示词汇表未锁定；
+锁定只阻止新增词汇表条目，不影响已有条目的批准/删除。
 
 ### `relations`
 
@@ -110,7 +116,7 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 | `symbols_file` | `symbols (version_id, file)` |
 | `tags_symbol` | `tags (version_id, symbol_key)` |
 | `relations_source` | `relations (version_id, source_key)` |
-| `tag_decisions_status` | `tag_decisions (status)` |
+| `tag_vocabulary_approved` | `tag_vocabulary (approved)` |
 
 ### 格式稳定性
 
@@ -129,7 +135,8 @@ schema 定义在 `crates/cidb/src/tables.rs` 的 `SCHEMA_SQL`，全部语句使�
 - 查询：`search(QuerySpec)`、`relations(RelationQuery)`、`history(HistoryRequest)`、
   `deps(DepsRequest)`、`diff(base, head)`、`health()`、`version(revision)`（按提交号或
   `v<编号>` 解析版本，供异步分析缓存键使用）；
-- 标签审核：`tag_list(TagListRequest)`、`tag_review(TagReviewRequest)`、
+- 标签词汇表：`tag_list(TagListRequest)`、`tag_review(TagReviewRequest)`、
+  `tag_vocabulary_lock(TagVocabularyLockRequest)`、`tag_occurrences(TagOccurrenceRequest)`、
   `tag_gaps(TagGapRequest)`；返回的符号标签与 `tag:` 过滤均为有效标签；
 - 关系查询字段覆盖 `references`、`calls`、`implements`、`contains`（TypeContains）、
   `depends`（SignatureDepends+TypeDepends）、`nests`（Contains）、`external-depends`
@@ -159,5 +166,5 @@ cargo test -p cidb
 ```
 
 集成测试覆盖快照/增量应用、字段/标签/全文/关系/历史版本查询、健康信息、符号历史、
-版本 diff 与错误基线拒绝，以及标签待审/批准/锁定/删除、有效标签查询和缺失标签过滤与
-分页。
+版本 diff 与错误基线拒绝，以及用户标签词汇表唯一性、词汇表级批准/删除、锁定/解锁与
+未收录标签、出现位置查询、缺失标签过滤与分页。

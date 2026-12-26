@@ -926,3 +926,51 @@ fn headless_tag_approve_shows_submitting_and_auto_refreshes_() {
     drop(app);
 }
 
+/// 测试目标：新搜索标签显示完整语法帮助与字段，示例可点击执行，本地校验拒绝非法查询。
+/// Test goal: a new search tab shows syntax help and fields, examples can be clicked to
+/// search, and local validation rejects invalid queries.
+///
+/// - 手段：连接假 cqb_svr，打开搜索标签，等待帮助标题、字段名与示例；点击示例执行查询，
+///   再切换语法帮助/返回结果；清空输入并提交未知字段查询。
+/// - 判定：初始显示“支持的查询语法”和 referenced-by/rev 字段；示例触发结果；帮助可
+///   切换；非法查询显示“未知查询字段”错误。
+/// - Method: connect a fake cqb_svr, open a search tab and wait for the help title, field
+///   names and examples; click an example, toggle help/results, then clear the input and
+///   submit an unknown-field query.
+/// - Verdict: the help title and referenced-by/rev fields appear initially; the example
+///   triggers results; help toggles; the invalid query reports an unknown field.
+#[test]
+fn headless_search_help_lists_schema_examples_and_validates_() {
+    let (_temp, data_dir) = search_workspace_("search_help");
+    let mut app = start_app_(data_dir);
+    app.wait_for("text:● 服务")
+        .expect("应连接假 cqb_svr");
+    open_view_item_(&mut app, "New Search Tab");
+    app.wait_for("text:支持的查询语法")
+        .expect("新搜索标签应显示语法帮助");
+    app.wait_for("text:referenced-by")
+        .expect("帮助应列出 referenced-by 字段");
+    app.wait_for("text:rev")
+        .expect("帮助应列出 rev 字段");
+    app.press("id:search-example-4")
+        .expect("应能点击示例查询");
+    app.wait_for("text:demo::alpha")
+        .expect("示例应触发搜索并显示结果");
+    app.wait_for_gone("text:支持的查询语法", Duration::from_secs(1))
+        .expect("执行查询后帮助应隐藏");
+    app.press("text:语法帮助").expect("应能重新显示语法帮助");
+    app.wait_for("text:支持的查询语法")
+        .expect("应显示语法帮助");
+    app.press("text:返回结果").expect("应能返回结果视图");
+    app.wait_for("text:demo::alpha")
+        .expect("返回后应显示查询结果");
+
+    app.clear("id:search-input").expect("应能清空查询");
+    app.type_text("id:search-input", "unknown:x")
+        .expect("应能输入非法查询");
+    app.submit("id:search-input").expect("应能提交非法查询");
+    app.wait_for("text:/未知查询字段/")
+        .expect("本地校验应显示未知字段错误");
+    drop(app);
+}
+

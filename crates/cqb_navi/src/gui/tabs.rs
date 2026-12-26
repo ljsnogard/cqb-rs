@@ -66,6 +66,8 @@ pub(super) struct SearchTab_ {
     pub(super) running_: bool,
     /// 查询错误。
     pub(super) error_: Option<String>,
+    /// 是否显示查询语法帮助。
+    pub(super) help_: bool,
     /// 本标签的请求代数，用于丢弃过期结果。
     pub(super) generation_: u64,
 }
@@ -79,6 +81,7 @@ impl SearchTab_ {
             total_: 0u64,
             running_: false,
             error_: None,
+            help_: true,
             generation_: 0u64,
         }
     }

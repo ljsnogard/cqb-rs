@@ -17,10 +17,12 @@ gui = [
     "dep:nsh-platform-linux",
     "dep:percent-encoding",
     "dep:serde",
+    "dep:cqb_query",
 ]
 
 [dependencies]
 cqb_http = { path = "../cqb_http" }
+cqb_query = { path = "../cqb_query", optional = true }
 compio = { version = "0.19.*", features = ["io", "net", "runtime", "time"] }
 abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
     "driver-std",

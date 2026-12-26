@@ -1022,6 +1022,7 @@ fn update_search_query_(state: &AppState_, tab_id: u64, value: String) {
             search.items_.clear();
             search.total_ = 0;
             search.error_ = None;
+            search.help_ = true;
         }
     });
 }
@@ -1063,6 +1064,7 @@ fn run_search_(state: &AppState_, tab_id: u64) {
             search.items_.clear();
             search.total_ = 0;
             search.error_ = None;
+            search.help_ = true;
         });
         return;
     }
@@ -1078,6 +1080,7 @@ fn run_search_(state: &AppState_, tab_id: u64) {
         search.running_ = service_ready;
         search.items_.clear();
         search.total_ = 0;
+        search.help_ = false;
         search.error_ = if service_ready {
             None
         } else {
@@ -1085,6 +1088,22 @@ fn run_search_(state: &AppState_, tab_id: u64) {
         };
     });
     if !service_ready {
+        return;
+    }
+    if let Err(error) = cqb_query::parse_query(query.as_str()) {
+        update_tab_(state, tab_id, |tab| {
+            let Some(search) = tab.search_mut_() else {
+                return;
+            };
+            if search.generation_ != generation {
+                return;
+            }
+            search.running_ = false;
+            search.items_.clear();
+            search.total_ = 0;
+            search.error_ = Some(error.to_string());
+            search.help_ = false;
+        });
         return;
     }
     let state_clone = state.clone();
@@ -2119,7 +2138,7 @@ fn search_placeholder_(state: &AppState_) -> String {
     };
     match state.server_.get() {
         ServerState_::Connected(health) if health.indexed_ => {
-            "输入 CQB 查询，按回车搜索".to_owned()
+            "输入 CQB 查询，例如 kind:function、referenced-by:\"foo::Bar\"，按回车搜索".to_owned()
         }
         ServerState_::Connected(_) => "索引尚未就绪".to_owned(),
         ServerState_::Starting => "索引服务正在启动…".to_owned(),
@@ -2678,6 +2697,14 @@ fn search_tab_view_(state: AppState_, pane: PaneId_) -> impl IntoElement {
     let count_state = state.clone();
     let error_cond_state = state.clone();
     let error_text_state = state.clone();
+    let help_cond_state = state.clone();
+    let help_state = state.clone();
+    let results_cond_state = state.clone();
+    let toggle_cond_state = state.clone();
+    let toggle_label_state = state.clone();
+    let toggle_state = state.clone();
+    let empty_cond_state = state.clone();
+    let empty_text_state = state.clone();
     let row_state = state.clone();
     let items = computed({
         let state = state.clone();
@@ -2695,41 +2722,73 @@ fn search_tab_view_(state: AppState_, pane: PaneId_) -> impl IntoElement {
         .gap_2()
         .p(px(12.0))
         .child(
-            input()
-                .value(move || {
-                    active_search_tab_(&input_state, pane)
-                        .map(|search| search.query_)
-                        .unwrap_or_default()
-                })
-                .placeholder(move || search_placeholder_(&placeholder_state))
-                .readonly(move || !can_search_(&readonly_state))
-                .on_change(move |text: &str| {
-                    if let Some(tab_id) = active_search_tab_id_(&change_state, pane) {
-                        update_search_query_(&change_state, tab_id, text.to_owned());
-                    }
-                })
-                .on_submit(move |_text: &str| {
-                    if let Some(tab_id) = active_search_tab_id_(&submit_state, pane) {
-                        run_search_(&submit_state, tab_id);
-                    }
-                })
-                .test_id("search-input")
-                .w_full()
-                .flex_none()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(move || {
-                    if can_search_(&background_state) {
-                        theme().background
-                    } else {
-                        theme().muted
-                    }
-                })
-                .text_color(move || theme().foreground)
-                .text_size(px(12.0))
-                .border(px(1.0))
-                .border_color(move || theme().border),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    input()
+                        .value(move || {
+                            active_search_tab_(&input_state, pane)
+                                .map(|search| search.query_)
+                                .unwrap_or_default()
+                        })
+                        .placeholder(move || search_placeholder_(&placeholder_state))
+                        .readonly(move || !can_search_(&readonly_state))
+                        .on_change(move |text: &str| {
+                            if let Some(tab_id) = active_search_tab_id_(&change_state, pane) {
+                                update_search_query_(&change_state, tab_id, text.to_owned());
+                            }
+                        })
+                        .on_submit(move |_text: &str| {
+                            if let Some(tab_id) = active_search_tab_id_(&submit_state, pane) {
+                                run_search_(&submit_state, tab_id);
+                            }
+                        })
+                        .test_id("search-input")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(move || {
+                            if can_search_(&background_state) {
+                                theme().background
+                            } else {
+                                theme().muted
+                            }
+                        })
+                        .text_color(move || theme().foreground)
+                        .text_size(px(12.0))
+                        .border(px(1.0))
+                        .border_color(move || theme().border),
+                )
+                .child(when(
+                    move || {
+                        active_search_tab_(&toggle_cond_state, pane)
+                            .is_some_and(|search| !search.query_.trim().is_empty())
+                    },
+                    move || {
+                        let toggle_label_state = toggle_label_state.clone();
+                        let toggle_state = toggle_state.clone();
+                        action_button_(
+                            move || {
+                                if active_search_tab_(&toggle_label_state, pane)
+                                    .is_some_and(|search| search.help_)
+                                {
+                                    "返回结果".to_owned()
+                                } else {
+                                    "语法帮助".to_owned()
+                                }
+                            },
+                            move || {
+                                if let Some(tab_id) = active_search_tab_id_(&toggle_state, pane) {
+                                    toggle_search_help_(&toggle_state, tab_id);
+                                }
+                            },
+                        )
+                    },
+                )),
         )
         .child(
             text(move || search_count_text_(&count_state, pane))
@@ -2754,56 +2813,248 @@ fn search_tab_view_(state: AppState_, pane: PaneId_) -> impl IntoElement {
                 .number_of_lines(3)
             },
         ))
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(view().flex_col().gap_1().w_full().child(each(
-                    items,
-                    |item: &SearchItem_| item.id_,
-                    move |item, _| {
-                        let open_state = row_state.clone();
+        .child(when(
+            move || search_help_visible_(&help_cond_state, pane),
+            move || search_help_(help_state.clone(), pane),
+        ))
+        .child(when(
+            move || !search_help_visible_(&results_cond_state, pane),
+            move || {
+                let row_state = row_state.clone();
+                let empty_cond_state = empty_cond_state.clone();
+                let empty_text_state = empty_text_state.clone();
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(
                         view()
                             .flex_col()
                             .gap_1()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(4.0))
-                            .on_press(move || {
-                                let value = item.get_untracked();
-                                if let Some(tab_id) = active_search_tab_id_(&open_state, pane) {
-                                    open_search_result_(&open_state, tab_id, &value);
-                                }
-                            })
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        text(move || item.get().kind_.clone())
-                                            .text_size(px(10.0))
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                                    .child(
-                                        text(move || item.get().title_.clone())
-                                            .text_size(px(12.0))
-                                            .number_of_lines(1)
-                                            .flex_1()
-                                            .min_w(px(0.0)),
-                                    ),
-                            )
-                            .child(when(
-                                move || item.get().detail_.is_some(),
-                                move || {
-                                    text(move || item.get().detail_.clone().unwrap_or_default())
-                                        .text_size(px(10.0))
-                                        .text_color(move || theme().muted_foreground)
-                                        .number_of_lines(1)
+                            .w_full()
+                            .child(each(
+                                items,
+                                |item: &SearchItem_| item.id_,
+                                move |item, _| {
+                                    let open_state = row_state.clone();
+                                    view()
+                                        .flex_col()
+                                        .gap_1()
+                                        .px(px(8.0))
+                                        .py(px(6.0))
+                                        .rounded(px(4.0))
+                                        .on_press(move || {
+                                            let value = item.get_untracked();
+                                            if let Some(tab_id) =
+                                                active_search_tab_id_(&open_state, pane)
+                                            {
+                                                open_search_result_(&open_state, tab_id, &value);
+                                            }
+                                        })
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    text(move || item.get().kind_.clone())
+                                                        .text_size(px(10.0))
+                                                        .text_color(move || theme().muted_foreground),
+                                                )
+                                                .child(
+                                                    text(move || item.get().title_.clone())
+                                                        .text_size(px(12.0))
+                                                        .number_of_lines(1)
+                                                        .flex_1()
+                                                        .min_w(px(0.0)),
+                                                ),
+                                        )
+                                        .child(when(
+                                            move || item.get().detail_.is_some(),
+                                            move || {
+                                                text(move || {
+                                                    item.get().detail_.clone().unwrap_or_default()
+                                                })
+                                                .text_size(px(10.0))
+                                                .text_color(move || theme().muted_foreground)
+                                                .number_of_lines(1)
+                                            },
+                                        ))
                                 },
                             ))
-                    },
-                ))),
+                            .child(when(
+                                move || search_empty_text_(&empty_cond_state, pane).is_some(),
+                                move || {
+                                    let empty_text_state = empty_text_state.clone();
+                                    view()
+                                        .p(px(24.0))
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            text(move || {
+                                                search_empty_text_(&empty_text_state, pane)
+                                                    .unwrap_or_default()
+                                            })
+                                            .text_size(px(11.0))
+                                            .text_color(move || theme().muted_foreground),
+                                        )
+                                },
+                            )),
+                    )
+            },
+        ))
+}
+
+/// 搜索帮助中的示例查询。
+const SEARCH_EXAMPLES_: &[&str] = &[
+    "kind:function",
+    "name:parse_*",
+    "tag:\"@domain label\"",
+    "references:\"foo::Bar\"",
+    "referenced-by:\"foo::Bar\"",
+    "calls:run",
+    "called-by:run",
+    "depends:\"foo::Bar\" resolution:external",
+    "kind:function rev:v1",
+];
+
+/// 是否显示搜索语法帮助。
+fn search_help_visible_(state: &AppState_, pane: PaneId_) -> bool {
+    active_search_tab_(state, pane)
+        .is_some_and(|search| search.query_.trim().is_empty() || search.help_)
+}
+
+/// 搜索结果的空状态/运行提示。
+fn search_empty_text_(state: &AppState_, pane: PaneId_) -> Option<String> {
+    let search = active_search_tab_(state, pane)?;
+    if search.help_ || search.query_.trim().is_empty() || search.error_.is_some() {
+        return None;
+    }
+    if search.running_ {
+        return Some("搜索中…".to_owned());
+    }
+    search.items_.is_empty().then(|| "没有匹配结果".to_owned())
+}
+
+/// 切换搜索语法帮助的显示。
+fn toggle_search_help_(state: &AppState_, tab_id: u64) {
+    update_tab_(state, tab_id, |tab| {
+        let Some(search) = tab.search_mut_() else {
+            return;
+        };
+        search.help_ = !search.help_;
+    });
+}
+
+/// 填入一条示例查询并立即执行。
+fn apply_search_example_(state: &AppState_, tab_id: u64, example: &str) {
+    update_search_query_(state, tab_id, example.to_owned());
+    run_search_(state, tab_id);
+}
+
+/// 搜索语法帮助页：基础语法、示例与 `cqb_query` 支持的字段。
+fn search_help_(state: AppState_, pane: PaneId_) -> impl IntoElement {
+    let example_state = state;
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_col()
+        .gap_2()
+        .child(
+            text("支持的查询语法")
+                .text_size(px(12.0))
+                .font_weight(FontWeight::BOLD),
+        )
+        .child(
+            text(
+                "空白或 AND 为与、OR 为或、- / NOT 为非、(...) 分组；字段写成 field:value；含空格或 :: 的值请加引号；尾 * 为前缀；裸词为全文。",
+            )
+            .text_size(px(11.0))
+            .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text(
+                "输入会提交给 cqb_svr /query，语法与 cqb query / cqb_svr 相同；refs/uses/calls 分别对应 referenced-by/references/called-by。",
+            )
+            .text_size(px(11.0))
+            .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            text("常用示例（点击填入并搜索）")
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .children(SEARCH_EXAMPLES_.iter().enumerate().map(|(index, example)| {
+                    let example = *example;
+                    let press_state = example_state.clone();
+                    let test_id = format!("search-example-{index}");
+                    view()
+                        .flex_none()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(move || theme().muted)
+                        .text_color(move || theme().muted_foreground)
+                        .role(AccessibilityRole::Button)
+                        .label(example)
+                        .test_id(&test_id)
+                        .on_press(move || {
+                            if let Some(tab_id) = active_search_tab_id_(&press_state, pane) {
+                                apply_search_example_(&press_state, tab_id, example);
+                            }
+                        })
+                        .child(text(example).text_size(px(11.0)))
+                })),
+        )
+        .child(
+            text("支持字段")
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(
+            scroll().flex_1().min_h(px(0.0)).child(
+                view()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .children(cqb_query::fields().iter().map(search_field_row_)),
+            ),
+        )
+}
+
+/// 搜索帮助中的一行字段说明。
+fn search_field_row_(field: &'static cqb_query::FieldSpec) -> impl IntoElement {
+    let mut detail = field.description.to_owned();
+    if !field.values.is_empty() {
+        detail.push_str(" 取值：");
+        detail.push_str(&field.values.join(" / "));
+        detail.push('。');
+    }
+    if !field.examples.is_empty() {
+        detail.push_str(" 示例：");
+        detail.push_str(&field.examples.join("  "));
+    }
+    view()
+        .flex_row()
+        .items_start()
+        .gap_2()
+        .child(
+            text(field.name)
+                .w(px(120.0))
+                .flex_none()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD),
+        )
+        .child(
+            text(detail)
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(10.5))
+                .text_color(move || theme().muted_foreground),
         )
 }
 

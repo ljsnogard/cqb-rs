@@ -11,6 +11,7 @@ mod analysis_task;
 mod handlers;
 mod http;
 mod jobs;
+mod tag_handlers;
 mod util;
 
 use core::alloc::AllocatorClone;

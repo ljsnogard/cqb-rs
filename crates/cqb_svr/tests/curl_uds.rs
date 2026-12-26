@@ -14,8 +14,9 @@ use cqb_core::{
     indexing::{
         CheckStatus, DeclKind, DepsRequest, HistoryRequest, IndexRequest, QueryExpr, QueryField,
         QueryRequest, QuerySpec, RelationKind, RelationResolution, RelationSnapshot, RelationTarget,
-        Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagKind, TagOccurrence,
-        TextRange, VersionMeta, Visibility, delta_from_snapshots,
+        Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagAction, TagGapRequest,
+        TagGapResponse, TagKind, TagListRequest, TagListResponse, TagOccurrence, TagReviewRequest,
+        TagReviewResponse, TagStatus, TextRange, VersionMeta, Visibility, delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -260,6 +261,28 @@ fn query_text_(text: &str) -> String {
     })
 }
 
+/// 通过 `/tags/review` 批准快照中的全部标签。
+fn approve_tags_(socket: &Path, snapshot: &Snapshot<Global>) {
+    for symbol in &snapshot.symbols {
+        for tag in &symbol.tags {
+            let request = TagReviewRequest::<Global> {
+                revision: None,
+                symbol: symbol.id.clone(),
+                tag: tag.clone(),
+                action: TagAction::Approve,
+            };
+            let (status, body) = curl_(
+                socket,
+                "POST",
+                "/tags/review",
+                Some(&encode_json_(&request)),
+                &[],
+            );
+            assert_eq!(status, 200u16, "批准标签应成功：{body}");
+        }
+    }
+}
+
 /// 测试目标：新协议下 curl 通过 UDS 能提交快照/增量，并完成查询、历史与健康检查。
 /// Test goal: under the new protocol curl over UDS can submit snapshots/deltas and run
 /// queries, history and health checks.
@@ -310,6 +333,7 @@ fn curl_over_uds_() {
     assert_eq!(status, 200u16, "快照提交应成功：{body}");
     assert!(body.contains("\"symbols\":2"), "应索引 2 个符号：{body}");
     assert!(body.contains("\"relations\":1"), "应索引 1 条关系：{body}");
+    approve_tags_(&socket, &first);
 
     let (status, body) = curl_(&socket, "GET", "/health", None, &[]);
     assert_eq!(status, 200u16);
@@ -511,6 +535,282 @@ fn curl_over_uds_() {
         body.contains("\"show\"") && body.contains("\"extra\"") && body.contains("\"total\":2"),
         "kind:function 应命中 show/extra 且总数为 2：{body}"
     );
+
+    drop(server);
+}
+
+/// 测试目标：标签列表、审核动作与缺失标签接口通过 UDS 工作并强制执行有效标签语义。
+/// Test goal: tag list, review actions and missing-tag endpoints work over UDS and enforce
+/// effective-tag semantics.
+///
+/// - 手段：提交含待审标签的快照；在审核前查询标签并调用 `/tags`、`/tags/gaps`；随后通过
+///   `/tags/review` 批准、锁定与删除标签，读取列表与查询结果；最后提交不存在的符号与版本。
+/// - 判定：待审标签不被 `tag:` 命中且缺失标签列出；批准/锁定后查询命中并可列出；删除后
+///   状态为 deleted；不存在的符号与版本返回 400。
+/// - Method: index a snapshot with pending tags; query tags and call `/tags` and `/tags/gaps`
+///   before review; then use `/tags/review` to approve, lock and delete tags, reading lists
+///   and queries; finally send nonexistent symbols and revisions.
+/// - Verdict: pending tags are not matched by `tag:` and appear as missing; approved/locked
+///   tags are queryable and listed; deletion records deleted status; nonexistent symbols and
+///   revisions return 400.
+#[test]
+fn tag_review_over_uds_() {
+    let repo = TestRepo::new_();
+    let socket = repo.socket_();
+    let server = Server {
+        child_: Command::new(env!("CARGO_BIN_EXE_cqb_svr"))
+            .arg("--rs-scan")
+            .arg("/bin/true")
+            .current_dir(repo.path_())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cqb_svr 应当可以启动"),
+    };
+    wait_socket_(&socket);
+
+    let first = snapshot_one_();
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(first.clone()))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("tag:\"@role::define\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "待审标签查询应成功：{body}");
+    assert!(
+        body.contains("\"total\":0"),
+        "待审标签不应被 tag: 命中：{body}"
+    );
+
+    let list_request = TagListRequest::<Global> {
+        revision: None,
+        status: Some(TagStatus::Pending),
+        limit: None,
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags",
+        Some(&encode_json_(&list_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "标签列表应成功：{body}");
+    let listed: TagListResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("标签列表应可解码");
+    assert_eq!(listed.total, 4u64);
+    assert!(
+        listed
+            .entries
+            .iter()
+            .all(|entry| entry.status == TagStatus::Pending)
+    );
+
+    let gap_request = TagGapRequest::<Global> {
+        revision: None,
+        kinds: Vec::new(),
+        required: Vec::new(),
+        limit: Some(10),
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags/gaps",
+        Some(&encode_json_(&gap_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "缺失标签查询应成功：{body}");
+    let gaps: TagGapResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("缺失标签应可解码");
+    assert_eq!(gaps.total, 2u64);
+    assert!(gaps.entries.iter().any(|entry| {
+        entry.symbol.name.as_str() == "Demo" && entry.missing.len() == 3usize
+    }));
+
+    let demo = first
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name.as_str() == "Demo")
+        .expect("快照应包含 Demo");
+    let role_tag = demo
+        .tags
+        .iter()
+        .find(|tag| tag.meta == MetaLabel::Role(RoleLabel::Define))
+        .expect("Demo 应包含 role::define 标签");
+    let review = TagReviewRequest::<Global> {
+        revision: None,
+        symbol: demo.id.clone(),
+        tag: role_tag.clone(),
+        action: TagAction::Approve,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags/review",
+        Some(&encode_json_(&review)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "批准标签应成功：{body}");
+    let reviewed: TagReviewResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("审核响应应可解码");
+    assert_eq!(reviewed.status, TagStatus::Approved);
+
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("tag:\"@role::define\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "批准后查询应成功：{body}");
+    assert!(
+        body.contains("\"total\":1"),
+        "批准后的标签应被 tag: 命中：{body}"
+    );
+
+    let approved_request = TagListRequest::<Global> {
+        revision: None,
+        status: Some(TagStatus::Approved),
+        limit: None,
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags",
+        Some(&encode_json_(&approved_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "已批准列表应成功：{body}");
+    let approved: TagListResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("已批准列表应可解码");
+    assert_eq!(approved.total, 1u64);
+
+    let show = first
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name.as_str() == "show")
+        .expect("快照应包含 show");
+    let ability_tag = show
+        .tags
+        .iter()
+        .find(|tag| tag.meta == MetaLabel::Arch(ArchLabel::Ability))
+        .expect("show 应包含 ability 标签");
+    let lock = TagReviewRequest::<Global> {
+        revision: None,
+        symbol: show.id.clone(),
+        tag: ability_tag.clone(),
+        action: TagAction::Lock,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags/review",
+        Some(&encode_json_(&lock)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "锁定标签应成功：{body}");
+    let reviewed: TagReviewResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("锁定响应应可解码");
+    assert_eq!(reviewed.status, TagStatus::Locked);
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/query",
+        Some(&query_text_("tag:\"@ability display\"")),
+        &[],
+    );
+    assert_eq!(status, 200u16, "锁定标签查询应成功：{body}");
+    assert!(
+        body.contains("\"total\":1"),
+        "锁定后的标签应被 tag: 命中：{body}"
+    );
+
+    let domain_tag = demo
+        .tags
+        .iter()
+        .find(|tag| tag.meta == MetaLabel::Arch(ArchLabel::Domain))
+        .expect("Demo 应包含 domain 标签");
+    let delete = TagReviewRequest::<Global> {
+        revision: None,
+        symbol: demo.id.clone(),
+        tag: domain_tag.clone(),
+        action: TagAction::Delete,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags/review",
+        Some(&encode_json_(&delete)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "删除标签应成功：{body}");
+    let reviewed: TagReviewResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("删除响应应可解码");
+    assert_eq!(reviewed.status, TagStatus::Deleted);
+    let deleted_request = TagListRequest::<Global> {
+        revision: None,
+        status: Some(TagStatus::Deleted),
+        limit: None,
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags",
+        Some(&encode_json_(&deleted_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "已删除列表应成功：{body}");
+    let deleted: TagListResponse<Global> =
+        cqb_http::wire::decode_json(body.as_bytes(), Global).expect("已删除列表应可解码");
+    assert_eq!(deleted.total, 1u64);
+
+    let bad_review = TagReviewRequest::<Global> {
+        revision: None,
+        symbol: SymbolId {
+            file: AbsString::from_str_in("src/lib.rs", Global),
+            kind: DeclKind::Struct,
+            path: vec![AbsString::from_str_in("missing", Global)],
+        },
+        tag: role_tag.clone(),
+        action: TagAction::Approve,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags/review",
+        Some(&encode_json_(&bad_review)),
+        &[],
+    );
+    assert_eq!(status, 400u16, "不存在的符号应返回 400：{body}");
+
+    let bad_gaps = TagGapRequest::<Global> {
+        revision: Some(AbsString::from_str_in("v999", Global)),
+        kinds: Vec::new(),
+        required: Vec::new(),
+        limit: None,
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/tags/gaps",
+        Some(&encode_json_(&bad_gaps)),
+        &[],
+    );
+    assert_eq!(status, 400u16, "不存在的版本应返回 400：{body}");
 
     drop(server);
 }

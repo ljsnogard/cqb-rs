@@ -9,9 +9,17 @@ use std::{
 };
 
 use nsh_base::{
-    Editor, EditorApi, TreeItem, TreeItemPress, alert_dialog, editor, input, theme, tree,
+    Editor, EditorApi, EditorCommand, TreeEntry, TreeItem, TreeItemPress, alert_dialog, editor,
+    input, menu, menu_item, menu_separator, submenu, theme, tree,
 };
-use nsh_core::{element::desktop::window as app_window, prelude::*};
+use nsh_core::{
+    desktop::MenuRole,
+    element::{
+        StyleRefinement,
+        desktop::{perform_menu_role, window as app_window},
+    },
+    prelude::*,
+};
 
 use super::{
     document::{LoadedDocument_, load_document_},
@@ -357,6 +365,19 @@ fn choose_workspace_(state: &AppState_) {
     });
 }
 
+/// 显示关于对话框。
+fn show_about_(state: &AppState_) {
+    let state = state.clone();
+    spawn_app_(state.owner_, async move {
+        let _ = alert_dialog()
+            .title("About CQB Navi")
+            .description("CQB code search and browser GUI.\n\nCQB-rs · Issue #7")
+            .action("ok", "OK")
+            .show()
+            .await;
+    });
+}
+
 /// 打开或切换到最近历史中的工作区。
 fn open_history_entry_(state: &AppState_, root: &Path) {
     if state
@@ -368,6 +389,12 @@ fn open_history_entry_(state: &AppState_, root: &Path) {
         return;
     }
     open_workspace_(state, root);
+}
+
+/// 在侧栏文件树与最近工作区列表之间切换。
+fn toggle_history_(state: &AppState_) {
+    let show = state.show_history_.get_untracked();
+    state.show_history_.set(!show);
 }
 
 /// 规范化并打开一个工作区。
@@ -1085,6 +1112,21 @@ fn schedule_jump_(state: &AppState_, tab_id: u64, line: u32) {
     });
 }
 
+/// 当前是否显示可由菜单操作的只读代码文档。
+fn editor_commands_available_(state: &AppState_) -> bool {
+    active_kind_(state) == Some(DocKind_::Code)
+}
+
+/// 对当前只读 Editor 执行菜单命令。
+fn run_editor_command_(state: &AppState_, command: EditorCommand) {
+    if !editor_commands_available_(state) {
+        return;
+    }
+    if let Some(api) = state.editor_ref_.api::<EditorApi>() {
+        api.run(command);
+    }
+}
+
 /// 切换 WebKit 兼容模式并提示重启。
 fn toggle_webkit_compat_(state: &AppState_) {
     let mut settings = state.settings_.get_untracked();
@@ -1228,113 +1270,344 @@ fn icon_button_(
         .child(text(label).text_size(px(14.0)))
 }
 
-/// 左侧栏头部。
-fn header_(state: AppState_) -> impl IntoElement {
-    let open_state = state.clone();
-    let recent_cond_state = state.clone();
-    let recent_label_state = state.clone();
-    let recent_toggle_state = state.clone();
+/// 菜单按钮中的一条横线。
+fn menu_glyph_line_() -> impl IntoElement {
     view()
-        .flex_none()
-        .flex_col()
-        .gap_2()
-        .p(px(12.0))
-        .border_b(px(1.0))
-        .border_color(move || theme().border)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    text("CQB Navi")
-                        .text_size(px(18.0))
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(action_button_(
-                            || "打开…".to_owned(),
-                            move || choose_workspace_(&open_state),
-                        ))
-                        .child(when(
-                            move || recent_cond_state.workspace_.get().is_some(),
-                            move || {
-                                let label_state = recent_label_state.clone();
-                                let toggle_state = recent_toggle_state.clone();
-                                action_button_(
-                                    move || {
-                                        if label_state.show_history_.get() {
-                                            "浏览".to_owned()
-                                        } else {
-                                            "最近".to_owned()
-                                        }
-                                    },
-                                    move || {
-                                        let show = toggle_state.show_history_.get_untracked();
-                                        toggle_state.show_history_.set(!show);
-                                    },
-                                )
-                            },
-                        )),
-                ),
-        )
-        .child(workspace_header_(state))
+        .w_full()
+        .h(px(1.5))
+        .rounded(px(1.0))
+        .bg(move || theme().sidebar_foreground)
 }
 
-/// 当前工作区的名称、路径、服务状态和索引按钮。
-fn workspace_header_(state: AppState_) -> impl IntoElement {
-    let cond_state = state.clone();
-    let name_state = state.clone();
-    let path_state = state.clone();
-    let status_state = state.clone();
-    let actions_state = state.clone();
-    when(
-        move || cond_state.workspace_.get().is_some(),
-        move || {
-            let name_state = name_state.clone();
-            let path_state = path_state.clone();
-            let status_state = status_state.clone();
-            let actions_state = actions_state.clone();
+/// 三条横线组成的菜单按钮图标。
+fn menu_glyph_() -> impl IntoElement {
+    view()
+        .flex_col()
+        .gap(px(3.0))
+        .w(px(14.0))
+        .child(menu_glyph_line_())
+        .child(menu_glyph_line_())
+        .child(menu_glyph_line_())
+}
+
+/// 菜单中的一行操作，可按条件禁用。
+fn menu_action_with_(
+    label: &'static str,
+    shortcut: Option<String>,
+    disabled: impl Fn() -> bool + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let mut item = menu_item()
+        .disabled(disabled)
+        .on_select(on_select)
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(4.0))
+        .text_size(px(12.0))
+        .text_color(move || theme().foreground)
+        .app_class("hover:bg-accent focus:bg-accent disabled:opacity-50")
+        .accessibility_label(label)
+        .child(text(label));
+    if let Some(shortcut) = shortcut {
+        item = item.child(
+            text(shortcut)
+                .text_size(px(10.0))
+                .text_color(move || theme().muted_foreground),
+        );
+    }
+    item
+}
+
+/// 菜单中的一行操作。
+fn menu_action_(
+    label: &'static str,
+    shortcut: Option<String>,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    menu_action_with_(label, shortcut, || false, on_select)
+}
+
+/// 标准菜单角色的平台快捷键文案。
+fn menu_role_shortcut_(role: MenuRole) -> Option<String> {
+    role.shortcut(false).map(|shortcut| shortcut.label())
+}
+
+/// 使用桌面菜单角色的操作项；角色负责在菜单关闭后执行退出等动作。
+fn menu_role_action_(label: &'static str, role: MenuRole) -> impl IntoElement {
+    menu_action_(label, menu_role_shortcut_(role), move || {
+        perform_menu_role(role)
+    })
+}
+
+/// 菜单中的复选项。
+fn menu_checkable_(
+    label: &'static str,
+    checked: impl Fn() -> bool + 'static,
+    disabled: impl Fn() -> bool + 'static,
+    close_on_select: bool,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    let indicator = |s: StyleRefinement| {
+        s.w(px(16.0))
+            .opacity(0.0)
+            .checked(|s| s.opacity(1.0))
+    };
+    menu_item()
+        .role(AccessibilityRole::MenuItemCheckbox)
+        .accessibility_label(label)
+        .checked(move || Some(checked()))
+        .disabled(disabled)
+        .close_on_select(close_on_select)
+        .indicator_style(indicator)
+        .indicator(text("✓"))
+        .on_select(on_select)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(4.0))
+        .text_size(px(12.0))
+        .text_color(move || theme().foreground)
+        .app_class("hover:bg-accent focus:bg-accent disabled:opacity-50")
+        .child(text(label))
+}
+
+/// 菜单中带箭头的子菜单入口。
+fn menu_submenu_trigger_(label: &'static str) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px(px(8.0))
+        .py(px(6.0))
+        .rounded(px(4.0))
+        .text_size(px(12.0))
+        .text_color(move || theme().foreground)
+        .app_class("hover:bg-accent focus:bg-accent")
+        .label(label)
+        .role(AccessibilityRole::Menuitem)
+        .child(text(label))
+        .child(
+            text("›")
+                .text_size(px(12.0))
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+/// 菜单中的分隔线。
+fn menu_separator_() -> impl IntoElement {
+    menu_separator()
+        .h(px(1.0))
+        .my_1()
+        .bg(move || theme().border)
+}
+
+/// File 菜单：打开目录、查看最近工作区历史、退出。
+fn menu_file_(state: AppState_) -> impl IntoElement {
+    let open_state = state.clone();
+    let recent_state = state.clone();
+    let recent_checked = state.clone();
+    submenu()
+        .trigger(menu_submenu_trigger_("File"))
+        .child(menu_action_("Open Folder…", None, move || {
+            choose_workspace_(&open_state)
+        }))
+        .child(menu_checkable_(
+            "Recent Workspaces",
+            move || recent_checked.show_history_.get(),
+            move || state.workspace_.get().is_none(),
+            true,
+            move || toggle_history_(&recent_state),
+        ))
+        .child(menu_separator_())
+        .child(menu_role_action_("Quit", MenuRole::Quit))
+}
+
+/// Edit 菜单：只读代码查看器支持复制与全选，其余编辑动作显示为禁用。
+/// 自定义菜单关闭后焦点回到触发按钮，标准编辑角色会落到该按钮上，因此这里直接调用
+/// 当前 Editor 的命令。
+fn menu_edit_(state: AppState_) -> impl IntoElement {
+    let copy_state = state.clone();
+    let copy_disabled = state.clone();
+    let select_state = state.clone();
+    let select_disabled = state;
+    submenu()
+        .trigger(menu_submenu_trigger_("Edit"))
+        .child(menu_action_with_(
+            "Undo",
+            menu_role_shortcut_(MenuRole::Undo),
+            || true,
+            || {},
+        ))
+        .child(menu_action_with_(
+            "Redo",
+            menu_role_shortcut_(MenuRole::Redo),
+            || true,
+            || {},
+        ))
+        .child(menu_separator_())
+        .child(menu_action_with_(
+            "Cut",
+            menu_role_shortcut_(MenuRole::Cut),
+            || true,
+            || {},
+        ))
+        .child(menu_action_with_(
+            "Copy",
+            menu_role_shortcut_(MenuRole::Copy),
+            move || !editor_commands_available_(&copy_disabled),
+            move || run_editor_command_(&copy_state, EditorCommand::Copy),
+        ))
+        .child(menu_action_with_(
+            "Paste",
+            menu_role_shortcut_(MenuRole::Paste),
+            || true,
+            || {},
+        ))
+        .child(menu_separator_())
+        .child(menu_action_with_(
+            "Select All",
+            menu_role_shortcut_(MenuRole::SelectAll),
+            move || !editor_commands_available_(&select_disabled),
+            move || run_editor_command_(&select_state, EditorCommand::SelectAll),
+        ))
+}
+
+/// View 菜单：WebKit 兼容模式开关。
+fn menu_view_(state: AppState_) -> impl IntoElement {
+    let webkit_state = state.clone();
+    submenu()
+        .trigger(menu_submenu_trigger_("View"))
+        .child(menu_checkable_(
+            "WebKit Compatibility Mode",
+            move || webkit_state.settings_.get().webkit_disable_sandbox_,
+            || false,
+            false,
+            move || toggle_webkit_compat_(&state),
+        ))
+}
+
+/// Help 菜单。
+fn menu_help_(state: AppState_) -> impl IntoElement {
+    let about_state = state;
+    submenu()
+        .trigger(menu_submenu_trigger_("Help"))
+        .child(menu_action_("About CQB Navi", None, move || {
+            show_about_(&about_state)
+        }))
+}
+
+/// 顶部左上角的应用菜单按钮。
+fn app_menu_(state: AppState_) -> impl IntoElement {
+    menu()
+        .offset(px(4.0))
+        .trigger(
             view()
-                .flex_col()
-                .gap_1()
+                .w(px(28.0))
+                .h(px(28.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .app_class("hover:bg-accent aria-expanded:bg-accent")
+                .role(AccessibilityRole::Button)
+                .test_id("main-menu")
+                .label("Main menu")
+                .child(menu_glyph_()),
+        )
+        .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
+        .child(menu_file_(state.clone()))
+        .child(menu_edit_(state.clone()))
+        .child(menu_view_(state.clone()))
+        .child(menu_help_(state))
+}
+
+/// 应用顶部栏：左上角菜单按钮与当前工作区名称。
+fn top_bar_(state: AppState_) -> impl IntoElement {
+    let title_state = state.clone();
+    view()
+        .flex_none()
+        .w_full()
+        .h(px(38.0))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px(px(8.0))
+        .bg(move || theme().sidebar)
+        .text_color(move || theme().sidebar_foreground)
+        .border_b(px(1.0))
+        .border_color(move || theme().border)
+        .child(app_menu_(state))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .child(
                     text(move || {
-                        name_state
+                        title_state
                             .workspace_
                             .get()
                             .map(|workspace| workspace.name_)
-                            .unwrap_or_default()
+                            .unwrap_or_else(|| "CQB Navi".to_owned())
                     })
                     .text_size(px(13.0))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .number_of_lines(1),
-                )
-                .child(
-                    text(move || {
-                        path_state
-                            .workspace_
-                            .get()
-                            .map(|workspace| workspace.root_.display().to_string())
-                            .unwrap_or_default()
-                    })
-                    .text_size(px(11.0))
-                    .text_color(move || theme().muted_foreground)
-                    .number_of_lines(1),
-                )
-                .child(
-                    text(move || server_status_text_(&status_state))
-                        .text_size(px(11.0))
-                        .text_color(move || theme().muted_foreground)
-                        .number_of_lines(2),
-                )
-                .child(dynamic(move || action_buttons_(actions_state.clone())))
+                ),
+        )
+}
+
+/// 左侧栏头部：打开工作区时显示路径、服务状态与索引按钮。
+fn header_(state: AppState_) -> impl IntoElement {
+    let cond_state = state.clone();
+    let body_state = state.clone();
+    when(
+        move || cond_state.workspace_.get().is_some(),
+        move || {
+            view()
+                .flex_none()
+                .flex_col()
+                .p(px(12.0))
+                .border_b(px(1.0))
+                .border_color(move || theme().border)
+                .child(workspace_header_(body_state.clone()))
         },
     )
+}
+
+/// 当前工作区的路径、服务状态和索引按钮。
+fn workspace_header_(state: AppState_) -> impl IntoElement {
+    let path_state = state.clone();
+    let status_state = state.clone();
+    let actions_state = state.clone();
+    view()
+        .flex_col()
+        .gap_1()
+        .child(
+            text(move || {
+                path_state
+                    .workspace_
+                    .get()
+                    .map(|workspace| workspace.root_.display().to_string())
+                    .unwrap_or_default()
+            })
+            .text_size(px(11.0))
+            .text_color(move || theme().muted_foreground)
+            .number_of_lines(1),
+        )
+        .child(
+            text(move || server_status_text_(&status_state))
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground)
+                .number_of_lines(2),
+        )
+        .child(dynamic(move || action_buttons_(actions_state.clone())))
 }
 
 /// 根据服务与索引状态生成按钮。
@@ -1546,6 +1819,49 @@ fn file_tree_(state: AppState_) -> impl IntoElement {
         .flex_1()
         .min_h(px(0.0))
         .w_full()
+        .list_class("p-1")
+        .item_class(
+            "group rounded-md hover:bg-accent selected:bg-primary/10 focus-visible:outline-2 \
+             focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50",
+        )
+        .render_item(|entry: &TreeEntry| {
+            let folder = entry.folder;
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .h(px(26.0))
+                .pl(px(8.0 + 16.0 * entry.depth as f32))
+                .child(
+                    view()
+                        .flex_none()
+                        .w(px(14.0))
+                        .items_center()
+                        .justify_center()
+                        .app_class(if folder {
+                            "transition-transform group-aria-expanded:rotate-90"
+                        } else {
+                            ""
+                        })
+                        .child(
+                            text(if folder { "›" } else { "" })
+                                .text_size(px(14.0))
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .child(
+                            text(entry.label.clone())
+                                .text_size(px(12.0))
+                                .number_of_lines(1),
+                        ),
+                )
+        })
         .on_expand(move |id: &SharedString| expand_tree_dir_(&expand_state, id.as_str()))
         .on_item_press(move |event: &TreeItemPress| {
             if event.clicks < 2u32 {
@@ -1926,11 +2242,19 @@ fn placeholder_text_(state: &AppState_) -> String {
 fn root_view_(state: AppState_) -> impl IntoElement {
     view()
         .size_full()
-        .flex_row()
+        .flex_col()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(sidebar_(state.clone()))
-        .child(main_panel_(state))
+        .child(top_bar_(state.clone()))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .flex_row()
+                .child(sidebar_(state.clone()))
+                .child(main_panel_(state)),
+        )
 }
 
 /// 构建 GUI 根窗口。

@@ -137,12 +137,30 @@ fn headless_top_menu_exposes_file_edit_view_help_() {
     fs::create_dir_all(&data_dir).expect("应创建数据目录");
     let mut app = start_app_(data_dir);
     app.wait_for("text:最近工作区").expect("应显示空历史面板");
-    app.press("id:main-menu").expect("应能打开主菜单");
+    app.press("id:main-menu").expect("应能展开菜单栏");
     for label in ["File", "Edit", "View", "Help"] {
         app.wait_for(&format!("text:{label}"))
-            .unwrap_or_else(|_| panic!("主菜单应显示 {label}"));
+            .unwrap_or_else(|_| panic!("菜单栏应显示 {label}"));
     }
-    app.press("text:File").expect("应能打开 File 子菜单");
+    let file_bounds = app
+        .screen()
+        .layout("id:menu-file")
+        .expect("应能查询 File 菜单布局")
+        .expect("应存在 File 菜单")
+        .bounds;
+    let title_bounds = app
+        .screen()
+        .layout("id:workspace-name")
+        .expect("应能查询工作区名称布局")
+        .expect("应存在工作区名称")
+        .bounds;
+    let file_center = file_bounds.origin.y.0 + file_bounds.size.height.0 / 2.0;
+    let title_center = title_bounds.origin.y.0 + title_bounds.size.height.0 / 2.0;
+    assert!(
+        (file_center - title_center).abs() < 2.0,
+        "File 菜单应与工作区名称在同一水平行：{file_center} vs {title_center}"
+    );
+    app.press("text:File").expect("应能打开 File 菜单");
     app.wait_for("text:Open Folder…")
         .expect("File 子菜单应显示打开目录入口");
     app.wait_for("text:Recent Workspaces")
@@ -268,17 +286,16 @@ fn headless_edit_menu_selects_and_copies_editor_text_() {
     app.press("text:a.rs").expect("应能打开 a.rs");
     app.wait_for("text:/alpha_unique/")
         .expect("应显示编辑器内容");
-    app.press("id:main-menu").expect("应能打开主菜单");
-    app.wait_for("text:Edit").expect("主菜单应显示 Edit");
-    app.press("text:Edit").expect("应能打开 Edit 子菜单");
+    app.press("id:main-menu").expect("应能展开菜单栏");
+    app.wait_for("text:Edit").expect("菜单栏应显示 Edit");
+    app.press("text:Edit").expect("应能打开 Edit 菜单");
     app.wait_for("text:Select All")
-        .expect("Edit 子菜单应显示 Select All");
+        .expect("Edit 菜单应显示 Select All");
     app.press("text:Select All")
         .expect("应能对编辑器执行 Select All");
-    app.press("id:main-menu").expect("应能再次打开主菜单");
-    app.wait_for("text:Edit").expect("主菜单应显示 Edit");
-    app.press("text:Edit").expect("应能再次打开 Edit 子菜单");
-    app.wait_for("text:Copy").expect("Edit 子菜单应显示 Copy");
+    ensure_menu_bar_(&mut app);
+    app.press("text:Edit").expect("应能再次打开 Edit 菜单");
+    app.wait_for("text:Copy").expect("Edit 菜单应显示 Copy");
     app.press("text:Copy").expect("应能对编辑器执行 Copy");
     let clipboard = app.screen().clipboard().unwrap_or_default().to_owned();
     assert!(
@@ -328,6 +345,9 @@ fn headless_persists_webkit_compatibility_mode_() {
     let data_dir = temp.path_().join("data").join("cqb_navi");
     fs::create_dir_all(&data_dir).expect("应创建数据目录");
     let mut app = start_app_(data_dir.clone());
+    app.wait_for("id:sidebar-server")
+        .expect("应显示侧栏服务图标");
+    app.press("id:sidebar-server").expect("应能打开服务视图");
     app.wait_for("text:已关闭").expect("默认应显示兼容模式关闭");
     app.press("text:已关闭").expect("应能切换兼容模式");
     app.wait_for("text:已开启")
@@ -339,6 +359,9 @@ fn headless_persists_webkit_compatibility_mode_() {
     drop(app);
 
     let mut app = start_app_(data_dir);
+    app.wait_for("id:sidebar-server")
+        .expect("应显示侧栏服务图标");
+    app.press("id:sidebar-server").expect("应能再次打开服务视图");
     app.wait_for("text:已开启")
         .expect("重启后应恢复兼容模式开启");
     drop(app);
@@ -396,14 +419,22 @@ fn headless_opens_tag_review_panel_() {
     drop(app);
 }
 
-/// 打开主菜单中的 View 子菜单并点击指定项。
+/// 确保水平菜单栏已经展开。
+fn ensure_menu_bar_(app: &mut Headless) {
+    if app.screen().count("id:menu-view").unwrap_or(0usize) == 0usize {
+        app.press("id:main-menu")
+            .expect("应能展开左上角菜单栏");
+        app.wait_for("id:menu-view")
+            .expect("菜单栏应显示 View");
+    }
+}
+
+/// 打开水平菜单栏中的 View 菜单并点击指定项。
 fn open_view_item_(app: &mut Headless, label: &str) {
-    app.press("id:main-menu")
-        .expect("应能打开左上角主菜单");
-    app.wait_for("text:View").expect("主菜单应显示 View");
-    app.press("text:View").expect("应能打开 View 子菜单");
+    ensure_menu_bar_(app);
+    app.press("text:View").expect("应能打开 View 菜单");
     app.wait_for(&format!("text:{label}"))
-        .unwrap_or_else(|_| panic!("View 子菜单应显示 {label}"));
+        .unwrap_or_else(|_| panic!("View 菜单应显示 {label}"));
     app.press(&format!("text:{label}"))
         .unwrap_or_else(|_| panic!("应能点击 {label}"));
 }
@@ -584,7 +615,7 @@ fn search_workspace_(label: &str) -> (TempDir_, PathBuf) {
 fn headless_search_tabs_open_result_in_new_tab_() {
     let (_temp, data_dir) = search_workspace_("search_new_tab");
     let mut app = start_app_(data_dir);
-    app.wait_for("text:/已连接/")
+    app.wait_for("text:● 服务")
         .expect("应连接假 cqb_svr");
     open_view_item_(&mut app, "New Search Tab");
     app.wait_for("id:search-input")
@@ -647,7 +678,7 @@ fn headless_search_replace_mode_restores_search_tab_() {
     let (_temp, data_dir) = search_workspace_("search_replace");
     let data_dir_clone = data_dir.clone();
     let mut app = start_app_(data_dir);
-    app.wait_for("text:/已连接/")
+    app.wait_for("text:● 服务")
         .expect("应连接假 cqb_svr");
     open_view_item_(&mut app, "New Search Tab");
     app.wait_for("id:search-input")
@@ -686,23 +717,22 @@ fn headless_search_replace_mode_restores_search_tab_() {
     drop(app);
 }
 
-/// 测试目标：标签词汇表可作为标签移动到另一栏，左栏支持隐藏和拖动调宽。
-/// Test goal: the tag vocabulary tab moves between panes, and the left pane hides and
-/// resizes by dragging.
+/// 测试目标：侧栏用底部常备图标切换文件/历史/服务视图，并可隐藏和拖动调宽。
+/// Test goal: the sidebar switches file/history/server views with permanent bottom icons
+/// and can hide and resize by dragging.
 ///
-/// - 手段：打开带文件树的工作区，打开标签词汇表标签，读取其 x 坐标；点击右栏标签栏的
-///   移至左栏按钮后读取新 x 坐标；再移回右栏；用顶栏“侧栏”按钮隐藏并重新显示左栏；
-///   拖动可调分隔条后读取左栏宽度。
-/// - 判定：标签在右栏时 x 大于左栏宽度、移到左栏后 x 变小，能移回；隐藏后文件树消失、
-///   再显示后恢复；拖动后左栏宽度增大。
-/// - Method: open a workspace with a file tree and the tag vocabulary tab and read its x
-///   coordinate; press the right pane's move-to-left button and read the new x; move it
-///   back; hide and show the left pane with the top-bar button; drag the adjustable handle
-///   and read the left pane width.
-/// - Verdict: the tab starts right of the left pane, moves left and back; hiding removes the
-///   file tree and showing restores it; dragging increases the left pane width.
+/// - 手段：打开带文件树的工作区；依次点击底部的服务、历史与文件图标并等待对应内容出现；
+///   用顶栏“侧栏”按钮隐藏并重新显示左栏；拖动可调分隔条后读取左栏宽度。
+/// - 判定：服务视图显示 WebKit 设置，历史视图显示最近工作区，文件视图显示文件树；左栏
+///   没有前进/后退按钮和 tab 标题；隐藏后文件树消失、再显示后恢复；拖动后左栏宽度增大。
+/// - Method: open a workspace with a file tree; press the bottom server, history and file
+///   icons and wait for their content; hide and show the left pane with the top-bar button;
+///   drag the adjustable handle and read the left pane width.
+/// - Verdict: the server view shows WebKit settings, history shows recent workspaces and the
+///   file view shows the tree; the sidebar has no back/forward buttons or tab title; hiding
+///   removes the tree and showing restores it; dragging increases the width.
 #[test]
-fn headless_moves_tabs_and_resizes_sidebar_() {
+fn headless_sidebar_icon_views_resize_and_hide_() {
     let temp = temp_dir_("panes");
     let base = temp.path_();
     let workspace = base.join("ws_panes");
@@ -722,43 +752,25 @@ fn headless_moves_tabs_and_resizes_sidebar_() {
     let mut app = start_app_(data_dir);
     app.wait_for("text:src").expect("应显示文件树");
 
-    open_view_item_(&mut app, "Tag Vocabulary");
-    app.wait_for("text:标签词汇表")
-        .expect("应显示标签词汇表标签");
-    let before_move = app
-        .screen()
-        .layout("id:tab-2")
-        .expect("应能查询标签布局")
-        .expect("应存在标签")
-        .bounds
-        .origin
-        .x
-        .0;
-    assert!(before_move > 360.0, "标签词汇表默认应在右栏：{before_move}");
-    app.press("id:move-pane-right")
-        .expect("应能把标签移到左栏");
-    let after_move = app
-        .screen()
-        .layout("id:tab-2")
-        .expect("应能查询标签布局")
-        .expect("应存在标签")
-        .bounds
-        .origin
-        .x
-        .0;
-    assert!(after_move < 360.0, "标签词汇表应位于左栏：{after_move}");
-    app.press("id:move-pane-left")
-        .expect("应能把标签移回右栏");
-    let moved_back = app
-        .screen()
-        .layout("id:tab-2")
-        .expect("应能查询标签布局")
-        .expect("应存在标签")
-        .bounds
-        .origin
-        .x
-        .0;
-    assert!(moved_back > 360.0, "标签词汇表应移回右栏：{moved_back}");
+    assert_eq!(
+        app.screen().count("id:nav-back-left").unwrap_or(0usize),
+        0usize,
+        "侧栏不应有后退按钮"
+    );
+    assert_eq!(
+        app.screen().count("id:nav-forward-left").unwrap_or(0usize),
+        0usize,
+        "侧栏不应有前进按钮"
+    );
+
+    app.press("id:sidebar-server").expect("应能打开服务视图");
+    app.wait_for("text:WebKit 兼容模式")
+        .expect("服务视图应显示 WebKit 设置");
+    app.press("id:sidebar-history").expect("应能打开历史视图");
+    app.wait_for("text:最近工作区")
+        .expect("历史视图应显示最近工作区");
+    app.press("id:sidebar-files").expect("应能返回文件视图");
+    app.wait_for("text:src").expect("文件视图应显示文件树");
 
     let width_before = app
         .screen()
@@ -796,4 +808,3 @@ fn headless_moves_tabs_and_resizes_sidebar_() {
     );
     drop(app);
 }
-

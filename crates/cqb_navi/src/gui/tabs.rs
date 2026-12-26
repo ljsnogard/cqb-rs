@@ -87,10 +87,6 @@ impl SearchTab_ {
 /// 标签页显示的内容。
 #[derive(Clone, PartialEq)]
 pub(super) enum TabKind_ {
-    /// 文件树。
-    FileTree,
-    /// 最近工作区。
-    History,
     /// 文档查看。
     Document(DocumentTab_),
     /// 搜索。
@@ -114,8 +110,6 @@ impl Tab_ {
     /// 返回标签栏显示的标题。
     pub(super) fn title_(&self) -> String {
         match &self.kind_ {
-            TabKind_::FileTree => "文件".to_owned(),
-            TabKind_::History => "最近工作区".to_owned(),
             TabKind_::Document(document) => document.title_.as_str().to_owned(),
             TabKind_::Search(search) => {
                 let query = search.query_.trim();

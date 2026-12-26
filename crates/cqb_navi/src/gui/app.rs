@@ -10,7 +10,7 @@ use std::{
 
 use nsh_base::{
     Editor, EditorApi, EditorCommand, TreeEntry, TreeItem, TreeItemPress, alert_dialog, editor,
-    h_resizable, input, menu, menu_item, menu_separator, resizable_panel, submenu, theme, tree,
+    h_resizable, input, menu, menu_item, menu_separator, resizable_panel, theme, tree,
 };
 use nsh_core::{
     desktop::MenuRole,
@@ -114,6 +114,17 @@ enum TagPanelResult_ {
     Gaps(TagGapResult_),
 }
 
+/// 左侧栏当前显示的视图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarView_ {
+    /// 文件树。
+    Files,
+    /// 最近工作区。
+    History,
+    /// 服务、索引与设置。
+    Server,
+}
+
 /// 打开文件时如何放置文档标签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenMode_ {
@@ -166,6 +177,10 @@ struct AppState_ {
     sidebar_visible_: Signal<bool>,
     /// 左栏宽度。
     sidebar_width_: Signal<f32>,
+    /// 左栏当前显示的视图。
+    sidebar_view_: Signal<SidebarView_>,
+    /// 工具栏中的 File/Edit/View/Help 菜单是否展开。
+    menu_bar_visible_: Signal<bool>,
     /// 标签面板当前模式。
     tag_mode_: Signal<TagPanelMode_>,
     /// 标签列表条目。
@@ -246,6 +261,8 @@ fn new_state_() -> AppState_ {
         nav_right_: signal(PaneNav_::default()),
         sidebar_visible_: signal(true),
         sidebar_width_: signal(360.0_f32),
+        sidebar_view_: signal(SidebarView_::History),
+        menu_bar_visible_: signal(false),
         tag_mode_: signal(TagPanelMode_::Pending),
         tag_items_: signal(Vec::<TagItem_>::new()),
         tag_total_: signal(0u64),
@@ -405,11 +422,6 @@ fn active_tab_for_pane_(state: &AppState_, pane: PaneId_) -> Option<Tab_> {
     find_tab_(state, id).filter(|tab| tab.pane_ == pane)
 }
 
-/// 返回当前焦点栏的活动标签页。
-fn active_pane_tab_(state: &AppState_) -> Option<Tab_> {
-    active_tab_for_pane_(state, state.active_pane_.get())
-}
-
 /// 返回指定栏的活动文档。
 fn active_document_(state: &AppState_, pane: PaneId_) -> Option<DocumentTab_> {
     active_tab_for_pane_(state, pane)?
@@ -551,7 +563,7 @@ fn open_history_entry_(state: &AppState_, root: &Path) {
         .get()
         .is_some_and(|workspace| workspace.root_ == root)
     {
-        open_file_tree_tab_(state);
+        show_files_view_(state);
         return;
     }
     open_workspace_(state, root);
@@ -584,18 +596,11 @@ fn open_workspace_(state: &AppState_, path: &Path) {
     state.tabs_.set(Vec::new());
     state.active_left_.set(None);
     state.active_right_.set(None);
-    state.active_pane_.set(PaneId_::Left);
+    state.active_pane_.set(PaneId_::Right);
     state.next_tab_.set(0u64);
     state.nav_left_.set(PaneNav_::default());
     state.nav_right_.set(PaneNav_::default());
-    let file_tree_id = state.next_tab_.get_untracked() + 1u64;
-    state.next_tab_.set(file_tree_id);
-    state.tabs_.set(vec![Tab_ {
-        id_: file_tree_id,
-        pane_: PaneId_::Left,
-        kind_: TabKind_::FileTree,
-    }]);
-    state.active_left_.set(Some(file_tree_id));
+    state.sidebar_view_.set(SidebarView_::Files);
     state.sidebar_visible_.set(true);
     state.tag_mode_.set(TagPanelMode_::Pending);
     state.tag_items_.set(Vec::new());
@@ -1686,51 +1691,6 @@ fn close_tab_(state: &AppState_, id: u64) {
     }
 }
 
-/// 把一个标签移动到另一栏；移动会清空两栏导航历史。
-fn move_active_tab_(state: &AppState_, from: PaneId_) {
-    let Some(active) = active_tab_id_(state, from) else {
-        return;
-    };
-    if find_tab_(state, active).is_none() {
-        return;
-    }
-    let to = from.other_();
-    let mut tabs = state.tabs_.get_untracked();
-    let from_ids: Vec<u64> = tabs
-        .iter()
-        .filter(|tab| tab.pane_ == from)
-        .map(|tab| tab.id_)
-        .collect();
-    let position = from_ids.iter().position(|value| *value == active).unwrap_or(0);
-    let Some(tab_mut) = tabs.iter_mut().find(|tab| tab.id_ == active) else {
-        return;
-    };
-    tab_mut.pane_ = to;
-    state.tabs_.set(tabs);
-    let remaining: Vec<u64> = from_ids
-        .into_iter()
-        .filter(|value| *value != active)
-        .collect();
-    let next_from = if remaining.is_empty() {
-        None
-    } else {
-        Some(remaining[position.min(remaining.len() - 1usize)])
-    };
-    set_active_tab_id_(state, from, next_from);
-    set_active_tab_(state, to, Some(active));
-    state.nav_left_.set(PaneNav_::default());
-    state.nav_right_.set(PaneNav_::default());
-    if to == PaneId_::Left {
-        state.sidebar_visible_.set(true);
-    }
-}
-
-/// 把当前焦点栏的活动标签移动到另一栏。
-fn move_active_pane_tab_(state: &AppState_) {
-    let pane = state.active_pane_.get_untracked();
-    move_active_tab_(state, pane);
-}
-
 /// 打开一个新的搜索标签页。
 fn open_search_tab_(state: &AppState_, pane: PaneId_) {
     if state.workspace_.get_untracked().is_none() {
@@ -1774,69 +1734,32 @@ fn open_vocabulary_tab_(state: &AppState_) {
     request_tag_refresh_(state);
 }
 
-/// 打开或聚焦最近工作区标签页。
-fn open_history_tab_(state: &AppState_) {
-    if let Some(tab) = state
-        .tabs_
-        .get_untracked()
-        .into_iter()
-        .find(|tab| matches!(tab.kind_, TabKind_::History))
-    {
-        if tab.pane_ == PaneId_::Left {
-            state.sidebar_visible_.set(true);
-        }
-        if active_tab_id_(state, tab.pane_) != Some(tab.id_) {
-            let entry = current_nav_entry_(state, tab.pane_);
-            push_nav_entry_(state, tab.pane_, entry);
-            set_active_tab_(state, tab.pane_, Some(tab.id_));
-        } else {
-            state.active_pane_.set(tab.pane_);
-        }
-        return;
-    }
-    let pane = PaneId_::Left;
-    let entry = current_nav_entry_(state, pane);
-    push_nav_entry_(state, pane, entry);
-    add_tab_(state, pane, TabKind_::History);
+/// 切换到最近工作区侧栏视图。
+fn show_history_view_(state: &AppState_) {
+    state.sidebar_view_.set(SidebarView_::History);
+    state.sidebar_visible_.set(true);
 }
 
-/// 打开或聚焦文件树标签页。
-fn open_file_tree_tab_(state: &AppState_) {
+/// 切换到文件树侧栏视图。
+fn show_files_view_(state: &AppState_) {
     if state.workspace_.get_untracked().is_none() {
         set_status_(state, "请先打开工作区");
         return;
     }
-    if let Some(tab) = state
-        .tabs_
-        .get_untracked()
-        .into_iter()
-        .find(|tab| matches!(tab.kind_, TabKind_::FileTree))
-    {
-        if tab.pane_ == PaneId_::Left {
-            state.sidebar_visible_.set(true);
-        }
-        if active_tab_id_(state, tab.pane_) != Some(tab.id_) {
-            let entry = current_nav_entry_(state, tab.pane_);
-            push_nav_entry_(state, tab.pane_, entry);
-            set_active_tab_(state, tab.pane_, Some(tab.id_));
-        } else {
-            state.active_pane_.set(tab.pane_);
-        }
-        return;
-    }
-    let pane = PaneId_::Left;
-    let entry = current_nav_entry_(state, pane);
-    push_nav_entry_(state, pane, entry);
-    add_tab_(state, pane, TabKind_::FileTree);
+    state.sidebar_view_.set(SidebarView_::Files);
+    state.sidebar_visible_.set(true);
 }
 
-/// 切换左栏显示；隐藏时把焦点交回右栏。
+/// 切换到服务侧栏视图。
+fn show_server_view_(state: &AppState_) {
+    state.sidebar_view_.set(SidebarView_::Server);
+    state.sidebar_visible_.set(true);
+}
+
+/// 切换左栏显示。
 fn toggle_sidebar_(state: &AppState_) {
     let visible = !state.sidebar_visible_.get_untracked();
     state.sidebar_visible_.set(visible);
-    if !visible && state.active_pane_.get_untracked() == PaneId_::Left {
-        state.active_pane_.set(PaneId_::Right);
-    }
 }
 
 /// 切换搜索结果的打开模式并持久化。
@@ -2177,7 +2100,7 @@ fn open_initial_workspace_(state: &AppState_) {
     if let Some(path) = initial {
         open_workspace_(state, &path);
     } else {
-        open_history_tab_(state);
+        show_history_view_(state);
     }
 }
 
@@ -2325,29 +2248,6 @@ fn menu_checkable_(
         .child(text(label))
 }
 
-/// 菜单中带箭头的子菜单入口。
-fn menu_submenu_trigger_(label: &'static str) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(4.0))
-        .text_size(px(12.0))
-        .text_color(move || theme().foreground)
-        .app_class("hover:bg-accent focus:bg-accent")
-        .label(label)
-        .role(AccessibilityRole::Menuitem)
-        .child(text(label))
-        .child(
-            text("›")
-                .text_size(px(12.0))
-                .text_color(move || theme().muted_foreground),
-        )
-}
-
 /// 菜单中的分隔线。
 fn menu_separator_() -> impl IntoElement {
     menu_separator()
@@ -2360,13 +2260,14 @@ fn menu_separator_() -> impl IntoElement {
 fn menu_file_(state: AppState_) -> impl IntoElement {
     let open_state = state.clone();
     let recent_state = state;
-    submenu()
-        .trigger(menu_submenu_trigger_("File"))
+    menu()
+        .trigger(menu_bar_trigger_("File"))
+        .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_("Open Folder…", None, move || {
             choose_workspace_(&open_state)
         }))
         .child(menu_action_("Recent Workspaces", None, move || {
-            open_history_tab_(&recent_state)
+            show_history_view_(&recent_state)
         }))
         .child(menu_separator_())
         .child(menu_role_action_("Quit", MenuRole::Quit))
@@ -2380,8 +2281,9 @@ fn menu_edit_(state: AppState_) -> impl IntoElement {
     let copy_disabled = state.clone();
     let select_state = state.clone();
     let select_disabled = state;
-    submenu()
-        .trigger(menu_submenu_trigger_("Edit"))
+    menu()
+        .trigger(menu_bar_trigger_("Edit"))
+        .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_with_(
             "Undo",
             menu_role_shortcut_(MenuRole::Undo),
@@ -2432,14 +2334,13 @@ fn menu_view_(state: AppState_) -> impl IntoElement {
     let vocabulary_disabled = state.clone();
     let tree_state = state.clone();
     let tree_disabled = state.clone();
-    let move_state = state.clone();
-    let move_disabled = state.clone();
     let sidebar_state = state.clone();
     let sidebar_checked = state.clone();
     let search_mode_state = state.clone();
     let search_mode_checked = state.clone();
-    submenu()
-        .trigger(menu_submenu_trigger_("View"))
+    menu()
+        .trigger(menu_bar_trigger_("View"))
+        .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_with_(
             "New Search Tab",
             None,
@@ -2456,13 +2357,7 @@ fn menu_view_(state: AppState_) -> impl IntoElement {
             "File Tree",
             None,
             move || tree_disabled.workspace_.get().is_none(),
-            move || open_file_tree_tab_(&tree_state),
-        ))
-        .child(menu_action_with_(
-            "Move Active Tab to Other Pane",
-            None,
-            move || active_pane_tab_(&move_disabled).is_none(),
-            move || move_active_pane_tab_(&move_state),
+            move || show_files_view_(&tree_state),
         ))
         .child(menu_separator_())
         .child(menu_checkable_(
@@ -2492,40 +2387,87 @@ fn menu_view_(state: AppState_) -> impl IntoElement {
 /// Help 菜单。
 fn menu_help_(state: AppState_) -> impl IntoElement {
     let about_state = state;
-    submenu()
-        .trigger(menu_submenu_trigger_("Help"))
+    menu()
+        .trigger(menu_bar_trigger_("Help"))
+        .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
         .child(menu_action_("About CQB Navi", None, move || {
             show_about_(&about_state)
         }))
 }
 
-/// 顶部左上角的应用菜单按钮。
+/// 顶部左上角的汉堡按钮：切换水平菜单栏的展开状态。
 fn app_menu_(state: AppState_) -> impl IntoElement {
-    menu()
-        .offset(px(4.0))
-        .trigger(
+    let press_state = state;
+    view()
+        .w(px(28.0))
+        .h(px(28.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(5.0))
+        .app_class("hover:bg-accent aria-expanded:bg-accent")
+        .role(AccessibilityRole::Button)
+        .test_id("main-menu")
+        .label("Main menu")
+        .on_press(move || {
+            let visible = !press_state.menu_bar_visible_.get_untracked();
+            press_state.menu_bar_visible_.set(visible);
+        })
+        .child(menu_glyph_())
+}
+
+/// 展开在工具栏中的水平 File/Edit/View/Help 菜单。
+fn menu_bar_(state: AppState_) -> impl IntoElement {
+    let cond_state = state.clone();
+    let file_state = state.clone();
+    let edit_state = state.clone();
+    let view_state = state.clone();
+    let help_state = state;
+    when(
+        move || cond_state.menu_bar_visible_.get(),
+        move || {
+            let file_state = file_state.clone();
+            let edit_state = edit_state.clone();
+            let view_state = view_state.clone();
+            let help_state = help_state.clone();
             view()
-                .w(px(28.0))
-                .h(px(28.0))
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .app_class("hover:bg-accent aria-expanded:bg-accent")
-                .role(AccessibilityRole::Button)
-                .test_id("main-menu")
-                .label("Main menu")
-                .child(menu_glyph_()),
-        )
-        .popup_class("min-w-48 rounded-lg border border-border bg-popover p-1 shadow-lg")
-        .child(menu_file_(state.clone()))
-        .child(menu_edit_(state.clone()))
-        .child(menu_view_(state.clone()))
-        .child(menu_help_(state))
+                .gap_1()
+                .child(menu_file_(file_state))
+                .child(menu_edit_(edit_state))
+                .child(menu_view_(view_state))
+                .child(menu_help_(help_state))
+        },
+    )
+}
+
+/// 水平菜单栏中的顶级菜单触发器。
+fn menu_bar_trigger_(label: &'static str) -> impl IntoElement {
+    let test_id = match label {
+        "File" => "menu-file",
+        "Edit" => "menu-edit",
+        "View" => "menu-view",
+        "Help" => "menu-help",
+        _ => "menu-trigger",
+    };
+    view()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .text_size(px(12.0))
+        .text_color(move || theme().sidebar_foreground)
+        .app_class("hover:bg-accent aria-expanded:bg-accent")
+        .role(AccessibilityRole::Menuitem)
+        .label(label)
+        .test_id(test_id)
+        .child(text(label))
 }
 
 /// 应用顶部栏：菜单按钮、工作区名称与常用入口。
 fn top_bar_(state: AppState_) -> impl IntoElement {
     let title_state = state.clone();
+    let app_menu_state = state.clone();
+    let menu_bar_state = state.clone();
     let search_state = state.clone();
     let vocabulary_state = state.clone();
     let sidebar_state = state.clone();
@@ -2541,9 +2483,11 @@ fn top_bar_(state: AppState_) -> impl IntoElement {
         .text_color(move || theme().sidebar_foreground)
         .border_b(px(1.0))
         .border_color(move || theme().border)
-        .child(app_menu_(state))
+        .child(app_menu_(app_menu_state))
+        .child(menu_bar_(menu_bar_state))
         .child(
             view()
+                .test_id("workspace-name")
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
@@ -2572,24 +2516,6 @@ fn top_bar_(state: AppState_) -> impl IntoElement {
             || "侧栏".to_owned(),
             move || toggle_sidebar_(&sidebar_state),
         ))
-}
-
-/// 左侧栏头部：打开工作区时显示路径、服务状态与索引按钮。
-fn header_(state: AppState_) -> impl IntoElement {
-    let cond_state = state.clone();
-    let body_state = state.clone();
-    when(
-        move || cond_state.workspace_.get().is_some(),
-        move || {
-            view()
-                .flex_none()
-                .flex_col()
-                .p(px(12.0))
-                .border_b(px(1.0))
-                .border_color(move || theme().border)
-                .child(workspace_header_(body_state.clone()))
-        },
-    )
 }
 
 /// 当前工作区的路径、服务状态和索引按钮。
@@ -3449,7 +3375,7 @@ fn footer_(state: AppState_) -> impl IntoElement {
         )
 }
 
-/// 左栏：工作区头部、标签页、底部状态。
+/// 左栏：视图内容与底部常备图标。
 fn left_pane_(state: AppState_) -> impl IntoElement {
     view()
         .w_full()
@@ -3458,10 +3384,166 @@ fn left_pane_(state: AppState_) -> impl IntoElement {
         .flex_col()
         .bg(move || theme().sidebar)
         .text_color(move || theme().sidebar_foreground)
-        .child(header_(state.clone()))
-        .child(pane_tab_bar_(state.clone(), PaneId_::Left))
-        .child(pane_content_(state.clone(), PaneId_::Left))
+        .child(sidebar_content_(state.clone()))
+        .child(sidebar_icon_bar_(state))
+}
+
+/// 左侧栏当前视图的内容。
+fn sidebar_content_(state: AppState_) -> impl IntoElement {
+    let files_cond = state.clone();
+    let files_state = state.clone();
+    let history_cond = state.clone();
+    let history_state = state.clone();
+    let server_cond = state.clone();
+    let server_state = state;
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .flex_col()
+        .child(when(
+            move || files_cond.sidebar_view_.get() == SidebarView_::Files,
+            move || {
+                let files_state = files_state.clone();
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex_col()
+                    .p(px(8.0))
+                    .child(file_tree_(files_state))
+            },
+        ))
+        .child(when(
+            move || history_cond.sidebar_view_.get() == SidebarView_::History,
+            move || history_panel_(history_state.clone()),
+        ))
+        .child(when(
+            move || server_cond.sidebar_view_.get() == SidebarView_::Server,
+            move || server_panel_(server_state.clone()),
+        ))
+}
+
+/// 服务、索引与设置侧栏视图。
+fn server_panel_(state: AppState_) -> impl IntoElement {
+    let header_state = state.clone();
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_col()
+        .child(
+            view()
+                .flex_none()
+                .flex_col()
+                .gap_2()
+                .p(px(12.0))
+                .child(workspace_header_(header_state)),
+        )
         .child(footer_(state))
+}
+
+/// 左侧栏底部常备的文件、历史与服务图标。
+fn sidebar_icon_bar_(state: AppState_) -> impl IntoElement {
+    let files_active = state.clone();
+    let files_press = state.clone();
+    let history_active = state.clone();
+    let history_press = state.clone();
+    let server_active = state.clone();
+    let server_press = state.clone();
+    let server_glyph_state = state.clone();
+    let server_color_state = state;
+    view()
+        .flex_none()
+        .w_full()
+        .h(px(34.0))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px(px(6.0))
+        .border_t(px(1.0))
+        .border_color(move || theme().border)
+        .bg(move || theme().sidebar)
+        .child(
+            view()
+                .flex_none()
+                .h(px(26.0))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .bg(move || {
+                    if files_active.sidebar_view_.get() == SidebarView_::Files {
+                        theme().muted
+                    } else {
+                        theme().sidebar
+                    }
+                })
+                .text_color(move || theme().sidebar_foreground)
+                .role(AccessibilityRole::Button)
+                .label("文件")
+                .test_id("sidebar-files")
+                .on_press(move || show_files_view_(&files_press))
+                .child(text("▤ 文件").text_size(px(11.0))),
+        )
+        .child(
+            view()
+                .flex_none()
+                .h(px(26.0))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .bg(move || {
+                    if history_active.sidebar_view_.get() == SidebarView_::History {
+                        theme().muted
+                    } else {
+                        theme().sidebar
+                    }
+                })
+                .text_color(move || theme().sidebar_foreground)
+                .role(AccessibilityRole::Button)
+                .label("历史")
+                .test_id("sidebar-history")
+                .on_press(move || show_history_view_(&history_press))
+                .child(text("◷ 历史").text_size(px(11.0))),
+        )
+        .child(
+            view()
+                .flex_none()
+                .h(px(26.0))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px(px(8.0))
+                .rounded(px(4.0))
+                .bg(move || {
+                    if server_active.sidebar_view_.get() == SidebarView_::Server {
+                        theme().muted
+                    } else {
+                        theme().sidebar
+                    }
+                })
+                .role(AccessibilityRole::Button)
+                .label("服务")
+                .test_id("sidebar-server")
+                .on_press(move || show_server_view_(&server_press))
+                .child(
+                    text(move || match server_glyph_state.server_.get() {
+                        ServerState_::Connected(health) if health.indexed_ => "● 服务".to_owned(),
+                        ServerState_::Connected(_) => "◐ 服务".to_owned(),
+                        ServerState_::Starting => "◌ 服务".to_owned(),
+                        ServerState_::Failed(_) => "✕ 服务".to_owned(),
+                        ServerState_::Disconnected => "○ 服务".to_owned(),
+                    })
+                    .text_size(px(11.0))
+                    .text_color(move || match server_color_state.server_.get() {
+                        ServerState_::Connected(health) if health.indexed_ => theme().primary,
+                        ServerState_::Failed(_) => theme().destructive,
+                        _ => theme().muted_foreground,
+                    }),
+                ),
+        )
 }
 
 /// 右栏：标签页与内容区。
@@ -3528,49 +3610,7 @@ fn pane_nav_button_(state: &AppState_, pane: PaneId_, back: bool) -> impl IntoEl
         .child(text(label).text_size(px(14.0)))
 }
 
-/// 一栏标签栏末尾的“移到另一栏”按钮。
-fn pane_move_button_(state: &AppState_, pane: PaneId_) -> impl IntoElement {
-    let enabled_state = state.clone();
-    let press_state = state.clone();
-    let target = pane.other_();
-    let label = if target == PaneId_::Left { "←" } else { "→" };
-    let aria = if target == PaneId_::Left {
-        "移至左栏"
-    } else {
-        "移至右栏"
-    };
-    let test_id = if pane == PaneId_::Left {
-        "move-pane-left"
-    } else {
-        "move-pane-right"
-    };
-    view()
-        .flex_none()
-        .w(px(26.0))
-        .h(px(26.0))
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .text_color(move || theme().muted_foreground)
-        .opacity(move || {
-            if active_tab_id_(&enabled_state, pane).is_some() {
-                1.0_f32
-            } else {
-                0.35_f32
-            }
-        })
-        .role(AccessibilityRole::Button)
-        .label(aria)
-        .test_id(test_id)
-        .on_press(move || {
-            if active_tab_id_(&press_state, pane).is_some() {
-                move_active_tab_(&press_state, pane);
-            }
-        })
-        .child(text(label).text_size(px(14.0)))
-}
-
-/// 一栏的标签栏：前进/后退、标签列表与移到另一栏按钮。
+/// 一栏的标签栏：前进/后退与标签列表。
 fn pane_tab_bar_(state: AppState_, pane: PaneId_) -> impl IntoElement {
     let tabs_state = state.clone();
     let row_state = state.clone();
@@ -3638,15 +3678,10 @@ fn pane_tab_bar_(state: AppState_, pane: PaneId_) -> impl IntoElement {
                     },
                 ))),
         )
-        .child(pane_move_button_(&state, pane))
 }
 
 /// 一栏当前活动标签的内容。
 fn pane_content_(state: AppState_, pane: PaneId_) -> impl IntoElement {
-    let tree_cond_state = state.clone();
-    let tree_state = state.clone();
-    let history_cond_state = state.clone();
-    let history_state = state.clone();
     let search_cond_state = state.clone();
     let search_state = state.clone();
     let vocabulary_cond_state = state.clone();
@@ -3662,28 +3697,6 @@ fn pane_content_(state: AppState_, pane: PaneId_) -> impl IntoElement {
         .min_h(px(0.0))
         .min_w(px(0.0))
         .flex_col()
-        .child(when(
-            move || {
-                active_tab_for_pane_(&tree_cond_state, pane)
-                    .is_some_and(|tab| matches!(tab.kind_, TabKind_::FileTree))
-            },
-            move || {
-                let tree_state = tree_state.clone();
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .flex_col()
-                    .p(px(8.0))
-                    .child(file_tree_(tree_state))
-            },
-        ))
-        .child(when(
-            move || {
-                active_tab_for_pane_(&history_cond_state, pane)
-                    .is_some_and(|tab| matches!(tab.kind_, TabKind_::History))
-            },
-            move || history_panel_(history_state.clone()),
-        ))
         .child(when(
             move || {
                 active_tab_for_pane_(&search_cond_state, pane)

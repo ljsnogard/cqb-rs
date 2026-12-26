@@ -1,0 +1,269 @@
+//! cqb_svr 的异步分析任务状态与 worker 调度。
+//!
+//! 任务状态中的自有字符串、任务表 `BTreeMap`、共享 `Arc` 与取消标记使用泛型
+//! allocator `A` 分配；`std::path::PathBuf`、`std::sync::mpsc` 内部节点、
+//! `std::thread` 与 `serde_json::Value` 仍由 `Global` 承接，属于已记录的边界。
+
+use core::alloc::AllocatorClone;
+use std::{
+    alloc::Global,
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64},
+        mpsc,
+    },
+    thread,
+};
+
+use abs_str::String as AbsString;
+use axum::{http::StatusCode, response::Response};
+use serde_json::{Value, json};
+
+use cqb_http::server::{error_response, json_response};
+
+use crate::analysis_task::run_analysis_task_;
+
+/// 分析任务表：共享 `Arc` 包住按任务 ID 索引的 `BTreeMap`。
+pub(super) type JobsMap_<A> = Arc<Mutex<BTreeMap<AbsString<A>, JobState_<A>, A>>, A>;
+
+/// 异步分析任务状态。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
+#[derive(Clone)]
+pub(super) struct JobState_<A: AllocatorClone = Global> {
+    pub(super) job_id_: AbsString<A>,
+    pub(super) status_: AbsString<A>,
+    pub(super) progress_: u8,
+    pub(super) revision_: Option<AbsString<A>>,
+    pub(super) version_id_: u64,
+    pub(super) params_hash_: AbsString<A>,
+    pub(super) algorithm_version_: AbsString<A>,
+    pub(super) cached_: bool,
+    pub(super) error_: Option<AbsString<A>>,
+    pub(super) created_at_: u64,
+    pub(super) started_at_: Option<u64>,
+    pub(super) finished_at_: Option<u64>,
+    pub(super) json_path_: AbsString<A>,
+    pub(super) sarif_path_: AbsString<A>,
+    pub(super) cancel_: Arc<AtomicBool, A>,
+}
+
+/// 发往分析 worker 的任务。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
+pub(super) struct JobTask_<A: AllocatorClone = Global> {
+    pub(super) job_id_: AbsString<A>,
+    pub(super) version_id_: u64,
+    pub(super) params_path_: PathBuf,
+    pub(super) contract_path_: Option<PathBuf>,
+    pub(super) cancel_: Arc<AtomicBool, A>,
+    pub(super) json_path_: PathBuf,
+    pub(super) sarif_path_: PathBuf,
+    pub(super) socket_: PathBuf,
+    pub(super) cqb_graph_: PathBuf,
+}
+
+/// 分析任务管理器。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
+#[derive(Clone)]
+pub(super) struct AnalysisJobs_<A: AllocatorClone = Global> {
+    pub(super) inner_: Arc<AnalysisJobsInner_<A>, A>,
+}
+
+/// 分析任务管理器共享状态。
+///
+/// @ability serve
+/// @domain service
+/// @layer service_layer
+pub(super) struct AnalysisJobsInner_<A: AllocatorClone = Global> {
+    pub(super) jobs_: JobsMap_<A>,
+    pub(super) next_id_: AtomicU64,
+    pub(super) sender_: Mutex<mpsc::Sender<JobTask_<A>>>,
+    pub(super) analysis_dir_: PathBuf,
+    pub(super) socket_: PathBuf,
+    pub(super) cqb_graph_: PathBuf,
+    pub(super) alloc_: A,
+}
+
+/// 创建任务管理器的薄包装，供入口以统一的自由函数名调用（避免泛型关联函数在
+/// rustqual 调用图里与父类型名失配）。
+pub(super) fn new_jobs_<A>(
+    analysis_dir_: PathBuf,
+    socket_: PathBuf,
+    cqb_graph_: PathBuf,
+    alloc_: A,
+) -> AnalysisJobs_<A>
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    AnalysisJobs_::new_(analysis_dir_, socket_, cqb_graph_, alloc_)
+}
+
+impl<A> AnalysisJobs_<A>
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    /// 创建任务管理器并启动独立分析 worker 线程。
+    pub(super) fn new_(
+        analysis_dir_: PathBuf,
+        socket_: PathBuf,
+        cqb_graph_: PathBuf,
+        alloc_: A,
+    ) -> Self {
+        let (sender, receiver) = mpsc::channel::<JobTask_<A>>();
+        let jobs: JobsMap_<A> = Arc::new_in(
+            Mutex::new(BTreeMap::new_in(A::clone(&alloc_))),
+            A::clone(&alloc_),
+        );
+        let worker_jobs = Arc::clone(&jobs);
+        let worker_alloc = A::clone(&alloc_);
+        let _ = thread::Builder::new()
+            .name("cqb-analysis".to_string())
+            .spawn(move || {
+                while let Ok(task) = receiver.recv() {
+                    run_analysis_task_(&task, &worker_jobs, &worker_alloc);
+                }
+            });
+        let inner_alloc = A::clone(&alloc_);
+        Self {
+            inner_: Arc::new_in(
+                AnalysisJobsInner_ {
+                    jobs_: jobs,
+                    next_id_: AtomicU64::new(0),
+                    sender_: Mutex::new(sender),
+                    analysis_dir_,
+                    socket_,
+                    cqb_graph_,
+                    alloc_,
+                },
+                inner_alloc,
+            ),
+        }
+    }
+}
+
+/// 更新任务状态。
+pub(super) fn update_job_<A>(
+    jobs_: &JobsMap_<A>,
+    job_id_: &str,
+    update_: impl FnOnce(&mut JobState_<A>),
+) where
+    A: AllocatorClone,
+{
+    if let Ok(mut map) = jobs_.lock()
+        && let Some(state) = map.get_mut(job_id_)
+    {
+        update_(state);
+    }
+}
+
+/// 把任务状态编码为 JSON 值。
+pub(super) fn job_value_<A: AllocatorClone>(state_: &JobState_<A>) -> Value {
+    json!({
+        "job_id": state_.job_id_.as_str(),
+        "status": state_.status_.as_str(),
+        "progress": state_.progress_,
+        "revision": state_.revision_.as_ref().map(|value| value.as_str()),
+        "version_id": state_.version_id_,
+        "params_hash": state_.params_hash_.as_str(),
+        "algorithm_version": state_.algorithm_version_.as_str(),
+        "cached": state_.cached_,
+        "error": state_.error_.as_ref().map(|value| value.as_str()),
+        "created_at": state_.created_at_,
+        "started_at": state_.started_at_,
+        "finished_at": state_.finished_at_,
+    })
+}
+
+/// 向客户端返回任务 JSON。
+pub(super) fn job_response_<A: AllocatorClone>(
+    status: StatusCode,
+    state_: &JobState_<A>,
+) -> Response {
+    match serde_json::to_vec(&job_value_(state_)) {
+        Ok(body) => json_response(status, body),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    use axum::http::header::CONTENT_TYPE;
+
+    /// 构造一个测试用任务状态。
+    fn sample_job_() -> JobState_<Global> {
+        JobState_ {
+            job_id_: AbsString::from_str_in("job-1", Global),
+            status_: AbsString::from_str_in("succeeded", Global),
+            progress_: 100u8,
+            revision_: Some(AbsString::from_str_in("v1", Global)),
+            version_id_: 3u64,
+            params_hash_: AbsString::from_str_in("hash", Global),
+            algorithm_version_: AbsString::from_str_in("cqb-analysis/1", Global),
+            cached_: true,
+            error_: None,
+            created_at_: 1u64,
+            started_at_: Some(2u64),
+            finished_at_: Some(3u64),
+            json_path_: AbsString::from_str_in("/tmp/report.json", Global),
+            sarif_path_: AbsString::from_str_in("/tmp/report.sarif", Global),
+            cancel_: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 测试目标：任务状态编码为 JSON 值，响应携带状态码与 JSON 头。
+    /// Test goal: job state encodes to a JSON value and the response carries the status code
+    /// and JSON content type.
+    ///
+    /// - 手段：用固定 `JobState_` 调用 `job_value_` 与 `job_response_`。
+    /// - 判定：JSON 字段值匹配；响应状态为 200 且 `Content-Type` 存在。
+    /// - Method: call `job_value_` and `job_response_` with a fixed `JobState_`.
+    /// - Verdict: JSON fields match; the response status is 200 and `Content-Type` is present.
+    #[test]
+    fn job_value_and_response_encode_state_() {
+        let state = sample_job_();
+        let value = job_value_(&state);
+        assert_eq!(value["job_id"], "job-1");
+        assert_eq!(value["status"], "succeeded");
+        assert_eq!(value["revision"], "v1");
+        assert_eq!(value["version_id"], 3);
+        assert_eq!(value["cached"], true);
+        assert!(value["error"].is_null());
+        let response = job_response_(StatusCode::OK, &state);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(CONTENT_TYPE).is_some());
+    }
+
+    /// 测试目标：任务管理器可通过薄包装构造并共享空任务表。
+    /// Test goal: the job manager can be constructed through the wrapper and shares an empty
+    /// job table.
+    ///
+    /// - 手段：调用 `new_jobs_` 构造管理器并锁住任务表读取长度。
+    /// - 判定：构造成功，任务表为空。
+    /// - Method: call `new_jobs_` to construct the manager and lock the job table to read its
+    ///   length.
+    /// - Verdict: construction succeeds and the job table is empty.
+    #[test]
+    fn new_jobs_creates_empty_manager_() {
+        let jobs = new_jobs_(
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            Global,
+        );
+        let map = jobs.inner_.jobs_.lock().expect("任务表锁应可用");
+        assert_eq!(map.len(), 0usize);
+    }
+}

@@ -296,3 +296,42 @@ impl serde::Serialize for FieldSpec {
         state.end()
     }
 }
+
+#[cfg(test)]
+mod tests_ {
+    use super::*;
+
+    /// 测试目标：紧凑 JSON schema 输出可解析并包含全部字段定义。
+    /// Test goal: the compact JSON schema output parses and contains every field definition.
+    ///
+    /// - 手段：调用 `schema_json_pretty` 并用 `serde_json::from_str` 解析。
+    /// - 判定：解析成功，`fields` 数组长度等于 `FIELDS.len()`，且包含 `kind` 与 `rev` 字段。
+    /// - Method: call `schema_json_pretty` and parse it with `serde_json::from_str`.
+    /// - Verdict: parsing succeeds, `fields` has `FIELDS.len()` entries and includes `kind`
+    ///   and `rev`.
+    #[test]
+    fn schema_json_pretty_lists_fields_() {
+        let text = schema_json_pretty();
+        let value: serde_json::Value = serde_json::from_str(&text).expect("schema 应为合法 JSON");
+        let fields = value["fields"].as_array().expect("fields 应为数组");
+        assert_eq!(fields.len(), FIELDS.len());
+        assert!(fields.iter().any(|field| field["name"] == "kind"));
+        assert!(fields.iter().any(|field| field["name"] == "rev"));
+    }
+
+    /// 测试目标：文本 schema 列出每个字段名与语法说明。
+    /// Test goal: the text schema lists every field name and the syntax note.
+    ///
+    /// - 手段：调用 `schema_text` 并把结果与 `FIELDS` 中每个字段名拼接后的 `name:` 比较。
+    /// - 判定：输出包含语法说明以及所有字段名。
+    /// - Method: call `schema_text` and compare the result against each `name:` in `FIELDS`.
+    /// - Verdict: the output contains the syntax note and every field name.
+    #[test]
+    fn schema_text_lists_all_fields_() {
+        let text = schema_text();
+        assert!(text.contains("语法："));
+        for field in FIELDS {
+            assert!(text.contains(&format!("{}:", field.name)), "缺少字段 {}", field.name);
+        }
+    }
+}

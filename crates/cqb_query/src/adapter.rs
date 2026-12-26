@@ -229,22 +229,7 @@ impl<A: Allocator + Clone> Adapter_<A> {
         let (raw_value, prefix) = split_prefix_(literal);
         let value = raw_value.trim();
         if field_name == "rev" {
-            if prefix {
-                return Err(QueryError::new("rev 字段不支持前缀匹配"));
-            }
-            if !is_valid_revision_(value) {
-                return Err(QueryError::new(
-                    "rev 需要提交号（十六进制）或 cidb 版本号 v<编号>",
-                )
-                .with_candidates(core::iter::once("<commit>".to_string())));
-            }
-            if let Some(existing) = &self.revision_
-                && existing != value
-            {
-                return Err(QueryError::new("查询只能指定一个 rev 值"));
-            }
-            self.revision_ = Some(value.to_string());
-            return Ok(None);
+            return self.convert_rev_(value, prefix);
         }
         let Some(field) = QueryField::parse_name(field_name) else {
             let mut candidates = crate::schema::field_names()
@@ -263,155 +248,179 @@ impl<A: Allocator + Clone> Adapter_<A> {
             )));
         }
         match field {
-            QueryField::Kind => {
-                if prefix {
-                    return Err(QueryError::new("kind 字段不支持前缀匹配"));
-                }
-                let Some(kind) = DeclKind::parse_name(value) else {
-                    let spec = FIELDS
-                        .iter()
-                        .find(|spec| spec.name == "kind")
-                        .expect("schema 应包含 kind 字段");
-                    return Err(QueryError::new(format!(
-                        "未知符号种类：{value}"
-                    ))
-                    .with_candidates(
-                        spec.values.iter().map(|value| value.to_string()),
-                    ));
-                };
-                let index = self.push_(QueryExpr::Field {
-                    field: QueryField::Kind,
-                    value: self.string_(kind.name()),
-                    prefix: false,
-                })?;
-                Ok(Some(index))
-            }
-            QueryField::Tag => {
-                if prefix {
-                    return Err(QueryError::new("tag 字段不支持前缀匹配"));
-                }
-                let Some(filter) = parse_tag_filter(value) else {
-                    let spec = FIELDS
-                        .iter()
-                        .find(|spec| spec.name == "tag")
-                        .expect("schema 应包含 tag 字段");
-                    return Err(QueryError::new(format!(
-                        "非法标签：{value}"
-                    ))
-                    .with_candidates(
-                        spec.examples.iter().map(|value| value.to_string()),
-                    ));
-                };
-                let mut canonical = self.string_("@");
-                canonical.push_str(filter.meta.meta_tag_name());
-                if let Some(label) = filter.label {
-                    canonical.push(' ');
-                    canonical.push_str(label);
-                }
-                let index = self.push_(QueryExpr::Field {
-                    field: QueryField::Tag,
-                    value: canonical,
-                    prefix: false,
-                })?;
-                Ok(Some(index))
-            }
-            QueryField::Resolution => {
-                if prefix {
-                    return Err(QueryError::new("resolution 字段不支持前缀匹配"));
-                }
-                let Some(resolution) = RelationResolution::parse_name(value) else {
-                    let spec = FIELDS
-                        .iter()
-                        .find(|spec| spec.name == "resolution")
-                        .expect("schema 应包含 resolution 字段");
-                    return Err(QueryError::new(format!(
-                        "未知关系解析状态：{value}"
-                    ))
-                    .with_candidates(
-                        spec.values.iter().map(|value| value.to_string()),
-                    ));
-                };
-                let index = self.push_(QueryExpr::Field {
-                    field: QueryField::Resolution,
-                    value: self.string_(resolution.name()),
-                    prefix: false,
-                })?;
-                Ok(Some(index))
-            }
-            QueryField::External => {
-                if prefix {
-                    return Err(QueryError::new("external 字段不支持前缀匹配"));
-                }
-                if !matches!(value, "true" | "false") {
-                    let spec = FIELDS
-                        .iter()
-                        .find(|spec| spec.name == "external")
-                        .expect("schema 应包含 external 字段");
-                    return Err(QueryError::new(format!(
-                        "external 字段只接受 true/false：{value}"
-                    ))
-                    .with_candidates(
-                        spec.values.iter().map(|value| value.to_string()),
-                    ));
-                }
-                let index = self.push_(QueryExpr::Field {
-                    field: QueryField::External,
-                    value: self.string_(value),
-                    prefix: false,
-                })?;
-                Ok(Some(index))
-            }
-            QueryField::RelationKind => {
-                if prefix {
-                    return Err(QueryError::new("relation-kind 字段不支持前缀匹配"));
-                }
-                let Some(kind) = RelationKind::parse_name(value) else {
-                    let spec = FIELDS
-                        .iter()
-                        .find(|spec| spec.name == "relation-kind")
-                        .expect("schema 应包含 relation-kind 字段");
-                    return Err(QueryError::new(format!(
-                        "未知关系种类：{value}"
-                    ))
-                    .with_candidates(
-                        spec.values.iter().map(|value| value.to_string()),
-                    ));
-                };
-                let index = self.push_(QueryExpr::Field {
-                    field: QueryField::RelationKind,
-                    value: self.string_(kind.name()),
-                    prefix: false,
-                })?;
-                Ok(Some(index))
-            }
-            QueryField::Name
-            | QueryField::Path
-            | QueryField::Crate
-            | QueryField::Module
-            | QueryField::File
-            | QueryField::References
-            | QueryField::ReferencedBy
-            | QueryField::Calls
-            | QueryField::CalledBy
-            | QueryField::Implements
-            | QueryField::ImplementedBy
-            | QueryField::Contains
-            | QueryField::ContainedBy
-            | QueryField::Depends
-            | QueryField::DependedBy
-            | QueryField::Nests
-            | QueryField::NestedBy
-            | QueryField::ExternalDepends
-            | QueryField::ExternalDependedBy => {
-                let index = self.push_(QueryExpr::Field {
-                    field,
-                    value: self.string_(value),
-                    prefix,
-                })?;
-                Ok(Some(index))
-            }
+            QueryField::Kind => self.convert_kind_(value, prefix),
+            QueryField::Tag => self.convert_tag_(value, prefix),
+            QueryField::Resolution => self.convert_resolution_(value, prefix),
+            QueryField::External => self.convert_external_(value, prefix),
+            QueryField::RelationKind => self.convert_relation_kind_(value, prefix),
+            _ => self.convert_generic_field_(field, value, prefix),
         }
     }
+
+    /// 转换 `rev` 字段；它不产生过滤节点，只记录目标版本。
+    fn convert_rev_(
+        &mut self,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        if prefix {
+            return Err(QueryError::new("rev 字段不支持前缀匹配"));
+        }
+        if !is_valid_revision_(value) {
+            return Err(QueryError::new(
+                "rev 需要提交号（十六进制）或 cidb 版本号 v<编号>",
+            )
+            .with_candidates(core::iter::once("<commit>".to_string())));
+        }
+        if let Some(existing) = &self.revision_
+            && existing != value
+        {
+            return Err(QueryError::new("查询只能指定一个 rev 值"));
+        }
+        self.revision_ = Some(value.to_string());
+        Ok(None)
+    }
+
+    /// 转换 `kind` 字段。
+    fn convert_kind_(
+        &mut self,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        if prefix {
+            return Err(QueryError::new("kind 字段不支持前缀匹配"));
+        }
+        let Some(kind) = DeclKind::parse_name(value) else {
+            let spec = field_spec_("kind");
+            return Err(QueryError::new(format!("未知符号种类：{value}"))
+                .with_candidates(spec.values.iter().map(|value| value.to_string())));
+        };
+        let index = self.push_(QueryExpr::Field {
+            field: QueryField::Kind,
+            value: self.string_(kind.name()),
+            prefix: false,
+        })?;
+        Ok(Some(index))
+    }
+
+    /// 转换 `tag` 字段。
+    fn convert_tag_(
+        &mut self,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        if prefix {
+            return Err(QueryError::new("tag 字段不支持前缀匹配"));
+        }
+        let Some(filter) = parse_tag_filter(value) else {
+            let spec = field_spec_("tag");
+            return Err(QueryError::new(format!("非法标签：{value}"))
+                .with_candidates(spec.examples.iter().map(|value| value.to_string())));
+        };
+        let mut canonical = self.string_("@");
+        canonical.push_str(filter.meta.meta_tag_name());
+        if let Some(label) = filter.label {
+            canonical.push(' ');
+            canonical.push_str(label);
+        }
+        let index = self.push_(QueryExpr::Field {
+            field: QueryField::Tag,
+            value: canonical,
+            prefix: false,
+        })?;
+        Ok(Some(index))
+    }
+
+    /// 转换 `resolution` 字段。
+    fn convert_resolution_(
+        &mut self,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        if prefix {
+            return Err(QueryError::new("resolution 字段不支持前缀匹配"));
+        }
+        let Some(resolution) = RelationResolution::parse_name(value) else {
+            let spec = field_spec_("resolution");
+            return Err(QueryError::new(format!("未知关系解析状态：{value}"))
+                .with_candidates(spec.values.iter().map(|value| value.to_string())));
+        };
+        let index = self.push_(QueryExpr::Field {
+            field: QueryField::Resolution,
+            value: self.string_(resolution.name()),
+            prefix: false,
+        })?;
+        Ok(Some(index))
+    }
+
+    /// 转换 `external` 字段。
+    fn convert_external_(
+        &mut self,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        if prefix {
+            return Err(QueryError::new("external 字段不支持前缀匹配"));
+        }
+        if !matches!(value, "true" | "false") {
+            let spec = field_spec_("external");
+            return Err(
+                QueryError::new(format!("external 字段只接受 true/false：{value}"))
+                    .with_candidates(spec.values.iter().map(|value| value.to_string())),
+            );
+        }
+        let index = self.push_(QueryExpr::Field {
+            field: QueryField::External,
+            value: self.string_(value),
+            prefix: false,
+        })?;
+        Ok(Some(index))
+    }
+
+    /// 转换 `relation-kind` 字段。
+    fn convert_relation_kind_(
+        &mut self,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        if prefix {
+            return Err(QueryError::new("relation-kind 字段不支持前缀匹配"));
+        }
+        let Some(kind) = RelationKind::parse_name(value) else {
+            let spec = field_spec_("relation-kind");
+            return Err(QueryError::new(format!("未知关系种类：{value}"))
+                .with_candidates(spec.values.iter().map(|value| value.to_string())));
+        };
+        let index = self.push_(QueryExpr::Field {
+            field: QueryField::RelationKind,
+            value: self.string_(kind.name()),
+            prefix: false,
+        })?;
+        Ok(Some(index))
+    }
+
+    /// 转换自由文本/关系字段。
+    fn convert_generic_field_(
+        &mut self,
+        field: QueryField,
+        value: &str,
+        prefix: bool,
+    ) -> Result<Option<u32>, QueryError> {
+        let index = self.push_(QueryExpr::Field {
+            field,
+            value: self.string_(value),
+            prefix,
+        })?;
+        Ok(Some(index))
+    }
+}
+
+/// 返回 schema 中指定字段的说明。
+fn field_spec_(name: &str) -> &'static crate::schema::FieldSpec {
+    FIELDS
+        .iter()
+        .find(|spec| spec.name == name)
+        .expect("schema 应包含字段")
 }
 
 /// 拆出前缀匹配标记；未加引号的词尾 `*` 也按前缀处理。

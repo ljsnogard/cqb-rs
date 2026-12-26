@@ -14,6 +14,11 @@ cargo build -p cqb_navi
 ./target/debug/cqb_navi --socket .cqb/cqb_svr.http.uds --output type-graph.svg
 ```
 
+CLI 集成测试检查 `--help` 列出全部 12 个无头选项，以及非法参数以非零退出码失败。在小型
+工作区对 `cqb_graph` 与 `cqb_navi` 使用相同参数（覆盖 architecture/radial、color-by、
+cluster scc/component、`--rev`、`--no-svg` 与 `--format both`）生成的 SVG/JSON/SARIF
+文件做过字节比较，结果一致且退出码相同。
+
 GUI（Linux；需要 GTK 4.14+ 与 WebKitGTK 6.0；nsh 锁定为 0.11.0）：
 
 ```bash

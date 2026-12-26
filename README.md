@@ -82,15 +82,16 @@ SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate 
 cargo run -p cqb_navi --features gui -- --gui [DIR]
 ```
 
-界面提供顶部左上角默认收起的 `File`/`Edit`/`View`/`Help` 应用菜单（打开目录与最近
-工作区入口在 `File` 中）、左右两栏各自可移动的标签页（文件树、最近工作区、文档、
-搜索、标签词汇表）、标签栏左侧的前进/后退历史、可隐藏且可拖动调宽的左栏、遵循
-`.gitignore` 的懒加载文件树、向 `cqb_svr /query` 提交的多搜索标签、只读查看器
-（Rust 高亮、纯文本、二进制占位、WebView SVG 视口），以及服务/索引状态和增量/全量
-索引按钮。搜索结果的打开行为由 `settings.json` 的 `search_results_new_tab`（默认 true）
-控制：新开标签或在当前搜索标签中替换为文档；`View → Tag Vocabulary` 打开标签词汇表
-标签，可查看唯一用户标签词汇表与锁定状态、锁定/解锁、批准/删除标签、查看出现位置，
-并通过 `cqb_svr` 查找缺少 `@ability/@domain/@layer` 的类型与函数。
+界面提供顶部左上角汉堡按钮展开/收起的水平 `File`/`Edit`/`View`/`Help` 菜单栏（与
+工作区名称同行；打开目录与最近工作区入口在 `File` 中）、左侧栏底部常备的“文件/
+历史/服务”图标视图（文件树遵循 `.gitignore` 并懒加载；服务图标反映 `cqb_svr` 连接
+状态并提供索引按钮）、右侧标签页（文档、向 `cqb_svr /query` 提交的多搜索标签、标签
+词汇表）及标签列表左侧的前进/后退历史。左栏可隐藏且可拖动调宽；只读查看器支持 Rust
+高亮、纯文本、二进制占位与 WebView SVG 视口。搜索结果的打开行为由 `settings.json`
+的 `search_results_new_tab`（默认 true）控制：新开标签或在当前搜索标签中替换为文档；
+`View → Tag Vocabulary` 打开标签词汇表标签，可查看唯一用户标签词汇表与锁定状态、
+锁定/解锁、批准/删除标签、查看出现位置，并通过 `cqb_svr` 查找缺少
+`@ability/@domain/@layer` 的类型与函数。侧栏没有前进/后退与标签标题。
 未运行服务时可提示启动并托管；托管服务以
 `cqb_svr --no-initial-scan` 启动，初始/增量/全量扫描由 `cqb_navi` 启动并清理
 `rs_scan --once`。详细行为、WebKit 兼容模式开关、数据文件位置与限制见

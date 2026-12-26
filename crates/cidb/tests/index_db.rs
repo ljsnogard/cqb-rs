@@ -1,6 +1,6 @@
 //! cidb 集成测试：快照/增量应用、FTS 查询、关系、历史与版本差异。
 
-use std::alloc::Global;
+use std::{alloc::Global, collections::BTreeSet};
 
 use abs_str::String as AbsString;
 use cidb::IndexDb;
@@ -9,8 +9,9 @@ use cqb_core::{
         CheckStatus, DeclKind, DepsRequest, HistoryChange, HistoryRequest, QueryExpr, QueryField,
         QueryResult, QuerySpec, RelationDirection, RelationKind, RelationQuery, RelationResolution,
         RelationSnapshot, RelationTarget, Snapshot, SourcePos, SourceSpan, SymbolSnapshot, TagAction,
-        TagGapRequest, TagKind, TagListRequest, TagOccurrence, TagReviewRequest, TagStatus, TextRange,
-        VersionMeta, delta_from_snapshots,
+        TagGapRequest, TagKind, TagListRequest, TagOccurrence, TagOccurrenceRequest,
+        TagReviewRequest, TagStatus, TagVocabularyLockRequest, TextRange, VersionMeta,
+        delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -84,17 +85,26 @@ fn symbol_(
     }
 }
 
-/// 批准快照中的全部标签，便于验证有效标签查询。
-fn approve_tags_(db: &IndexDb, snapshot: &Snapshot) {
+/// 批准快照中出现的全部用户标签，便于验证有效标签查询；元标签无需批准。
+fn approve_user_tags_(db: &IndexDb, snapshot: &Snapshot) {
+    let mut seen = BTreeSet::new();
     for symbol in &snapshot.symbols {
         for tag in &symbol.tags {
+            if tag.kind != TagKind::User {
+                continue;
+            }
+            let Some(label) = tag.label.as_ref() else {
+                continue;
+            };
+            if !seen.insert((tag.meta, label.as_str().to_string())) {
+                continue;
+            }
             db.tag_review(TagReviewRequest {
-                revision: None,
-                symbol: symbol.id.clone(),
-                tag: tag.clone(),
+                meta: tag.meta,
+                label: label.clone(),
                 action: TagAction::Approve,
             })
-            .expect("批准标签应成功");
+            .expect("批准用户标签应成功");
         }
     }
 }
@@ -217,7 +227,7 @@ fn apply_snapshot_and_query_() {
     let snapshot = snapshot_one_();
     let response = db.apply_snapshot(snapshot.clone()).expect("应用快照应成功");
     assert_eq!(response.symbols, 3u64);
-    approve_tags_(&db, &snapshot);
+    approve_user_tags_(&db, &snapshot);
     assert_eq!(response.relations, 1u64);
     assert_eq!(response.version.id, 1u64);
 
@@ -319,7 +329,7 @@ fn delta_history_and_diff_() {
     let db = IndexDb::open_in_memory().expect("打开内存数据库应成功");
     let first = snapshot_one_();
     db.apply_snapshot(first.clone()).expect("应用首个快照应成功");
-    approve_tags_(&db, &first);
+    approve_user_tags_(&db, &first);
 
     let mut second = snapshot_one_();
     second.meta = meta_("commit2");
@@ -349,7 +359,7 @@ fn delta_history_and_diff_() {
     let response = db.apply_delta(delta.clone()).expect("应用增量应成功");
     assert_eq!(response.symbols, 4u64);
     assert_eq!(response.version.id, 2u64);
-    approve_tags_(&db, &second);
+    approve_user_tags_(&db, &second);
 
     let current = db
         .search(field_spec_(QueryField::Tag, "@role::operate"))
@@ -391,59 +401,81 @@ fn delta_history_and_diff_() {
     assert!(db.apply_delta(wrong).is_err(), "错误基线应被拒绝");
 }
 
-/// 测试目标：扫描标签默认待审，批准/锁定/删除后的有效标签行为符合约定。
-/// Test goal: scanned tags start pending and approve/lock/delete follow the effective-tag rules.
+/// 测试目标：用户标签词汇表唯一，按词汇表批准全部出现，并支持锁定、解锁与删除。
+/// Test goal: the user-tag vocabulary is unique, approving a vocabulary entry approves all
+/// occurrences, and locking, unlocking and deletion follow the vocabulary rules.
 ///
-/// - 手段：应用带 ability/domain/layer 标签的快照，确认标签不可查询且列表全部为待审；批准
-///   ability、锁定 domain 后查询与符号标签；再应用不带标签的新版本；最后删除锁定标签。
-/// - 判定：待审标签不命中查询；批准需当前版本仍有原始标签，锁定在标签消失后仍生效并出现在
-///   符号标签与锁定列表中，删除后当前与历史版本都不再命中。
-/// - Method: apply a snapshot with ability/domain/layer tags and confirm they are not
-///   queryable and all list as pending; approve ability, lock domain, inspect queries and
-///   symbol tags; apply a newer version without tags; finally delete the locked tag.
-/// - Verdict: pending tags never match; approved tags require a raw occurrence while locked
-///   tags survive removal and appear in symbol tags and the locked list; after deletion
-///   neither current nor historical queries match.
+/// - 手段：应用含两个符号、同一 ability 用户标签与元标签的快照；检查待审列表与查询；批准
+///   ability 标签；锁定词汇表后提交带新用户标签的新版本；尝试批准未收录标签；解锁并批准；
+///   最后删除 ability 词汇表标签并检查出现记录与历史版本查询。
+/// - 判定：词汇表每个用户标签只出现一次且出现次数为 2；元标签始终有效，用户标签批准前
+///   不命中；批准后两个符号一并生效；锁定时新标签未收录但出现可查且不可批准；解锁后自动
+///   收录为待审并可批准；删除后当前与历史版本都不再命中但出现记录保留。
+/// - Method: apply a snapshot with two symbols sharing one ability user tag plus a meta tag;
+///   inspect the pending list and queries; approve the ability label; lock the vocabulary,
+///   then apply a newer version with a new user tag; try to approve the unlisted label;
+///   unlock and approve it; finally delete the ability vocabulary entry and inspect
+///   occurrences and historical queries.
+/// - Verdict: each user tag appears once in the vocabulary with two occurrences; meta tags are
+///   always effective and user tags are not effective before approval; approving makes both
+///   symbols effective; while locked the new tag is unlisted but its occurrences are visible
+///   and unapprovable; unlocking collects it as pending and it can be approved; deletion makes
+///   current and historical queries stop matching while occurrences remain recorded.
 #[test]
-fn tag_review_controls_effective_tags_() {
+fn tag_vocabulary_uniqueness_lock_and_approval_() {
     let db = IndexDb::open_in_memory().expect("打开内存数据库应成功");
-    let tags = vec![
-        tag_(
-            TagKind::User,
-            MetaLabel::Arch(ArchLabel::Ability),
-            Some("model"),
-            "src/lib.rs",
-            1,
-        ),
-        tag_(
-            TagKind::User,
-            MetaLabel::Arch(ArchLabel::Domain),
-            Some("label"),
-            "src/lib.rs",
-            2,
-        ),
-        tag_(
-            TagKind::User,
-            MetaLabel::Arch(ArchLabel::Layer),
-            Some("model_layer"),
-            "src/lib.rs",
-            3,
-        ),
-    ];
-    let demo = symbol_(DeclKind::Struct, "Demo", 10, 1, tags.clone());
-    let snapshot = Snapshot {
-        meta: meta_("tag1"),
-        symbols: vec![demo.clone()],
+    let ability = tag_(
+        TagKind::User,
+        MetaLabel::Arch(ArchLabel::Ability),
+        Some("model"),
+        "src/lib.rs",
+        1,
+    );
+    let role = tag_(
+        TagKind::Meta,
+        MetaLabel::Role(RoleLabel::Define),
+        None,
+        "src/lib.rs",
+        2,
+    );
+    let first = Snapshot {
+        meta: meta_("vocab1"),
+        symbols: vec![
+            symbol_(
+                DeclKind::Struct,
+                "Demo",
+                10,
+                1,
+                vec![ability.clone(), role.clone()],
+            ),
+            symbol_(
+                DeclKind::Struct,
+                "Other",
+                20,
+                2,
+                vec![ability.clone()],
+            ),
+        ],
         relations: Vec::new(),
         diagnostics: Vec::new(),
     };
-    db.apply_snapshot(snapshot.clone()).expect("应用快照应成功");
+    db.apply_snapshot(first.clone()).expect("应用快照应成功");
 
-    let ability = field_spec_(QueryField::Tag, "@ability model");
+    let role_query = field_spec_(QueryField::Tag, "@role::define");
     assert_eq!(
-        db.search(ability.clone()).expect("待审标签查询应成功").total,
+        db.search(role_query.clone())
+            .expect("元标签查询应成功")
+            .total,
+        1u64,
+        "元标签不进入词汇表，应始终有效"
+    );
+    let ability_query = field_spec_(QueryField::Tag, "@ability model");
+    assert_eq!(
+        db.search(ability_query.clone())
+            .expect("待审用户标签查询应成功")
+            .total,
         0u64,
-        "待审标签不应命中"
+        "未批准用户标签不应命中"
     );
     let listed = db
         .tag_list(TagListRequest {
@@ -453,119 +485,173 @@ fn tag_review_controls_effective_tags_() {
             offset: None,
         })
         .expect("待审列表应成功");
-    assert_eq!(listed.total, 3u64);
+    assert_eq!(listed.total, 1u64, "同一用户标签在词汇表中只出现一次");
+    assert_eq!(listed.entries.len(), 1usize);
+    assert_eq!(listed.entries[0].occurrences, 2u64);
+    assert!(listed.entries[0].in_vocabulary);
+    assert!(!listed.locked);
+
+    let review = db
+        .tag_review(TagReviewRequest {
+            meta: MetaLabel::Arch(ArchLabel::Ability),
+            label: AbsString::from_str_in("model", Global),
+            action: TagAction::Approve,
+        })
+        .expect("批准词汇表标签应成功");
+    assert_eq!(review.status, Some(TagStatus::Approved));
+    assert_eq!(
+        db.search(ability_query.clone())
+            .expect("批准标签查询应成功")
+            .total,
+        2u64,
+        "批准一个词汇表标签应使所有出现生效"
+    );
+    let demo = db
+        .search(field_spec_(QueryField::Name, "Demo"))
+        .expect("符号查询应成功");
+    let demo_tags = match &demo.results[0] {
+        QueryResult::Symbol(hit) => hit.symbol.tags.clone(),
+        QueryResult::Relation(_) => panic!("应返回符号结果"),
+    };
+    assert_eq!(demo_tags.len(), 2usize, "有效标签应包含元标签和已批准用户标签");
+
+    db.tag_vocabulary_lock(TagVocabularyLockRequest {
+        locked: true,
+    })
+    .expect("锁定词汇表应成功");
+    let new_tag = tag_(
+        TagKind::User,
+        MetaLabel::Arch(ArchLabel::Domain),
+        Some("new_label"),
+        "src/lib.rs",
+        3,
+    );
+    let mut second = first.clone();
+    second.meta = meta_("vocab2");
+    let demo_second = second
+        .symbols
+        .iter_mut()
+        .find(|symbol| symbol.name.as_str() == "Demo")
+        .expect("快照应包含 Demo");
+    demo_second.tags.push(new_tag);
+    demo_second.fingerprint = 3u64;
+    let delta = delta_from_snapshots(&first, &second, &Global);
+    db.apply_delta(delta).expect("应用增量应成功");
+
+    let listed = db
+        .tag_list(TagListRequest {
+            revision: None,
+            status: Some(TagStatus::Pending),
+            limit: None,
+            offset: None,
+        })
+        .expect("待审列表应成功");
+    let unlisted = listed
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.meta == MetaLabel::Arch(ArchLabel::Domain)
+                && entry.label.as_str() == "new_label"
+        })
+        .expect("锁定时新扫描标签应作为未收录条目列出");
+    assert!(!unlisted.in_vocabulary);
+    assert_eq!(unlisted.occurrences, 1u64);
+    let new_query = field_spec_(QueryField::Tag, "@domain new_label");
+    assert_eq!(
+        db.search(new_query.clone())
+            .expect("未收录标签查询应成功")
+            .total,
+        0u64
+    );
     assert!(
-        listed
+        db.tag_review(TagReviewRequest {
+            meta: MetaLabel::Arch(ArchLabel::Domain),
+            label: AbsString::from_str_in("new_label", Global),
+            action: TagAction::Approve,
+        })
+        .is_err(),
+        "锁定时未收录标签不可批准"
+    );
+    let occurrences = db
+        .tag_occurrences(TagOccurrenceRequest {
+            revision: None,
+            meta: MetaLabel::Arch(ArchLabel::Domain),
+            label: AbsString::from_str_in("new_label", Global),
+            limit: None,
+            offset: None,
+        })
+        .expect("出现位置查询应成功");
+    assert_eq!(occurrences.total, 1u64);
+    assert_eq!(occurrences.entries[0].status, TagStatus::Pending);
+
+    db.tag_vocabulary_lock(TagVocabularyLockRequest {
+        locked: false,
+    })
+    .expect("解锁词汇表应成功");
+    let listed = db
+        .tag_list(TagListRequest {
+            revision: None,
+            status: Some(TagStatus::Pending),
+            limit: None,
+            offset: None,
+        })
+        .expect("待审列表应成功");
+    let collected = listed
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.meta == MetaLabel::Arch(ArchLabel::Domain)
+                && entry.label.as_str() == "new_label"
+        })
+        .expect("解锁后应补收新标签");
+    assert!(collected.in_vocabulary);
+    assert_eq!(collected.status, TagStatus::Pending);
+    db.tag_review(TagReviewRequest {
+        meta: MetaLabel::Arch(ArchLabel::Domain),
+        label: AbsString::from_str_in("new_label", Global),
+        action: TagAction::Approve,
+    })
+    .expect("解锁后批准应成功");
+    assert_eq!(
+        db.search(new_query).expect("批准后查询应成功").total,
+        1u64
+    );
+
+    db.tag_review(TagReviewRequest {
+        meta: MetaLabel::Arch(ArchLabel::Ability),
+        label: AbsString::from_str_in("model", Global),
+        action: TagAction::Delete,
+    })
+    .expect("删除词汇表标签应成功");
+    assert_eq!(
+        db.search(ability_query.clone())
+            .expect("删除后查询应成功")
+            .total,
+        0u64,
+        "删除词汇表标签后所有出现不再生效"
+    );
+    let occurrences = db
+        .tag_occurrences(TagOccurrenceRequest {
+            revision: None,
+            meta: MetaLabel::Arch(ArchLabel::Ability),
+            label: AbsString::from_str_in("model", Global),
+            limit: None,
+            offset: None,
+        })
+        .expect("出现位置查询应成功");
+    assert_eq!(occurrences.total, 2u64, "出现记录不应因删除词汇表条目而丢失");
+    assert!(
+        occurrences
             .entries
             .iter()
             .all(|entry| entry.status == TagStatus::Pending)
     );
-
-    let approve = tags[0].clone();
-    let lock = tags[1].clone();
-    db.tag_review(TagReviewRequest {
-        revision: None,
-        symbol: demo.id.clone(),
-        tag: approve,
-        action: TagAction::Approve,
-    })
-    .expect("批准标签应成功");
-    db.tag_review(TagReviewRequest {
-        revision: None,
-        symbol: demo.id.clone(),
-        tag: lock.clone(),
-        action: TagAction::Lock,
-    })
-    .expect("锁定标签应成功");
+    let mut old_query = ability_query;
+    old_query.revision = Some(AbsString::from_str_in("vocab1", Global));
     assert_eq!(
-        db.search(ability.clone()).expect("批准标签查询应成功").total,
-        1u64
-    );
-    let domain_query = field_spec_(QueryField::Tag, "@domain label");
-    assert_eq!(
-        db.search(domain_query.clone())
-            .expect("锁定标签查询应成功")
-            .total,
-        1u64
-    );
-    let current = db
-        .search(field_spec_(QueryField::Name, "Demo"))
-        .expect("符号查询应成功");
-    let tags_now = match &current.results[0] {
-        QueryResult::Symbol(hit) => hit.symbol.tags.clone(),
-        QueryResult::Relation(_) => panic!("应返回符号结果"),
-    };
-    assert_eq!(tags_now.len(), 2usize, "只有批准与锁定的标签有效");
-
-    let mut second = snapshot.clone();
-    second.meta = meta_("tag2");
-    let demo_second = second
-        .symbols
-        .first_mut()
-        .expect("快照应包含 Demo");
-    demo_second.tags.clear();
-    demo_second.fingerprint = 2u64;
-    let delta = delta_from_snapshots(&snapshot, &second, &Global);
-    db.apply_delta(delta).expect("应用增量应成功");
-
-    assert_eq!(
-        db.search(ability).expect("批准标签查询应成功").total,
+        db.search(old_query).expect("历史版本查询应成功").total,
         0u64,
-        "批准标签在原始标签消失后不再有效"
-    );
-    assert_eq!(
-        db.search(domain_query.clone())
-            .expect("锁定标签查询应成功")
-            .total,
-        1u64,
-        "锁定标签在原始标签消失后仍有效"
-    );
-    let locked = db
-        .tag_list(TagListRequest {
-            revision: None,
-            status: Some(TagStatus::Locked),
-            limit: None,
-            offset: None,
-        })
-        .expect("锁定列表应成功");
-    assert_eq!(locked.total, 1u64);
-    assert_eq!(
-        locked.entries[0].tag.meta,
-        MetaLabel::Arch(ArchLabel::Domain)
-    );
-    let current = db
-        .search(field_spec_(QueryField::Name, "Demo"))
-        .expect("符号查询应成功");
-    let tags_now = match &current.results[0] {
-        QueryResult::Symbol(hit) => hit.symbol.tags.clone(),
-        QueryResult::Relation(_) => panic!("应返回符号结果"),
-    };
-    assert!(
-        tags_now
-            .iter()
-            .any(|tag| tag.meta == MetaLabel::Arch(ArchLabel::Domain)),
-        "符号快照应包含锁定叠加的标签"
-    );
-
-    db.tag_review(TagReviewRequest {
-        revision: None,
-        symbol: demo.id.clone(),
-        tag: lock,
-        action: TagAction::Delete,
-    })
-    .expect("删除标签应成功");
-    assert_eq!(
-        db.search(domain_query.clone())
-            .expect("删除后查询应成功")
-            .total,
-        0u64
-    );
-    let mut old_spec = domain_query;
-    old_spec.revision = Some(AbsString::from_str_in("tag1", Global));
-    assert_eq!(
-        db.search(old_spec).expect("历史版本查询应成功").total,
-        0u64,
-        "删除决策同时抑制历史版本中的标签"
+        "词汇表决策同样作用于历史版本"
     );
 }
 
@@ -639,9 +725,11 @@ fn tag_gaps_report_missing_required_tags_() {
 
     for tag in &struct_tags {
         db.tag_review(TagReviewRequest {
-            revision: None,
-            symbol: demo.id.clone(),
-            tag: tag.clone(),
+            meta: tag.meta,
+            label: tag
+                .label
+                .clone()
+                .expect("结构体标签应带用户标签名"),
             action: TagAction::Approve,
         })
         .expect("批准标签应成功");

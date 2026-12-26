@@ -12,7 +12,7 @@ use super::{
         text_,
     },
     state::WorkerState_,
-    tags::effective_tags_with_decisions_,
+    tags::effective_tags_with_vocabulary_,
 };
 
 impl WorkerState_ {
@@ -60,13 +60,12 @@ impl WorkerState_ {
             vec![int_(version_id)],
         )?;
         let mut tags_by_key = self.load_all_raw_tags_(version_id)?;
-        let decisions_by_key = self.load_all_decisions_()?;
+        let approved = self.load_approved_vocabulary_()?;
         let mut symbols = Vec::new();
         for row in &symbol_rows {
             let key = row_text_(row, 0usize)?;
             let raw_tags = tags_by_key.remove(&key).unwrap_or_default();
-            let decisions = decisions_by_key.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-            let tags = effective_tags_with_decisions_(&raw_tags, decisions);
+            let tags = effective_tags_with_vocabulary_(&raw_tags, &approved);
             symbols.push(symbol_from_row_(row, tags)?);
         }
         let relation_rows = self.rows_(

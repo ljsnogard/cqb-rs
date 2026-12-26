@@ -30,6 +30,7 @@ pub use symbol::{
 };
 pub use tag_review::{
     TagAction, TagGapEntry, TagGapRequest, TagGapResponse, TagListRequest, TagListResponse,
-    TagReviewEntry, TagReviewRequest, TagReviewResponse, TagStatus, default_tag_gap_kinds,
-    default_tag_gap_required,
+    TagOccurrenceEntry, TagOccurrenceRequest, TagOccurrenceResponse, TagReviewRequest,
+    TagReviewResponse, TagStatus, TagVocabularyEntry, TagVocabularyLockRequest,
+    TagVocabularyLockResponse, default_tag_gap_kinds, default_tag_gap_required,
 };

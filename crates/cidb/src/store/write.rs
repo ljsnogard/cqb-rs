@@ -1,7 +1,13 @@
 //! cidb 存储层的快照与增量写入。
 
-use cqb_core::indexing::{
-    Delta, RelationChange, RelationSnapshot, Snapshot, SymbolChange, SymbolSnapshot, VersionInfo,
+use std::collections::BTreeSet;
+
+use cqb_core::{
+    indexing::{
+        Delta, RelationChange, RelationSnapshot, Snapshot, SymbolChange, SymbolSnapshot,
+        VersionInfo,
+    },
+    labels::MetaLabel,
 };
 
 use crate::error::DbError;
@@ -14,17 +20,21 @@ use super::{
     },
     rows::{int_, opt_text_, text_, u64_to_i64_},
     state::WorkerState_,
-    tags::effective_tags_with_decisions_,
+    tags::effective_tags_with_vocabulary_,
 };
 
 impl WorkerState_ {
     /// 写入一个符号及其标签。
-    fn insert_symbol_(&self, version_id: i64, symbol: &SymbolSnapshot) -> Result<(), DbError> {
+    fn insert_symbol_(
+        &self,
+        version_id: i64,
+        symbol: &SymbolSnapshot,
+        approved_: &BTreeSet<(MetaLabel, String)>,
+    ) -> Result<(), DbError> {
         let key = encode_symbol_key_(&symbol.id);
         let path = encode_path_(&symbol.id.path);
         let module_path = encode_module_path_(&symbol.module_path);
-        let decisions = self.load_decisions_for_symbol_(&key)?;
-        let effective_tags = effective_tags_with_decisions_(&symbol.tags, &decisions);
+        let effective_tags = effective_tags_with_vocabulary_(&symbol.tags, approved_);
         let tags_text = tags_text_of_(&effective_tags);
         self.exec_(
             "INSERT INTO symbols (version_id, key, file, kind, path, name, full_path, crate_name, module_path, visibility, signature, doc, tags_text, fingerprint, span_start_byte, span_end_byte, start_line, start_col, end_line, end_col) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -127,13 +137,14 @@ impl WorkerState_ {
         &self,
         version_id: i64,
         change: &SymbolChange,
+        approved_: &BTreeSet<(MetaLabel, String)>,
     ) -> Result<(), DbError> {
         match change {
             SymbolChange::Added(symbol) => {
                 // 增量基线可能是同一提交下的早期工作区版本；先删除同键行，
                 // 让增量在键级幂等。
                 self.delete_symbol_(version_id, &encode_symbol_key_(&symbol.id))?;
-                self.insert_symbol_(version_id, symbol)
+                self.insert_symbol_(version_id, symbol, approved_)
             }
             SymbolChange::Removed(symbol) => {
                 self.delete_symbol_(version_id, &encode_symbol_key_(&symbol.id))
@@ -152,7 +163,7 @@ impl WorkerState_ {
             } => {
                 self.delete_symbol_(version_id, &encode_symbol_key_(&old.id))?;
                 self.delete_symbol_(version_id, &encode_symbol_key_(&new.id))?;
-                self.insert_symbol_(version_id, new)
+                self.insert_symbol_(version_id, new, approved_)
             }
         }
     }
@@ -198,12 +209,14 @@ impl WorkerState_ {
         let applied = snapshot.symbols.len() as u64 + snapshot.relations.len() as u64;
         let version = self.with_transaction_(|state| {
             let version_id = state.insert_version_(&snapshot.meta)?;
+            let approved = state.load_approved_vocabulary_()?;
             for symbol in &snapshot.symbols {
-                state.insert_symbol_(version_id, symbol)?;
+                state.insert_symbol_(version_id, symbol, &approved)?;
             }
             for relation in &snapshot.relations {
                 state.insert_relation_(version_id, relation)?;
             }
+            state.sync_vocabulary_from_version_(version_id)?;
             state.set_current_(version_id)?;
             Ok(state.version_by_id_(version_id)?.info_())
         })?;
@@ -243,12 +256,14 @@ impl WorkerState_ {
             }
             let new_id = state.insert_version_(&delta.head)?;
             state.clone_version_rows_(current.id_, new_id)?;
+            let approved = state.load_approved_vocabulary_()?;
             for change in &delta.symbol_changes {
-                state.apply_symbol_change_(new_id, change)?;
+                state.apply_symbol_change_(new_id, change, &approved)?;
             }
             for change in &delta.relation_changes {
                 state.apply_relation_change_(new_id, change)?;
             }
+            state.sync_vocabulary_from_version_(new_id)?;
             state.set_current_(new_id)?;
             Ok(state.version_by_id_(new_id)?.info_())
         })?;

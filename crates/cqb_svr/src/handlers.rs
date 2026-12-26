@@ -24,7 +24,10 @@ use crate::{
     },
     http::{K_MAX_BODY_BYTES, blocking_db_, db_error_response_},
     jobs::AnalysisJobs_,
-    tag_handlers::{handle_tag_gaps_, handle_tag_list_, handle_tag_review_},
+    tag_handlers::{
+        handle_tag_gaps_, handle_tag_list_, handle_tag_lock_, handle_tag_occurrences_,
+        handle_tag_review_,
+    },
 };
 
 /// `POST /index`：应用 rs_scan 提交的快照或增量。
@@ -173,6 +176,8 @@ where
         .route("/deps", post(handle_deps_::<A>))
         .route("/tags", post(handle_tag_list_::<A>))
         .route("/tags/review", post(handle_tag_review_::<A>))
+        .route("/tags/lock", post(handle_tag_lock_::<A>))
+        .route("/tags/occurrences", post(handle_tag_occurrences_::<A>))
         .route("/tags/gaps", post(handle_tag_gaps_::<A>))
         .route("/analysis/jobs", post(handle_analysis_job_create_::<A>))
         .route(

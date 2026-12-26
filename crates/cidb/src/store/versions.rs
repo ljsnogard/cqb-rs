@@ -34,20 +34,21 @@ impl WorkerState_ {
 
     /// 确保 schema 存在。
     ///
-    /// 首次创建 `tag_decisions` 时，旧数据库里已折叠进 `symbols.tags_text` 的标签都是
-    /// 未审核证据；清空这些文本，使升级后的待审标签不参与全文标签检索。
+    /// 首次创建用户标签词汇表时，把旧数据库 `tags` 表中已有的用户标签收录为未批准条目，
+    /// 并按“元标签有效、未批准用户标签无效”重算 `symbols.tags_text`。
     pub(crate) fn ensure_schema_(&self) -> Result<(), DbError> {
-        let had_tag_decisions = !self
+        let had_vocabulary = !self
             .rows_(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-                vec![text_("tag_decisions")],
+                vec![text_("tag_vocabulary")],
             )?
             .is_empty();
         for sql in SCHEMA_SQL {
             self.exec_(sql, Vec::new())?;
         }
-        if !had_tag_decisions {
-            self.exec_("UPDATE symbols SET tags_text = ''", Vec::new())?;
+        if !had_vocabulary {
+            self.sync_vocabulary_from_all_tags_()?;
+            self.refresh_all_tags_text_()?;
         }
         Ok(())
     }

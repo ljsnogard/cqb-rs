@@ -10,7 +10,8 @@ use axum::{
     response::Response,
 };
 use cqb_core::indexing::{
-    TagGapRequest, TagListRequest, TagReviewRequest,
+    TagGapRequest, TagListRequest, TagOccurrenceRequest, TagReviewRequest,
+    TagVocabularyLockRequest,
 };
 use cqb_http::server::{error_response, json_response};
 
@@ -59,6 +60,40 @@ where
         Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
     };
     match blocking_db_(state.db_.clone(), move |db| db.tag_gaps(request)).await {
+        Ok(response) => encode_response_(response),
+        Err(error) => db_error_response_(error),
+    }
+}
+
+
+/// `POST /tags/lock`：锁定或解锁用户标签词汇表。
+pub(super) async fn handle_tag_lock_<A>(State(state): State<AppState_<A>>, body: Bytes) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    let request: TagVocabularyLockRequest = match cqb_http::wire::decode_json(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
+    match blocking_db_(state.db_.clone(), move |db| db.tag_vocabulary_lock(request)).await {
+        Ok(response) => encode_response_(response),
+        Err(error) => db_error_response_(error),
+    }
+}
+
+/// `POST /tags/occurrences`：查询用户标签出现位置。
+pub(super) async fn handle_tag_occurrences_<A>(
+    State(state): State<AppState_<A>>,
+    body: Bytes,
+) -> Response
+where
+    A: AllocatorClone + Send + Sync + 'static,
+{
+    let request: TagOccurrenceRequest<Global> = match cqb_http::wire::decode_json(&body[..], Global) {
+        Ok(request) => request,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
+    match blocking_db_(state.db_.clone(), move |db| db.tag_occurrences(request)).await {
         Ok(response) => encode_response_(response),
         Err(error) => db_error_response_(error),
     }

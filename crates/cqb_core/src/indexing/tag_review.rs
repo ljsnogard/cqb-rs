@@ -1,8 +1,9 @@
-//! 标签审核协议：标签状态、审核动作与缺失标签查询消息。
+//! 标签词汇表协议：用户标签词汇表、词汇表锁定、审核动作与缺失标签查询消息。
 //!
-//! `rs_scan` 扫描出的标签先作为原始证据保存；只有审核决策为
-//! [`TagStatus::Approved`] 或 [`TagStatus::Locked`] 的标签才作为有效标签参与查询与
-//! 架构分析。本模块定义 `cqb_svr` 与 `cqb_navi` GUI 之间的标签审核 HTTP 协议。
+//! `rs_scan` 扫描出的用户标签先作为出现记录保存；用户标签词汇表（`tag_vocabulary`）汇总
+//! 所有搜集到的用户标签，每个 `(元标签类别, 标签名)` 只出现一次。批准是词汇表级的：某个
+//! 词汇表标签被批准后，其所有出现位置一并生效。元标签（如 `@role::define`）是引擎内置
+//! 枚举，不进入用户标签词汇表。
 
 use alloc::{alloc::Global, vec::Vec};
 use core::alloc::Allocator;
@@ -12,83 +13,66 @@ use denco_macro::{Decode, Encode};
 use crate::{
     indexing::{
         model::{DeclKind, TagOccurrence},
-        symbol::{SymbolId, SymbolSnapshot},
+        symbol::SymbolSnapshot,
     },
     labels::MetaLabel,
     wire_enum::impl_wire_string_enum_,
 };
 
-/// 标签在审核流程中的状态。
+/// 标签的批准状态。
+///
+/// 用户标签在词汇表中默认为 `Pending`（未批准）；批准后为 `Approved`，所有出现位置
+/// 一并生效。元标签不使用词汇表，始终有效。
 ///
 /// @ability model
 /// @domain tag
 /// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TagStatus {
-    /// 扫描到但尚未审核，不作为有效标签。
+    /// 未批准；标签出现已记录，但不作为有效标签。
     Pending,
-    /// 已批准；同一标签仍存在于当前版本时生效。
+    /// 已批准；该标签的全部出现作为有效标签。
     Approved,
-    /// 已锁定；不受后续扫描是否继续产出该标签影响。
-    Locked,
-    /// 已删除/抑制；即使扫描再次产出也不生效。
-    Deleted,
 }
 
 impl_wire_string_enum_!(TagStatus, {
     Pending => "pending",
     Approved => "approved",
-    Locked => "locked",
-    Deleted => "deleted",
 });
 
 impl TagStatus {
     /// 该状态是否表示标签有效。
     pub const fn is_effective(&self) -> bool {
-        matches!(self, TagStatus::Approved | TagStatus::Locked)
+        matches!(self, TagStatus::Approved)
     }
 }
 
-/// 对标签执行的审核动作。
+/// 对词汇表标签执行的审核动作。
 ///
 /// @ability model
 /// @domain tag
 /// @layer model_layer
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum TagAction {
-    /// 批准标签生效。
+    /// 批准词汇表标签，使其全部出现生效。
     Approve,
-    /// 锁定标签，使其不依赖当前扫描结果持续有效。
-    Lock,
-    /// 删除标签并抑制其生效。
+    /// 从词汇表删除标签，使其出现不再生效。
     Delete,
 }
 
 impl_wire_string_enum_!(TagAction, {
     Approve => "approve",
-    Lock => "lock",
     Delete => "delete",
 });
 
-impl TagAction {
-    /// 返回该动作执行后标签进入的状态。
-    pub const fn resulting_status(&self) -> TagStatus {
-        match self {
-            TagAction::Approve => TagStatus::Approved,
-            TagAction::Lock => TagStatus::Locked,
-            TagAction::Delete => TagStatus::Deleted,
-        }
-    }
-}
-
-/// 标签审核列表请求。
+/// 标签词汇表列表请求。
 ///
 /// @ability model
 /// @domain tag
 /// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct TagListRequest<A: Allocator = Global> {
-    /// 目标版本；缺省为当前版本。
+    /// 统计出现次数与查看未收录标签的目标版本；缺省为当前版本。
     pub revision: Option<abs_str::String<A>>,
     /// 只返回指定状态的标签；缺省返回全部状态。
     pub status: Option<TagStatus>,
@@ -98,22 +82,26 @@ pub struct TagListRequest<A: Allocator = Global> {
     pub offset: Option<u64>,
 }
 
-/// 一条标签审核记录。
+/// 标签词汇表中的一个唯一用户标签。
 ///
 /// @ability model
 /// @domain tag
 /// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
-pub struct TagReviewEntry<A: Allocator = Global> {
-    /// 标签所属符号。
-    pub symbol: SymbolSnapshot<A>,
-    /// 标签出现（锁定记录可能来自最近一次审核时的位置）。
-    pub tag: TagOccurrence<A>,
-    /// 当前审核状态。
+pub struct TagVocabularyEntry<A: Allocator = Global> {
+    /// 元标签类别（如 `arch::domain`）。
+    pub meta: MetaLabel,
+    /// 用户标签名（如 `label`）。
+    pub label: abs_str::String<A>,
+    /// 批准状态。
     pub status: TagStatus,
+    /// 所查版本中的标签出现次数。
+    pub occurrences: u64,
+    /// 是否已经收录在用户标签词汇表中；锁定期间扫描到的新标签为 `false`。
+    pub in_vocabulary: bool,
 }
 
-/// 标签审核列表响应。
+/// 标签词汇表列表响应。
 ///
 /// @ability model
 /// @domain tag
@@ -122,40 +110,115 @@ pub struct TagReviewEntry<A: Allocator = Global> {
 pub struct TagListResponse<A: Allocator = Global> {
     /// 实际查询的版本。
     pub revision: Option<abs_str::String<A>>,
-    /// 当前页条目。
-    pub entries: Vec<TagReviewEntry<A>, A>,
+    /// 用户标签词汇表当前是否锁定。
+    pub locked: bool,
+    /// 当前页唯一用户标签条目。
+    pub entries: Vec<TagVocabularyEntry<A>, A>,
     /// 满足条件的总条目数。
     pub total: u64,
 }
 
-/// 标签审核动作请求。
+/// 词汇表标签审核请求。
 ///
 /// @ability model
 /// @domain tag
 /// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct TagReviewRequest<A: Allocator = Global> {
-    /// 目标版本；缺省为当前版本。
-    pub revision: Option<abs_str::String<A>>,
-    /// 标签所属符号身份。
-    pub symbol: SymbolId<A>,
-    /// 待审核的标签出现；其位置同时作为决策的最近位置。
-    pub tag: TagOccurrence<A>,
+    /// 元标签类别。
+    pub meta: MetaLabel,
+    /// 用户标签名。
+    pub label: abs_str::String<A>,
     /// 审核动作。
     pub action: TagAction,
 }
 
-/// 标签审核动作响应。
+/// 词汇表标签审核响应。
 ///
 /// @ability model
 /// @domain tag
 /// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct TagReviewResponse<A: Allocator = Global> {
+    /// 被审核的元标签类别。
+    pub meta: MetaLabel,
+    /// 被审核的用户标签名。
+    pub label: abs_str::String<A>,
+    /// 审核后的状态；删除后该标签已不在词汇表中，因此为 `None`。
+    pub status: Option<TagStatus>,
+    /// 用户标签词汇表当前是否锁定。
+    pub locked: bool,
+}
+
+/// 词汇表锁定/解锁请求。
+///
+/// @ability model
+/// @domain tag
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct TagVocabularyLockRequest {
+    /// `true` 锁定词汇表（禁止新增条目），`false` 解锁。
+    pub locked: bool,
+}
+
+/// 词汇表锁定/解锁响应。
+///
+/// @ability model
+/// @domain tag
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct TagVocabularyLockResponse {
+    /// 操作后的词汇表锁定状态。
+    pub locked: bool,
+}
+
+/// 一条用户标签出现记录。
+///
+/// @ability model
+/// @domain tag
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct TagOccurrenceEntry<A: Allocator = Global> {
+    /// 标签所属符号。
+    pub symbol: SymbolSnapshot<A>,
+    /// 标签出现及其位置。
+    pub tag: TagOccurrence<A>,
+    /// 该标签当前的批准状态。
+    pub status: TagStatus,
+}
+
+/// 用户标签出现位置查询请求。
+///
+/// @ability model
+/// @domain tag
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct TagOccurrenceRequest<A: Allocator = Global> {
+    /// 目标版本；缺省为当前版本。
+    pub revision: Option<abs_str::String<A>>,
+    /// 元标签类别。
+    pub meta: MetaLabel,
+    /// 用户标签名。
+    pub label: abs_str::String<A>,
+    /// 最多返回的条目数。
+    pub limit: Option<u64>,
+    /// 跳过的条目数。
+    pub offset: Option<u64>,
+}
+
+/// 用户标签出现位置查询响应。
+///
+/// @ability model
+/// @domain tag
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct TagOccurrenceResponse<A: Allocator = Global> {
     /// 实际查询的版本。
     pub revision: Option<abs_str::String<A>>,
-    /// 动作执行后的标签状态。
-    pub status: TagStatus,
+    /// 当前页出现记录。
+    pub entries: Vec<TagOccurrenceEntry<A>, A>,
+    /// 满足条件的总出现次数。
+    pub total: u64,
 }
 
 /// 缺失标签查询请求。

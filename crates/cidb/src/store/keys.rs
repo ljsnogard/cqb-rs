@@ -1,12 +1,8 @@
 //! cidb 存储层的路径、符号键与关系键编解码。
 
 use abs_str::String as AbsString;
-use cqb_core::{
-    indexing::{
-        DeclKind, RelationSnapshot, RelationTarget, SymbolId, TagKind, TagOccurrence,
-        Visibility,
-    },
-    labels::MetaLabel,
+use cqb_core::indexing::{
+    DeclKind, RelationSnapshot, RelationTarget, SymbolId, TagKind, TagOccurrence, Visibility,
 };
 
 use crate::error::DbError;
@@ -137,25 +133,6 @@ pub(super) fn tag_kind_from_name_(name: &str) -> Result<TagKind, DbError> {
         "user" => Ok(TagKind::User),
         other => Err(DbError::database(format!("未知标签类别：{other}"))),
     }
-}
-
-/// 标签身份键：由类别、元标签与用户标签名组成。
-///
-/// 元标签的 `label` 为 `None`，与空字符串用户标签区分（用户标签名不可能为空）。
-pub(super) fn tag_identity_key_(
-    kind: TagKind,
-    meta: MetaLabel,
-    label: Option<&str>,
-) -> String {
-    let mut key = String::new();
-    key.push_str(tag_kind_name_(kind));
-    key.push('\u{1f}');
-    key.push_str(meta.meta_tag_name());
-    key.push('\u{1f}');
-    if let Some(label) = label {
-        key.push_str(label);
-    }
-    key
 }
 
 /// 计算写入 FTS 的标签文本。

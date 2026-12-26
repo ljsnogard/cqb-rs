@@ -1,7 +1,7 @@
 //! cidb 查询字段过滤表达式。
 
 use cqb_core::indexing::{
-    DeclKind, QueryField, RelationKind, RelationResolution, TagStatus, parse_tag_filter,
+    DeclKind, QueryField, RelationKind, RelationResolution, TagKind, parse_tag_filter,
 };
 use turso::Value as SqlValue;
 
@@ -49,25 +49,23 @@ fn tag_expr_(
     let Some(filter) = parse_tag_filter(value_) else {
         return Err(DbError::InvalidQuery(format!("非法标签：{value_}")));
     };
-    let kind = params_.push_(SqlValue::Text(
-        match filter.kind {
-            cqb_core::indexing::TagKind::Meta => "meta",
-            cqb_core::indexing::TagKind::User => "user",
-        }
-        .to_string(),
-    ));
-    let meta = params_.push_(SqlValue::Text(filter.meta.meta_tag_name().to_string()));
-    let label = params_.push_(SqlValue::Text(
-        filter.label.unwrap_or("").to_string(),
-    ));
-    let locked = params_.push_(SqlValue::Text(TagStatus::Locked.name().to_string()));
-    let approved = params_.push_(SqlValue::Text(TagStatus::Approved.name().to_string()));
     let v = params_.push_(SqlValue::Integer(scope_.version_id_));
-    let sql = format!(
-        "EXISTS (SELECT 1 FROM tag_decisions d WHERE d.symbol_key = {alias}.key AND d.kind = {kind} AND d.meta = {meta} AND d.label_key = {label} AND (d.status = {locked} OR (d.status = {approved} AND EXISTS (SELECT 1 FROM tags t WHERE t.version_id = {v} AND t.symbol_key = {alias}.key AND t.kind = d.kind AND t.meta = d.meta AND COALESCE(t.label, '') = d.label_key))))",
-        alias = scope_.alias_,
-    );
-    Ok(sql)
+    let meta = params_.push_(SqlValue::Text(filter.meta.meta_tag_name().to_string()));
+    match filter.kind {
+        TagKind::Meta => Ok(format!(
+            "EXISTS (SELECT 1 FROM tags t WHERE t.version_id = {v} AND t.symbol_key = {alias}.key AND t.kind = 'meta' AND t.meta = {meta})",
+            alias = scope_.alias_,
+        )),
+        TagKind::User => {
+            let label = params_.push_(SqlValue::Text(
+                filter.label.unwrap_or("").to_string(),
+            ));
+            Ok(format!(
+                "EXISTS (SELECT 1 FROM tags t JOIN tag_vocabulary vocab ON vocab.meta = t.meta AND vocab.label = t.label WHERE t.version_id = {v} AND t.symbol_key = {alias}.key AND t.kind = 'user' AND t.meta = {meta} AND t.label = {label} AND vocab.approved = 1)",
+                alias = scope_.alias_,
+            ))
+        }
+    }
 }
 
 /// 非关系字段过滤表达式。

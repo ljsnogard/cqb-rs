@@ -9,7 +9,8 @@ use std::{
 use cqb_core::indexing::{
     Delta, DepsRequest, DepsResponse, HealthResponse, HistoryRequest, HistoryResponse,
     IndexResponse, QueryResponse, QuerySpec, RelationQuery, Snapshot, TagGapRequest,
-    TagGapResponse, TagListRequest, TagListResponse, TagReviewRequest, TagReviewResponse,
+    TagGapResponse, TagListRequest, TagListResponse, TagOccurrenceRequest, TagOccurrenceResponse,
+    TagReviewRequest, TagReviewResponse, TagVocabularyLockRequest, TagVocabularyLockResponse,
     VersionInfo,
 };
 
@@ -193,14 +194,30 @@ impl IndexDb {
         self.call_(move |state| state.diff_(&base, &head))
     }
 
-    /// 列出某版本的标签及其审核状态。
+    /// 列出用户标签词汇表、锁定状态与未收录标签。
     pub fn tag_list(&self, request: TagListRequest) -> Result<TagListResponse, DbError> {
         self.call_(move |state| state.tag_list_(&request))
     }
 
-    /// 执行标签审核动作（批准/锁定/删除）。
+    /// 批准或删除一个用户标签词汇表条目。
     pub fn tag_review(&self, request: TagReviewRequest) -> Result<TagReviewResponse, DbError> {
         self.call_(move |state| state.tag_review_(&request))
+    }
+
+    /// 锁定或解锁用户标签词汇表。
+    pub fn tag_vocabulary_lock(
+        &self,
+        request: TagVocabularyLockRequest,
+    ) -> Result<TagVocabularyLockResponse, DbError> {
+        self.call_(move |state| state.tag_vocabulary_lock_(&request))
+    }
+
+    /// 查询用户标签在指定版本中的出现位置。
+    pub fn tag_occurrences(
+        &self,
+        request: TagOccurrenceRequest,
+    ) -> Result<TagOccurrenceResponse, DbError> {
+        self.call_(move |state| state.tag_occurrences_(&request))
     }
 
     /// 查找缺少要求元标签的符号。

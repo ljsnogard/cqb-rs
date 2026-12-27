@@ -1,7 +1,7 @@
 //! 快照内的符号/关系解析与派生关系。
 
 use alloc::vec::Vec;
-use core::alloc::Allocator;
+use core::alloc::AllocatorClone;
 use std::collections::{BTreeMap, BTreeSet};
 
 use abs_str::String as AbsString;
@@ -18,13 +18,13 @@ use crate::{
 };
 
 /// 比较两个符号身份是否相同。
-fn symbol_id_eq_<A: Allocator>(left: &SymbolId<A>, right: &SymbolId<A>) -> bool {
+fn symbol_id_eq_<A: AllocatorClone>(left: &SymbolId<A>, right: &SymbolId<A>) -> bool {
     left.eq_id(right)
 }
 
 /// 构造符号身份的字符串键。
-fn symbol_key_<A: Allocator>(id: &SymbolId<A>) -> String {
-    let mut key = String::new();
+fn symbol_key_<A: AllocatorClone>(id: &SymbolId<A>, alloc: &A) -> AbsString<A> {
+    let mut key = AbsString::new_in(A::clone(alloc));
     key.push_str(id.file.as_str());
     key.push('\u{1e}');
     key.push_str(id.kind.name());
@@ -37,25 +37,29 @@ fn symbol_key_<A: Allocator>(id: &SymbolId<A>) -> String {
 }
 
 /// 解析 impl 块所归属的实现类型符号。
-fn owner_type_of_impl_<A: Allocator + Clone>(
-    impl_key: &str,
-    impl_name: &BTreeMap<String, String>,
-    impl_full_path: &BTreeMap<String, String>,
-    impl_last_segment: &BTreeMap<String, String>,
-    by_full_path: &BTreeMap<String, Vec<SymbolId<A>>>,
-    by_name: &BTreeMap<String, Vec<SymbolId<A>>>,
+fn owner_type_of_impl_<A: AllocatorClone>(
+    impl_key: &AbsString<A>,
+    impl_name: &BTreeMap<AbsString<A>, AbsString<A>, A>,
+    impl_full_path: &BTreeMap<AbsString<A>, AbsString<A>, A>,
+    impl_last_segment: &BTreeMap<AbsString<A>, AbsString<A>, A>,
+    by_full_path: &BTreeMap<AbsString<A>, Vec<SymbolId<A>, A>, A>,
+    by_name: &BTreeMap<AbsString<A>, Vec<SymbolId<A>, A>, A>,
+    alloc: &A,
 ) -> Option<SymbolId<A>> {
     let name = impl_name.get(impl_key)?;
     let full_path = impl_full_path.get(impl_key)?;
     let last = impl_last_segment.get(impl_key)?;
     let candidate_path = if last == name {
-        full_path.clone()
+        full_path.as_str()
     } else {
-        full_path.strip_suffix(&format!("::{last}"))?.to_string()
+        let mut suffix = AbsString::new_in(A::clone(alloc));
+        suffix.push_str("::");
+        suffix.push_str(last.as_str());
+        full_path.as_str().strip_suffix(suffix.as_str())?
     };
     let mut candidate: Option<SymbolId<A>> = None;
     let mut count = 0usize;
-    for id in by_full_path.get(&candidate_path).into_iter().flatten() {
+    for id in by_full_path.get(candidate_path).into_iter().flatten() {
         if is_type_kind_(id.kind) {
             candidate = Some(id.clone());
             count += 1usize;
@@ -66,7 +70,7 @@ fn owner_type_of_impl_<A: Allocator + Clone>(
     }
     let mut candidate: Option<SymbolId<A>> = None;
     let mut count = 0usize;
-    for id in by_name.get(name).into_iter().flatten() {
+    for id in by_name.get(name.as_str()).into_iter().flatten() {
         if is_type_kind_(id.kind) {
             candidate = Some(id.clone());
             count += 1usize;
@@ -79,9 +83,12 @@ fn owner_type_of_impl_<A: Allocator + Clone>(
 }
 
 /// 构造关系在存储层的唯一键（与 cidb 的 `relation_key` 语义一致）。
-fn relation_dedup_key_<A: Allocator>(relation: &RelationSnapshot<A>) -> String {
-    let mut key = String::new();
-    key.push_str(&symbol_key_(&relation.source));
+fn relation_dedup_key_<A: AllocatorClone>(
+    relation: &RelationSnapshot<A>,
+    alloc: &A,
+) -> AbsString<A> {
+    let mut key = AbsString::new_in(A::clone(alloc));
+    key.push_str(symbol_key_(&relation.source, alloc).as_str());
     key.push('\u{1d}');
     key.push_str(relation.kind.name());
     key.push('\u{1d}');
@@ -89,7 +96,7 @@ fn relation_dedup_key_<A: Allocator>(relation: &RelationSnapshot<A>) -> String {
         RelationTarget::Symbol(id) => {
             key.push_str("symbol");
             key.push('\u{1d}');
-            key.push_str(&symbol_key_(id));
+            key.push_str(symbol_key_(id, alloc).as_str());
         }
         RelationTarget::External(path) => {
             key.push_str("external");
@@ -115,36 +122,39 @@ fn relation_dedup_key_<A: Allocator>(relation: &RelationSnapshot<A>) -> String {
 }
 
 /// 符号索引：全路径/名称到符号身份的映射与本地根名集合。
-struct SymbolIndex_<A: Allocator> {
-    by_full_path_: BTreeMap<String, Vec<SymbolId<A>>>,
-    by_name_: BTreeMap<String, Vec<SymbolId<A>>>,
-    local_roots_: BTreeSet<String>,
+struct SymbolIndex_<A: AllocatorClone> {
+    by_full_path_: BTreeMap<AbsString<A>, Vec<SymbolId<A>, A>, A>,
+    by_name_: BTreeMap<AbsString<A>, Vec<SymbolId<A>, A>, A>,
+    local_roots_: BTreeSet<AbsString<A>, A>,
 }
 
 /// 建立符号全路径/名称索引与本地根名集合。
-fn build_symbol_index_<A: Allocator + Clone>(
+fn build_symbol_index_<A: AllocatorClone>(
     symbols_: &[SymbolSnapshot<A>],
+    alloc_: &A,
 ) -> SymbolIndex_<A> {
-    let mut by_full_path_: BTreeMap<String, Vec<SymbolId<A>>> = BTreeMap::new();
-    let mut by_name_: BTreeMap<String, Vec<SymbolId<A>>> = BTreeMap::new();
-    let mut local_roots_: BTreeSet<String> = BTreeSet::new();
+    let mut by_full_path_: BTreeMap<AbsString<A>, Vec<SymbolId<A>, A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut by_name_: BTreeMap<AbsString<A>, Vec<SymbolId<A>, A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut local_roots_: BTreeSet<AbsString<A>, A> = BTreeSet::new_in(A::clone(alloc_));
     for symbol in symbols_ {
         by_full_path_
-            .entry(symbol.full_path.as_str().to_string())
-            .or_default()
+            .entry(symbol.full_path.clone())
+            .or_insert_with(|| Vec::new_in(A::clone(alloc_)))
             .push(symbol.id.clone());
         by_name_
-            .entry(symbol.name.as_str().to_string())
-            .or_default()
+            .entry(symbol.name.clone())
+            .or_insert_with(|| Vec::new_in(A::clone(alloc_)))
             .push(symbol.id.clone());
         if symbol.id.kind != DeclKind::Impl {
-            local_roots_.insert(symbol.name.as_str().to_string());
+            local_roots_.insert(symbol.name.clone());
         }
         if let Some(crate_name) = &symbol.crate_name {
-            local_roots_.insert(crate_name.as_str().to_string());
+            local_roots_.insert(crate_name.clone());
         }
         for part in &symbol.module_path {
-            local_roots_.insert(part.as_str().to_string());
+            local_roots_.insert(part.clone());
         }
     }
     SymbolIndex_ {
@@ -155,7 +165,7 @@ fn build_symbol_index_<A: Allocator + Clone>(
 }
 
 /// 解析关系中的外部目标：先尝试本地符号，再归类为外部 crate 或未解析。
-fn resolve_external_targets_<A: Allocator + Clone>(
+fn resolve_external_targets_<A: AllocatorClone>(
     relations_: &mut [RelationSnapshot<A>],
     index_: &SymbolIndex_<A>,
     alloc_: &A,
@@ -164,17 +174,26 @@ fn resolve_external_targets_<A: Allocator + Clone>(
         let RelationTarget::External(path) = &relation.target else {
             continue;
         };
-        let path_text = path.as_str().to_string();
+        let path_text = AbsString::from_str_in(path.as_str(), A::clone(alloc_));
         let mut candidate: Option<SymbolId<A>> = None;
         let mut count = 0usize;
-        for id in index_.by_full_path_.get(&path_text).into_iter().flatten() {
+        for id in index_
+            .by_full_path_
+            .get(path_text.as_str())
+            .into_iter()
+            .flatten()
+        {
             if kind_allows_relation_(relation.kind, id.kind) {
                 candidate = Some(id.clone());
                 count += 1usize;
             }
         }
         if count == 0usize {
-            let last = path_text.rsplit("::").next().unwrap_or(path_text.as_str());
+            let last = path_text
+                .as_str()
+                .rsplit("::")
+                .next()
+                .unwrap_or(path_text.as_str());
             if let Some(found) = index_.by_name_.get(last) {
                 for id in found {
                     if kind_allows_relation_(relation.kind, id.kind) {
@@ -191,11 +210,13 @@ fn resolve_external_targets_<A: Allocator + Clone>(
             relation.resolution = RelationResolution::Resolved;
             continue;
         }
-        match classify_unresolved_target_(&path_text, &index_.local_roots_) {
+        match classify_unresolved_target_(
+            path_text.as_str(),
+            &index_.local_roots_,
+            alloc_,
+        ) {
             TargetClass_::External(crate_name) => {
-                relation.target = RelationTarget::External(
-                    AbsString::from_str_in(&crate_name, A::clone(alloc_)),
-                );
+                relation.target = RelationTarget::External(crate_name);
                 relation.resolution = RelationResolution::External;
             }
             TargetClass_::Unresolved => {
@@ -206,44 +227,51 @@ fn resolve_external_targets_<A: Allocator + Clone>(
 }
 
 /// 类型与关联项索引，用于把方法签名依赖提升到 owner 类型。
-struct TypeIndex_<A: Allocator> {
-    kind_by_key_: BTreeMap<String, DeclKind>,
-    id_by_key_: BTreeMap<String, SymbolId<A>>,
-    impl_name_: BTreeMap<String, String>,
-    impl_full_path_: BTreeMap<String, String>,
-    impl_last_segment_: BTreeMap<String, String>,
-    parent_of_child_: BTreeMap<String, String>,
+struct TypeIndex_<A: AllocatorClone> {
+    kind_by_key_: BTreeMap<AbsString<A>, DeclKind, A>,
+    id_by_key_: BTreeMap<AbsString<A>, SymbolId<A>, A>,
+    impl_name_: BTreeMap<AbsString<A>, AbsString<A>, A>,
+    impl_full_path_: BTreeMap<AbsString<A>, AbsString<A>, A>,
+    impl_last_segment_: BTreeMap<AbsString<A>, AbsString<A>, A>,
+    parent_of_child_: BTreeMap<AbsString<A>, AbsString<A>, A>,
 }
 
 /// 建立符号种类/身份与 impl/trait 子项归属索引。
-fn build_type_index_<A: Allocator + Clone>(
+fn build_type_index_<A: AllocatorClone>(
     symbols_: &[SymbolSnapshot<A>],
     relations_: &[RelationSnapshot<A>],
+    alloc_: &A,
 ) -> TypeIndex_<A> {
-    let mut kind_by_key_: BTreeMap<String, DeclKind> = BTreeMap::new();
-    let mut id_by_key_: BTreeMap<String, SymbolId<A>> = BTreeMap::new();
-    let mut impl_name_: BTreeMap<String, String> = BTreeMap::new();
-    let mut impl_full_path_: BTreeMap<String, String> = BTreeMap::new();
-    let mut impl_last_segment_: BTreeMap<String, String> = BTreeMap::new();
+    let mut kind_by_key_: BTreeMap<AbsString<A>, DeclKind, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut id_by_key_: BTreeMap<AbsString<A>, SymbolId<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut impl_name_: BTreeMap<AbsString<A>, AbsString<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut impl_full_path_: BTreeMap<AbsString<A>, AbsString<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut impl_last_segment_: BTreeMap<AbsString<A>, AbsString<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
     for symbol in symbols_ {
-        let key = symbol_key_(&symbol.id);
+        let key = symbol_key_(&symbol.id, alloc_);
         kind_by_key_.insert(key.clone(), symbol.id.kind);
         id_by_key_.insert(key.clone(), symbol.id.clone());
         if symbol.id.kind == DeclKind::Impl {
-            impl_name_.insert(key.clone(), symbol.name.as_str().to_string());
-            impl_full_path_.insert(key.clone(), symbol.full_path.as_str().to_string());
+            impl_name_.insert(key.clone(), symbol.name.clone());
+            impl_full_path_.insert(key.clone(), symbol.full_path.clone());
             impl_last_segment_.insert(
                 key,
                 symbol
                     .id
                     .path
                     .last()
-                    .map(|part| part.as_str().to_string())
-                    .unwrap_or_default(),
+                    .cloned()
+                    .unwrap_or_else(|| AbsString::from_str_in("", A::clone(alloc_))),
             );
         }
     }
-    let mut parent_of_child_: BTreeMap<String, String> = BTreeMap::new();
+    let mut parent_of_child_: BTreeMap<AbsString<A>, AbsString<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
     for relation in relations_ {
         if relation.kind != RelationKind::Contains {
             continue;
@@ -251,11 +279,11 @@ fn build_type_index_<A: Allocator + Clone>(
         let RelationTarget::Symbol(target) = &relation.target else {
             continue;
         };
-        let parent_key = symbol_key_(&relation.source);
+        let parent_key = symbol_key_(&relation.source, alloc_);
         if kind_by_key_.get(&parent_key).is_some_and(|kind| {
             matches!(kind, DeclKind::Impl | DeclKind::Trait)
         }) {
-            parent_of_child_.insert(symbol_key_(target), parent_key);
+            parent_of_child_.insert(symbol_key_(target, alloc_), parent_key);
         }
     }
     TypeIndex_ {
@@ -269,7 +297,7 @@ fn build_type_index_<A: Allocator + Clone>(
 }
 
 /// 把函数签名依赖提升为 owner 类型的 TypeDepends 关系。
-fn derive_owner_depends_<A: Allocator + Clone>(
+fn derive_owner_depends_<A: AllocatorClone>(
     relations_: &[RelationSnapshot<A>],
     index_: &SymbolIndex_<A>,
     type_index_: &TypeIndex_<A>,
@@ -282,7 +310,7 @@ fn derive_owner_depends_<A: Allocator + Clone>(
         {
             continue;
         }
-        let source_key = symbol_key_(&relation.source);
+        let source_key = symbol_key_(&relation.source, alloc_);
         if type_index_.kind_by_key_.get(&source_key).copied() != Some(DeclKind::Function) {
             continue;
         }
@@ -298,6 +326,7 @@ fn derive_owner_depends_<A: Allocator + Clone>(
                 &type_index_.impl_last_segment_,
                 &index_.by_full_path_,
                 &index_.by_name_,
+                alloc_,
             ),
             _ => None,
         };
@@ -316,14 +345,14 @@ fn derive_owner_depends_<A: Allocator + Clone>(
 }
 
 /// 为所有指向项目外目标的关系派生 ExternalDepends（同一源/crate/span 只保留一条）。
-fn derive_external_depends_<A: Allocator + Clone>(
+fn derive_external_depends_<A: AllocatorClone>(
     relations_: &[RelationSnapshot<A>],
     alloc_: &A,
 ) -> Vec<RelationSnapshot<A>, A> {
-    let mut seen_external: BTreeSet<String> = BTreeSet::new();
+    let mut seen_external: BTreeSet<AbsString<A>, A> = BTreeSet::new_in(A::clone(alloc_));
     for relation in relations_ {
         if relation.kind == RelationKind::ExternalDepends {
-            seen_external.insert(relation_dedup_key_(relation));
+            seen_external.insert(relation_dedup_key_(relation, alloc_));
         }
     }
     let mut external_derived = Vec::new_in(A::clone(alloc_));
@@ -341,7 +370,7 @@ fn derive_external_depends_<A: Allocator + Clone>(
             resolution: RelationResolution::External,
             span: relation.span.clone(),
         };
-        if seen_external.insert(relation_dedup_key_(&derived)) {
+        if seen_external.insert(relation_dedup_key_(&derived, alloc_)) {
             external_derived.push(derived);
         }
     }
@@ -349,7 +378,7 @@ fn derive_external_depends_<A: Allocator + Clone>(
 }
 
 /// 补充 `mod foo;` 到 `foo.rs` 根模块的跨文件 contains 关系。
-fn derive_cross_file_contains_<A: Allocator + Clone>(
+fn derive_cross_file_contains_<A: AllocatorClone>(
     symbols_: &[SymbolSnapshot<A>],
     relations_: &[RelationSnapshot<A>],
     alloc_: &A,
@@ -361,10 +390,10 @@ fn derive_cross_file_contains_<A: Allocator + Clone>(
         }
         let mut combined = Vec::new_in(A::clone(alloc_));
         for part in &module_symbol.module_path {
-            combined.push(part.as_str().to_string());
+            combined.push(part.clone());
         }
         for part in &module_symbol.id.path {
-            combined.push(part.as_str().to_string());
+            combined.push(part.clone());
         }
         for target in symbols_ {
             if target.id.kind != DeclKind::Module
@@ -406,14 +435,14 @@ fn derive_cross_file_contains_<A: Allocator + Clone>(
 }
 
 /// 按存储唯一键去重关系，避免 cidb 插入时触发唯一约束。
-fn dedup_relations_<A: Allocator + Clone>(
+fn dedup_relations_<A: AllocatorClone>(
     relations_: &mut Vec<RelationSnapshot<A>, A>,
     alloc_: &A,
 ) {
-    let mut seen_keys = BTreeSet::new();
+    let mut seen_keys = BTreeSet::new_in(A::clone(alloc_));
     let old_relations = core::mem::replace(relations_, Vec::new_in(A::clone(alloc_)));
     for relation in old_relations {
-        let key = relation_dedup_key_(&relation);
+        let key = relation_dedup_key_(&relation, alloc_);
         if seen_keys.insert(key) {
             relations_.push(relation);
         }
@@ -421,13 +450,13 @@ fn dedup_relations_<A: Allocator + Clone>(
 }
 
 /// 解析快照中的外部目标并补充跨文件模块包含关系。
-pub(super) fn resolve_snapshot_<A: Allocator + Clone>(
+pub(super) fn resolve_snapshot_<A: AllocatorClone>(
     snapshot: &mut Snapshot<A>,
     alloc: &A,
 ) {
-    let index_ = build_symbol_index_(&snapshot.symbols);
+    let index_ = build_symbol_index_(&snapshot.symbols, alloc);
     resolve_external_targets_(&mut snapshot.relations, &index_, alloc);
-    let type_index_ = build_type_index_(&snapshot.symbols, &snapshot.relations);
+    let type_index_ = build_type_index_(&snapshot.symbols, &snapshot.relations, alloc);
     let derived = derive_owner_depends_(&snapshot.relations, &index_, &type_index_, alloc);
     snapshot.relations.extend(derived);
     let external_derived = derive_external_depends_(&snapshot.relations, alloc);

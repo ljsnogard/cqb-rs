@@ -1,6 +1,6 @@
 //! 文件轮廓到协议快照的转换。
 
-use core::alloc::Allocator;
+use core::alloc::{Allocator, AllocatorClone};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use abs_str::String as AbsString;
@@ -145,7 +145,7 @@ pub fn relations_of_outline<A: Allocator + Clone>(
 ///
 /// 会解析跨文件的符号路径目标，并补充 `mod foo;` 到 `foo.rs` 根模块的跨文件
 /// `contains` 关系。
-pub fn snapshot_of_outlines<A: Allocator + Clone>(
+pub fn snapshot_of_outlines<A: AllocatorClone>(
     outlines: impl Iterator<Item = FileOutline<A>>,
     meta: VersionMeta<A>,
     diagnostics: Vec<CheckDiagnostic<A>, A>,
@@ -174,7 +174,7 @@ pub fn snapshot_of_outlines<A: Allocator + Clone>(
 /// 由文件轮廓引用集合构建当前版本的完整快照。
 ///
 /// 与 [`snapshot_of_outlines`] 相同，但只复制符号与关系，不移动整个轮廓。
-pub fn snapshot_of_outlines_ref<'o, A: Allocator + Clone + 'o>(
+pub fn snapshot_of_outlines_ref<'o, A: AllocatorClone + 'o>(
     outlines: impl Iterator<Item = &'o FileOutline<A>>,
     meta: VersionMeta<A>,
     diagnostics: Vec<CheckDiagnostic<A>, A>,
@@ -199,4 +199,3 @@ pub fn snapshot_of_outlines_ref<'o, A: Allocator + Clone + 'o>(
     resolve_snapshot_(&mut snapshot, alloc);
     snapshot
 }
-

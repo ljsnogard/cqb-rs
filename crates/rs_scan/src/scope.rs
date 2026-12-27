@@ -9,6 +9,8 @@ use compio::{fs as cfs, runtime::spawn_blocking};
 use cqb_core::indexing::{ScanRange, ScanScope};
 use serde::Deserialize;
 
+// serde/TOML 反序列化边界：`CargoManifest_` / `Workspace_` 的字段保留 std 容器与
+// Global 默认参数，不参与 allocator 泛型化；解析后的路径范围由 PathBuf 边界承接。
 /// Cargo.toml 中与扫描范围有关的部分。
 ///
 /// @ability scan
@@ -39,6 +41,9 @@ struct Workspace_ {
     exclude_: Option<Vec<String>>,
 }
 
+// 路径边界：`ResolvedScope_` 只保存 OS 路径（PathBuf）与其容器，目录遍历和
+// 文件系统路径不强行套用 allocator；需要 allocator 的源文件路径由 Scanner 在
+// 扫描阶段转换为 `SourcePath<A>`。
 /// 解析后的扫描范围。
 ///
 /// @ability scan

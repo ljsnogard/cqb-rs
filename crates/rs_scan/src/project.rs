@@ -159,6 +159,7 @@ where
     let root_path = PathBuf::from(root.as_str());
 
     // 去重并按相对路径排序，保证 delta 的顺序稳定。
+    // `PathBuf` 是 OS 路径边界，键 `SourcePath` 与值容器使用调用者 allocator。
     let mut targets: BTreeMap<SourcePath<A>, PathBuf, A> = BTreeMap::new_in(A::clone(&alloc));
     for file in files {
         let relative = relative_source_path_(&root, file, &alloc)?;
@@ -232,7 +233,7 @@ where
             path: relative.clone(),
             error,
         })?;
-        let context = file_context_(root.as_str(), relative.as_str());
+        let context = file_context_(root.as_str(), relative.as_str(), &alloc);
         let outline = parse_source_(relative, source, fingerprint, &context, &alloc)?;
         me.files_.insert(relative.clone(), outline);
         if !existed {
@@ -354,7 +355,7 @@ impl<A: TrBumpListAlloc + AllocatorClone> Scanner<A> {
             modified_nanos: None,
             content_hash: hash,
         };
-        let context = file_context_(self.root_.as_str(), relative.as_str());
+        let context = file_context_(self.root_.as_str(), relative.as_str(), &alloc);
         let outline = parse_source_(&relative, source, fingerprint, &context, &alloc)?;
         self.files_.insert(relative, outline);
         Ok(if existed {

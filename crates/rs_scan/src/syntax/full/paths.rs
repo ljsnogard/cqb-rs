@@ -16,11 +16,15 @@ fn is_ident_char_(ch: char) -> bool {
 }
 
 /// 把文本中作为独立标识符出现的自身名字替换为占位符，避免改名影响内容指纹。
-pub(super) fn normalize_own_name_(text: &str, name: &str) -> String {
+pub(super) fn normalize_own_name_<A: Allocator + Clone>(
+    text: &str,
+    name: &str,
+    alloc: &A,
+) -> AbsString<A> {
     if name.is_empty() {
-        return text.to_string();
+        return AbsString::from_str_in(text, A::clone(alloc));
     }
-    let mut out = String::with_capacity(text.len());
+    let mut out = AbsString::with_capacity_in(text.len(), A::clone(alloc));
     let mut index = 0usize;
     while index < text.len() {
         if text[index..].starts_with(name) {
@@ -49,21 +53,28 @@ pub(super) fn normalize_own_name_(text: &str, name: &str) -> String {
 }
 
 /// 读取 impl 的类型基名（第一个 `<` 之前并去掉空白）。
-pub(super) fn impl_type_base_(ty: &Type, source: &str) -> String {
+pub(super) fn impl_type_base_<A: Allocator + Clone>(
+    ty: &Type,
+    source: &str,
+    alloc: &A,
+) -> AbsString<A> {
     let range = range_of_span_(ty.span());
     let start = range.start.min(source.len());
     let end = range.end.min(source.len()).max(start);
-    source[start..end]
+    let base = source[start..end]
         .split('<')
         .next()
         .unwrap_or("")
-        .trim()
-        .to_string()
+        .trim();
+    AbsString::from_str_in(base, A::clone(alloc))
 }
 
 /// 把 syn 路径转换为 `a::b::C` 文本。
-pub(super) fn path_string_(path: &syn::Path) -> String {
-    let mut out = String::new();
+pub(super) fn path_string_<A: Allocator + Clone>(
+    path: &syn::Path,
+    alloc: &A,
+) -> AbsString<A> {
+    let mut out = AbsString::new_in(A::clone(alloc));
     for (index, segment) in path.segments.iter().enumerate() {
         if index > 0usize {
             out.push_str("::");
@@ -82,7 +93,7 @@ pub(super) fn visibility_of_<A: Allocator + Clone>(
         syn::Visibility::Public(_) => Visibility::Public,
         syn::Visibility::Inherited => Visibility::Private,
         syn::Visibility::Restricted(restricted) => {
-            let text = path_string_(&restricted.path);
+            let text = path_string_(&restricted.path, alloc);
             match text.as_str() {
                 "crate" => Visibility::Crate,
                 "super" => Visibility::Super,
@@ -116,4 +127,3 @@ pub(super) fn find_syntax_<'a, A: Allocator>(
     }
     None
 }
-

@@ -4,8 +4,10 @@
 //! `Self` 与原始类型不产生类型依赖边；prelude 名称按固定表映射到定义 crate；未解析
 //! 的本地名称保持 unresolved，不能伪装成外部 crate。
 
-use std::collections::BTreeSet;
+use alloc::{collections::BTreeSet, vec::Vec};
+use core::alloc::{Allocator, AllocatorClone};
 
+use abs_str::String as AbsString;
 use cqb_core::indexing::{DeclKind, RelationKind};
 
 /// 判断声明种类是否属于可被类型路径引用的类型。
@@ -82,31 +84,44 @@ pub(crate) fn prelude_crate_(name: &str) -> Option<&'static str> {
 }
 
 /// 判断类型路径是否属于泛型参数、`Self` 或原始类型，因而不产生语义边。
-pub(crate) fn is_excluded_type_path_(path: &str, generics: &[String]) -> bool {
+pub(crate) fn is_excluded_type_path_<A: Allocator>(
+    path: &str,
+    generics: &[AbsString<A>],
+) -> bool {
     if path == "Self" || path.starts_with("Self::") {
         return true;
     }
     let first = path.split("::").next().unwrap_or(path);
-    if generics.iter().any(|name| name == first) {
+    if generics.iter().any(|name| name.as_str() == first) {
         return true;
     }
     !path.contains("::") && is_primitive_name_(path)
 }
 
 /// 判断调用路径是否指向泛型参数、`Self` 或原始类型，因而不产生调用边。
-pub(crate) fn is_excluded_call_path_(path: &str, generics: &[String]) -> bool {
+pub(crate) fn is_excluded_call_path_<A: Allocator>(
+    path: &str,
+    generics: &[AbsString<A>],
+) -> bool {
     if path == "Self" || path.starts_with("Self::") {
         return true;
     }
     let first = path.split("::").next().unwrap_or(path);
-    generics.iter().any(|name| name == first) || is_primitive_name_(first)
+    generics.iter().any(|name| name.as_str() == first) || is_primitive_name_(first)
 }
 
 /// 收集泛型声明中的类型参数名。
-pub(crate) fn generic_names_(generics: &syn::Generics, out: &mut Vec<String>) {
+pub(crate) fn generic_names_<A: Allocator + Clone>(
+    generics: &syn::Generics,
+    out: &mut Vec<AbsString<A>, A>,
+    alloc: &A,
+) {
     for param in &generics.params {
         if let syn::GenericParam::Type(type_param) = param {
-            out.push(type_param.ident.to_string());
+            out.push(AbsString::from_str_in(
+                &type_param.ident.to_string(),
+                A::clone(alloc),
+            ));
         }
     }
 }
@@ -116,9 +131,9 @@ pub(crate) fn generic_names_(generics: &syn::Generics, out: &mut Vec<String>) {
 /// @ability analyze
 /// @domain relation
 /// @layer semantic_layer
-pub(crate) enum TargetClass_ {
+pub(crate) enum TargetClass_<A: Allocator = alloc::alloc::Global> {
     /// 已确认属于外部 crate，值为归一化后的 crate 根名。
-    External(String),
+    External(AbsString<A>),
     /// 无法确认属于外部 crate，保持 unresolved 诊断。
     Unresolved,
 }
@@ -130,10 +145,11 @@ pub(crate) enum TargetClass_ {
 ///   类型、函数等）开头的路径保持 unresolved；
 /// - prelude 名称按固定表映射；
 /// - 其它含 `::` 的路径取首段作为 crate 根，单段路径只接受内置 crate 名。
-pub(crate) fn classify_unresolved_target_(
+pub(crate) fn classify_unresolved_target_<A: AllocatorClone>(
     path: &str,
-    local_roots: &BTreeSet<String>,
-) -> TargetClass_ {
+    local_roots: &BTreeSet<AbsString<A>, A>,
+    alloc: &A,
+) -> TargetClass_<A> {
     let first = path.split("::").next().unwrap_or(path);
     if path.is_empty()
         || first.is_empty()
@@ -144,10 +160,10 @@ pub(crate) fn classify_unresolved_target_(
         return TargetClass_::Unresolved;
     }
     if let Some(crate_name) = prelude_crate_(path) {
-        return TargetClass_::External(crate_name.to_string());
+        return TargetClass_::External(AbsString::from_str_in(crate_name, A::clone(alloc)));
     }
     if path.contains("::") || matches!(first, "std" | "core" | "alloc" | "proc_macro") {
-        return TargetClass_::External(first.to_string());
+        return TargetClass_::External(AbsString::from_str_in(first, A::clone(alloc)));
     }
     TargetClass_::Unresolved
 }
@@ -194,7 +210,7 @@ mod tests_ {
             RelationKind::Impl,
             DeclKind::Struct
         ));
-        let generics = vec!["T".to_string()];
+        let generics = [AbsString::from_str_in("T", alloc::alloc::Global)];
         assert!(is_excluded_type_path_("T", &generics));
         assert!(is_excluded_type_path_("T::Assoc", &generics));
         assert!(is_excluded_type_path_("u32", &generics));
@@ -217,8 +233,12 @@ mod tests_ {
     #[test]
     fn external_target_classification_() {
         let mut roots = BTreeSet::new();
-        roots.insert("Local".to_string());
-        let external = |path: &str| match classify_unresolved_target_(path, &roots) {
+        roots.insert(AbsString::from_str_in("Local", alloc::alloc::Global));
+        let external = |path: &str| match classify_unresolved_target_(
+            path,
+            &roots,
+            &alloc::alloc::Global,
+        ) {
             TargetClass_::External(crate_name) => Some(crate_name),
             TargetClass_::Unresolved => None,
         };

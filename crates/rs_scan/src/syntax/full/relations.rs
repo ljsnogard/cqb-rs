@@ -175,7 +175,12 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
     }
 
     /// 收集一个类型中的全部 type_ref 关系。
-    pub(super) fn add_type_refs_(&mut self, source: &SymbolId<A>, ty: &Type, generics: &[String]) {
+    pub(super) fn add_type_refs_(
+        &mut self,
+        source: &SymbolId<A>,
+        ty: &Type,
+        generics: &[AbsString<A>],
+    ) {
         self.add_type_refs_with_(source, ty, generics, None);
     }
 
@@ -184,7 +189,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         &mut self,
         source: &SymbolId<A>,
         ty: &Type,
-        generics: &[String],
+        generics: &[AbsString<A>],
         semantic_kind: Option<RelationKind>,
     ) {
         let paths = {
@@ -211,7 +216,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         &mut self,
         source: &SymbolId<A>,
         sig: &syn::Signature,
-        generics: &[String],
+        generics: &[AbsString<A>],
     ) {
         for input in &sig.inputs {
             if let FnArg::Typed(typed) = input {
@@ -234,7 +239,12 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
     }
 
     /// 收集函数体中的调用关系。
-    pub(super) fn add_calls_(&mut self, source: &SymbolId<A>, block: &syn::Block, generics: &[String]) {
+    pub(super) fn add_calls_(
+        &mut self,
+        source: &SymbolId<A>,
+        block: &syn::Block,
+        generics: &[AbsString<A>],
+    ) {
         let calls = {
             let mut collector = CallCollector_ {
                 calls_: Vec::new_in(A::clone(self.alloc_)),
@@ -253,27 +263,33 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
 
     /// 收集 use 声明产生的 uses 与 depends 关系。
     pub(super) fn add_use_(&mut self, source: &SymbolId<A>, item_use: &syn::ItemUse) {
-        let mut paths = Vec::new();
-        let mut prefix = Vec::new();
-        collect_use_paths_(&item_use.tree, &mut prefix, &mut paths);
+        let mut paths = Vec::new_in(A::clone(self.alloc_));
+        let mut prefix = Vec::new_in(A::clone(self.alloc_));
+        collect_use_paths_(&item_use.tree, &mut prefix, &mut paths, self.alloc_);
         let range = range_of_span_(item_use.span());
         for path in paths {
-            self.push_path_relation_(source, RelationKind::Uses, &path, range);
-            let first = path.split("::").next().unwrap_or("");
+            self.push_path_relation_(source, RelationKind::Uses, path.as_str(), range);
+            let first = path.as_str().split("::").next().unwrap_or("");
             if !matches!(first, "" | "crate" | "self" | "super") {
                 let root = self.root_id_.clone();
                 self.push_path_relation_(&root, RelationKind::Depends, first, range);
             }
         }
-        let mut imports = Vec::new();
-        collect_use_imports_(&item_use.tree, &mut Vec::new(), &mut imports);
+        let mut imports = Vec::new_in(A::clone(self.alloc_));
+        let mut imports_prefix = Vec::new_in(A::clone(self.alloc_));
+        collect_use_imports_(
+            &item_use.tree,
+            &mut imports_prefix,
+            &mut imports,
+            self.alloc_,
+        );
         for (alias, full_path) in imports {
-            let normalized = self.normalize_target_(&full_path);
+            let normalized = self.normalize_target_(full_path.as_str());
             if !self.imports_.iter().any(|(existing_alias, existing_path)| {
-                existing_alias == &alias && existing_path == normalized.as_str()
+                existing_alias.as_str() == alias.as_str()
+                    && existing_path.as_str() == normalized.as_str()
             }) {
-                self.imports_
-                    .push((alias, normalized.as_str().to_string()));
+                self.imports_.push((alias, normalized));
             }
         }
     }
@@ -292,4 +308,3 @@ fn wire_span_eq_<A: Allocator>(
         && left.end.line == right.end.line
         && left.end.column == right.end.column
 }
-

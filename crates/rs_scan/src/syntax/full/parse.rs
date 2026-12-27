@@ -27,24 +27,23 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
     file: &SourcePath<A>,
     source: &str,
     line_index: &LineIndex<A>,
-    context: &FileContext,
+    context: &FileContext<A>,
     syntax: &SyntaxFile<A>,
     alloc: &A,
 ) -> FullParse<A> {
-    let crate_name = context
-        .crate_name_
-        .as_deref()
-        .map(|name| AbsString::from_str_in(name, A::clone(alloc)));
+    let crate_name = context.crate_name_.clone();
     let mut module_path = Vec::new_in(A::clone(alloc));
     for part in &context.module_path_ {
-        module_path.push(AbsString::from_str_in(part, A::clone(alloc)));
+        module_path.push(part.clone());
     }
-    let root_name = module_path
+    let root_name = match module_path
         .last()
         .map(|name| name.as_str())
         .or(crate_name.as_deref())
-        .map(str::to_string)
-        .unwrap_or_else(|| file_stem_(file));
+    {
+        Some(name) => AbsString::from_str_in(name, A::clone(alloc)),
+        None => file_stem_(file, alloc),
+    };
     let crate_name_opt = crate_name.as_deref();
     let mut root_full_path = AbsString::new_in(A::clone(alloc));
     let mut first = true;
@@ -60,7 +59,8 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
         first = false;
     }
     if first {
-        root_full_path.push_str(&file_stem_(file));
+        let stem = file_stem_(file, alloc);
+        root_full_path.push_str(stem.as_str());
     }
     let root_id = SymbolId {
         file: AbsString::from_str_in(file.as_str(), A::clone(alloc)),
@@ -68,7 +68,7 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
         path: Vec::new_in(A::clone(alloc)),
     };
     let mut root_signature = AbsString::from_str_in("mod ", A::clone(alloc));
-    root_signature.push_str(&root_name);
+    root_signature.push_str(root_name.as_str());
     let root_fingerprint = {
         let mut hasher = DefaultHasher::new();
         DeclKind::Module.hash(&mut hasher);
@@ -77,7 +77,7 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
     };
     let root_symbol = SymbolSnapshot {
         id: root_id.clone(),
-        name: AbsString::from_str_in(&root_name, A::clone(alloc)),
+        name: root_name.clone(),
         full_path: root_full_path.clone(),
         crate_name: crate_name.clone(),
         module_path: module_path.clone(),
@@ -110,7 +110,7 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
         },
         relations_: Vec::new_in(A::clone(alloc)),
         diagnostics_: Vec::new_in(A::clone(alloc)),
-        imports_: Vec::new(),
+        imports_: Vec::new_in(A::clone(alloc)),
     };
     match syn::parse_file(source) {
         Ok(parsed) => {

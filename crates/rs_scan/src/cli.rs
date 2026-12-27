@@ -5,6 +5,8 @@ use std::{alloc::Global, path::PathBuf};
 use abs_str::String as AbsString;
 use cqb_core::indexing::{ScanRange, ScanScope};
 
+// CLI 边界：参数解析发生在 arena allocator 创建之前，命令行文本、--base 版本名与
+// OS 路径保留 std `String` / `PathBuf`，扫描范围沿用 `ScanScope<Global>`。
 /// 命令行参数。
 ///
 /// @ability report

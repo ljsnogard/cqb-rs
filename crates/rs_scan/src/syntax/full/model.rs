@@ -3,6 +3,7 @@
 use alloc::{alloc::Global, vec::Vec};
 use core::alloc::Allocator;
 
+use abs_str::String as AbsString;
 use cqb_core::indexing::{RelationSnapshot, SymbolSnapshot};
 
 use crate::model::ScanDiagnostic;
@@ -12,11 +13,11 @@ use crate::model::ScanDiagnostic;
 /// @ability analyze
 /// @domain syntax
 /// @layer semantic_layer
-pub(crate) struct FileContext {
+pub(crate) struct FileContext<A: Allocator = Global> {
     /// crate 名；无法判断时为 `None`。
-    pub(crate) crate_name_: Option<String>,
+    pub(crate) crate_name_: Option<AbsString<A>>,
     /// 文件级模块路径，例如 `src/labels.rs` 为 `["labels"]`。
-    pub(crate) module_path_: Vec<String>,
+    pub(crate) module_path_: Vec<AbsString<A>, A>,
 }
 
 /// 一个文件的完整符号/关系解析结果。
@@ -32,4 +33,3 @@ pub(crate) struct FullParse<A: Allocator = Global> {
     /// syn 解析诊断。
     pub(crate) diagnostics_: Vec<ScanDiagnostic<A>, A>,
 }
-

@@ -255,7 +255,7 @@ pub(crate) fn build_doc_block_from_tokens_<A: Allocator + Clone>(
     alloc: &A,
     diagnostics: &mut Vec<ScanDiagnostic<A>, A>,
 ) -> Option<DocBlock<A>> {
-    let mut pieces = Vec::new();
+    let mut pieces = Vec::new_in(A::clone(alloc));
     for token in tokens {
         if let Some(doc) = raw_doc_from_comment_(token, source) {
             pieces.push(doc);

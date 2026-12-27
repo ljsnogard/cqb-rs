@@ -30,10 +30,10 @@ pub(super) struct TypeCollector_<'a, A: Allocator> {
 
 impl<'ast, A: Allocator + Clone> Visit<'ast> for TypeCollector_<'_, A> {
     fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
-        let text = path_string_(&node.path);
-        if !text.is_empty() {
+        let text = path_string_(&node.path, self.alloc_);
+        if !text.as_str().is_empty() {
             self.paths_.push((
-                AbsString::from_str_in(&text, A::clone(self.alloc_)),
+                text,
                 range_of_span_(node.span()),
             ));
         }
@@ -56,10 +56,10 @@ pub(super) struct CallCollector_<'a, A: Allocator> {
 impl<'ast, A: Allocator + Clone> Visit<'ast> for CallCollector_<'_, A> {
     fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
         if let syn::Expr::Path(path) = &*node.func {
-            let text = path_string_(&path.path);
-            if !text.is_empty() {
+            let text = path_string_(&path.path, self.alloc_);
+            if !text.as_str().is_empty() {
                 self.calls_.push((
-                    AbsString::from_str_in(&text, A::clone(self.alloc_)),
+                    text,
                     range_of_span_(node.span()),
                 ));
             }
@@ -75,4 +75,3 @@ impl<'ast, A: Allocator + Clone> Visit<'ast> for CallCollector_<'_, A> {
         visit::visit_expr_method_call(self, node);
     }
 }
-

@@ -13,7 +13,7 @@ use super::builder::Builder_;
 impl<A: Allocator + Clone> Builder_<'_, A> {
     /// 在当前文件范围内把外部路径目标解析到符号。
     pub(super) fn resolve_local_(&mut self) {
-        let import_map: Vec<(String, String)> = self.imports_.clone();
+        let import_map = self.imports_.clone();
         let mut by_full_path: Vec<(AbsString<A>, SymbolId<A>), A> =
             Vec::new_in(A::clone(self.alloc_));
         let mut by_name: Vec<(AbsString<A>, SymbolId<A>), A> =
@@ -26,13 +26,13 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             let RelationTarget::External(path) = &relation.target else {
                 continue;
             };
-            let original_text = path.as_str().to_string();
+            let original_text = AbsString::from_str_in(path.as_str(), A::clone(self.alloc_));
             let mut path_text = original_text.clone();
-            if !path_text.contains("::") {
+            if !path_text.as_str().contains("::") {
                 let mut matched: Option<&str> = None;
                 let mut ambiguous = false;
                 for (alias, full_path) in &import_map {
-                    if alias != &path_text {
+                    if alias.as_str() != path_text.as_str() {
                         continue;
                     }
                     match matched {
@@ -45,14 +45,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                     }
                 }
                 if !ambiguous && let Some(full_path) = matched {
-                    path_text = full_path.to_string();
+                    path_text = AbsString::from_str_in(full_path, A::clone(self.alloc_));
                 }
             }
-            if path_text != original_text {
-                relation.target = RelationTarget::External(AbsString::from_str_in(
-                    &path_text,
-                    A::clone(self.alloc_),
-                ));
+            if path_text.as_str() != original_text.as_str() {
+                relation.target = RelationTarget::External(path_text.clone());
             }
             let mut prefix_candidates = Vec::new_in(A::clone(self.alloc_));
             if let Some(crate_name) = &self.crate_name_ {
@@ -99,7 +96,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                 }
             }
             if count == 0usize {
-                let last = path_text.rsplit("::").next().unwrap_or(path_text.as_str());
+                let last = path_text
+                    .as_str()
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(path_text.as_str());
                 for (name, id) in &by_name {
                     if kind_allows_relation_(relation.kind, id.kind)
                         && name.as_str() == last

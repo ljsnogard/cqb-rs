@@ -42,8 +42,8 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                     visibility,
                 );
                 self.push_contains_(parent_id, &id, span);
-                let mut generics = Vec::new();
-                generic_names_(&item_const.generics, &mut generics);
+                let mut generics = Vec::new_in(A::clone(self.alloc_));
+                generic_names_(&item_const.generics, &mut generics, self.alloc_);
                 self.add_type_refs_(&id, &item_const.ty, &generics);
             }
             Item::Static(item_static) => {
@@ -113,8 +113,8 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_struct.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_struct.generics, &mut generics, self.alloc_);
         for field in &item_struct.fields {
             self.add_type_refs_with_(
                 &id,
@@ -143,8 +143,8 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_enum.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_enum.generics, &mut generics, self.alloc_);
         for variant in &item_enum.variants {
             for field in &variant.fields {
                 self.add_type_refs_with_(
@@ -175,8 +175,8 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_union.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_union.generics, &mut generics, self.alloc_);
         for field in &item_union.fields.named {
             self.add_type_refs_with_(
                 &id,

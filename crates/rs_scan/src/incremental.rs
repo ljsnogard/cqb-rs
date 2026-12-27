@@ -3,7 +3,10 @@
 //! 这里的函数都是同步的，CLI 在 compio 运行时中通过 `spawn_blocking` 调用。
 
 use alloc::{alloc::Global, vec::Vec};
-use core::alloc::Allocator;
+use core::{
+    alloc::{Allocator, AllocatorClone},
+    fmt,
+};
 use std::{
     collections::BTreeSet,
     fs,
@@ -27,17 +30,49 @@ use json_denco::message::{JsonDecoder, JsonFormatConfig};
 /// @ability report
 /// @domain git
 /// @layer reporting_layer
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GitInfo {
+pub struct GitInfo<A: AllocatorClone = Global> {
     /// HEAD 提交号。
-    pub commit: Option<String>,
+    pub commit: Option<AbsString<A>>,
     /// 当前分支名。
-    pub branch: String,
+    pub branch: AbsString<A>,
     /// 父提交号。
-    pub parent: Option<String>,
+    pub parent: Option<AbsString<A>>,
     /// 工作区是否存在未提交修改。
     pub dirty: bool,
 }
+
+impl<A: AllocatorClone> Clone for GitInfo<A> {
+    fn clone(&self) -> Self {
+        Self {
+            commit: self.commit.clone(),
+            branch: self.branch.clone(),
+            parent: self.parent.clone(),
+            dirty: self.dirty,
+        }
+    }
+}
+
+impl<A: AllocatorClone> fmt::Debug for GitInfo<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GitInfo")
+            .field("commit", &self.commit)
+            .field("branch", &self.branch)
+            .field("parent", &self.parent)
+            .field("dirty", &self.dirty)
+            .finish()
+    }
+}
+
+impl<A: AllocatorClone> PartialEq for GitInfo<A> {
+    fn eq(&self, other: &Self) -> bool {
+        self.commit.as_deref() == other.commit.as_deref()
+            && self.branch.as_str() == other.branch.as_str()
+            && self.parent.as_deref() == other.parent.as_deref()
+            && self.dirty == other.dirty
+    }
+}
+
+impl<A: AllocatorClone> Eq for GitInfo<A> {}
 
 /// 一次 `cargo check` 的结果。
 ///
@@ -52,6 +87,7 @@ pub struct CheckRun<A: Allocator = Global> {
 }
 
 /// 执行 git 命令并返回是否成功与 stdout 文本。
+/// `git` 命令行输出与错误文本属于外部命令边界，中间结果保留 std `String`。
 fn run_git_(dir: &Path, args: &[&str]) -> Result<(bool, String), String> {
     let output = Command::new("git")
         .arg("-C")
@@ -66,6 +102,7 @@ fn run_git_(dir: &Path, args: &[&str]) -> Result<(bool, String), String> {
 }
 
 /// 取得仓库根目录。
+/// 返回值为 OS 路径，保留 std `PathBuf` 边界。
 pub fn git_repo_root(root: &Path) -> Result<PathBuf, String> {
     let (ok, text) = run_git_(root, &["rev-parse", "--show-toplevel"])?;
     if !ok {
@@ -79,43 +116,56 @@ pub fn git_repo_root(root: &Path) -> Result<PathBuf, String> {
 }
 
 /// 把分支名、标签或短提交号解析为完整提交号。
+///
+/// 兼容入口：使用 `Global` allocator 并以 std `String` 返回（git 命令行文本边界）；
+/// 需要自定义 allocator 时使用 [`git_rev_parse_with`]。
 pub fn git_rev_parse(root: &Path, revision: &str) -> Result<String, String> {
+    git_rev_parse_with(root, revision, Global).map(|value| value.as_str().to_string())
+}
+
+/// 把分支名、标签或短提交号解析为完整提交号；结果由 `alloc` 分配。
+pub fn git_rev_parse_with<A: AllocatorClone>(
+    root: &Path,
+    revision: &str,
+    alloc: A,
+) -> Result<AbsString<A>, String> {
     let repo = git_repo_root(root)?;
     let (ok, text) = run_git_(&repo, &["rev-parse", revision])?;
     if !ok {
         return Err(format!("无法解析 git 版本：{revision}"));
     }
-    let value = text.trim().to_string();
+    let value = text.trim();
     if value.is_empty() {
         return Err(format!("git 版本为空：{revision}"));
     }
-    Ok(value)
+    Ok(AbsString::from_str_in(value, alloc))
 }
 
-/// 读取当前分支、提交与工作区状态。
-pub fn git_info(root: &Path) -> Result<GitInfo, String> {
+/// 读取当前分支、提交与工作区状态（兼容入口，使用 `Global`）。
+///
+/// 需要自定义 allocator 时使用 [`git_info_with`]。
+pub fn git_info(root: &Path) -> Result<GitInfo<Global>, String> {
+    git_info_with(root, Global)
+}
+
+/// 读取当前分支、提交与工作区状态；结果由 `alloc` 分配。
+pub fn git_info_with<A: AllocatorClone>(root: &Path, alloc: A) -> Result<GitInfo<A>, String> {
     let repo = git_repo_root(root)?;
     let (_, commit) = run_git_(&repo, &["rev-parse", "HEAD"])?;
     let (_, branch) = run_git_(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let (parent_ok, parent) = run_git_(&repo, &["rev-parse", "HEAD^"])?;
     let (_, status) = run_git_(&repo, &["status", "--porcelain"])?;
+    let commit_text = commit.trim();
+    let parent_text = parent.trim();
     Ok(GitInfo {
-        commit: {
-            let text = commit.trim().to_string();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
+        commit: if commit_text.is_empty() {
+            None
+        } else {
+            Some(AbsString::from_str_in(commit_text, A::clone(&alloc)))
         },
-        branch: branch.trim().to_string(),
-        parent: if parent_ok {
-            let text = parent.trim().to_string();
-            if text.is_empty() {
-                None
-            } else {
-                Some(text)
-            }
+        branch: AbsString::from_str_in(branch.trim(), A::clone(&alloc)),
+        parent: if parent_ok && !parent_text.is_empty() {
+            Some(AbsString::from_str_in(parent_text, A::clone(&alloc)))
         } else {
             None
         },
@@ -135,29 +185,64 @@ fn is_internal_path_(path: &str) -> bool {
 }
 
 /// 把仓库相对路径转换为扫描根相对路径。
-fn root_relative_(repo_root: &Path, root: &Path, repo_relative: &str) -> Option<String> {
+fn root_relative_<A: AllocatorClone>(
+    repo_root: &Path,
+    root: &Path,
+    repo_relative: &str,
+    alloc: &A,
+) -> Option<AbsString<A>> {
     let root_abs = fs::canonicalize(root).ok()?;
     let repo_abs = fs::canonicalize(repo_root).ok()?;
     let full = repo_abs.join(repo_relative);
     let relative = full.strip_prefix(&root_abs).ok()?;
-    let mut parts = Vec::new();
+    let mut parts = Vec::new_in(A::clone(alloc));
     for component in relative.components() {
-        parts.push(component.as_os_str().to_str()?.to_string());
+        parts.push(AbsString::from_str_in(
+            component.as_os_str().to_str()?,
+            A::clone(alloc),
+        ));
     }
     if parts.is_empty() {
         None
     } else {
-        Some(parts.join("/"))
+        let mut out = AbsString::new_in(A::clone(alloc));
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0usize {
+                out.push('/');
+            }
+            out.push_str(part.as_str());
+        }
+        Some(out)
     }
 }
 
 /// 列出相对 base（缺省为 HEAD）修改/删除的已跟踪文件，以及未跟踪文件。
 ///
 /// 路径相对 `root`，并按字典序去重。
+///
+/// 兼容入口：使用 `Global` allocator 并以 std `String` 返回（git 命令行文本边界）；
+/// 需要自定义 allocator 时使用 [`git_changed_files_with`]。
 pub fn git_changed_files(root: &Path, base: Option<&str>) -> Result<Vec<String>, String> {
+    git_changed_files_with(root, base, Global).map(|paths| {
+        let mut out = Vec::new();
+        for path in paths {
+            out.push(path.as_str().to_string());
+        }
+        out
+    })
+}
+
+/// 列出相对 base（缺省为 HEAD）修改/删除的已跟踪文件，以及未跟踪文件。
+///
+/// 路径相对 `root`，按字典序去重并由 `alloc` 分配。
+pub fn git_changed_files_with<A: AllocatorClone>(
+    root: &Path,
+    base: Option<&str>,
+    alloc: A,
+) -> Result<Vec<AbsString<A>, A>, String> {
     let repo = git_repo_root(root)?;
     let base = base.unwrap_or("HEAD");
-    let mut changed = BTreeSet::new();
+    let mut changed = BTreeSet::new_in(A::clone(&alloc));
     let (ok, diff) = run_git_(
         &repo,
         &["diff", "--name-only", "--no-renames", base, "--"],
@@ -166,8 +251,8 @@ pub fn git_changed_files(root: &Path, base: Option<&str>) -> Result<Vec<String>,
         return Err(format!("git diff 失败（base={base}）"));
     }
     for line in diff.lines() {
-        if let Some(path) = root_relative_(&repo, root, line.trim())
-            && !is_internal_path_(&path)
+        if let Some(path) = root_relative_(&repo, root, line.trim(), &alloc)
+            && !is_internal_path_(path.as_str())
         {
             changed.insert(path);
         }
@@ -180,23 +265,44 @@ pub fn git_changed_files(root: &Path, base: Option<&str>) -> Result<Vec<String>,
         return Err("git ls-files 失败".to_string());
     }
     for line in untracked.lines() {
-        if let Some(path) = root_relative_(&repo, root, line.trim())
-            && !is_internal_path_(&path)
+        if let Some(path) = root_relative_(&repo, root, line.trim(), &alloc)
+            && !is_internal_path_(path.as_str())
         {
             changed.insert(path);
         }
     }
-    Ok(changed.into_iter().collect())
+    let mut out = Vec::new_in(A::clone(&alloc));
+    for path in changed {
+        out.push(path);
+    }
+    Ok(out)
 }
 
 /// 读取某个版本中的文件内容；文件在该版本不存在时返回 `None`。
+///
+/// 兼容入口：使用 `Global` allocator 并以 std `String` 返回（git 命令行文本边界）；
+/// 需要自定义 allocator 时使用 [`git_show_file_with`]。
 pub fn git_show_file(
     root: &Path,
     revision: &str,
     path: &str,
 ) -> Result<Option<String>, String> {
+    git_show_file_with(root, revision, path, Global)
+        .map(|content| content.map(|text| text.as_str().to_string()))
+}
+
+/// 读取某个版本中的文件内容；文件在该版本不存在时返回 `None`。
+/// 结果文本由 `alloc` 分配。
+pub fn git_show_file_with<A: AllocatorClone>(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    alloc: A,
+) -> Result<Option<AbsString<A>>, String> {
     let repo = git_repo_root(root)?;
     let repo_relative = {
+        // 仓库相对路径拼接与 `git show` 的 `rev:path` 规格属于 OS 路径 / git CLI
+        // 边界，中间文本保留 std `String`。
         let root_abs = fs::canonicalize(root)
             .map_err(|error| format!("规范化扫描根失败：{error}"))?;
         let repo_abs = fs::canonicalize(&repo)
@@ -225,9 +331,9 @@ pub fn git_show_file(
     if !output.status.success() {
         return Ok(None);
     }
-    String::from_utf8(output.stdout)
-        .map(Some)
-        .map_err(|error| format!("版本文件不是有效 UTF-8：{error}"))
+    let text = String::from_utf8(output.stdout)
+        .map_err(|error| format!("版本文件不是有效 UTF-8：{error}"))?;
+    Ok(Some(AbsString::from_str_in(&text, alloc)))
 }
 
 /// `cargo check` JSON 输出的顶层行。
@@ -236,13 +342,13 @@ pub fn git_show_file(
 /// @domain cargo
 /// @layer reporting_layer
 #[derive(Decode)]
-struct CargoLine_ {
+struct CargoLine_<A: Allocator = Global> {
     /// 行类型。
     #[denco(rename = "reason")]
-    reason_: Option<String>,
+    reason_: Option<abs_str::String<A>>,
     /// 编译器消息。
     #[denco(rename = "message")]
-    message_: Option<CompilerMessage_>,
+    message_: Option<CompilerMessage_<A>>,
 }
 
 /// 编译器消息。
@@ -251,16 +357,16 @@ struct CargoLine_ {
 /// @domain cargo
 /// @layer reporting_layer
 #[derive(Decode)]
-struct CompilerMessage_ {
+struct CompilerMessage_<A: Allocator = Global> {
     /// 级别。
     #[denco(rename = "level")]
-    level_: String,
+    level_: abs_str::String<A>,
     /// 文本。
     #[denco(rename = "message")]
-    message_: String,
+    message_: abs_str::String<A>,
     /// 位置列表。
-    #[denco(rename = "spans", default)]
-    spans_: Vec<MessageSpan_>,
+    #[denco(rename = "spans")]
+    spans_: Option<Vec<MessageSpan_<A>, A>>,
 }
 
 /// 编译器消息的位置。
@@ -269,10 +375,10 @@ struct CompilerMessage_ {
 /// @domain cargo
 /// @layer reporting_layer
 #[derive(Decode)]
-struct MessageSpan_ {
+struct MessageSpan_<A: Allocator = Global> {
     /// 文件路径（相对 workspace 根）。
     #[denco(rename = "file_name")]
-    file_name_: String,
+    file_name_: abs_str::String<A>,
     /// 起始行（1-based）。
     #[denco(rename = "line_start")]
     line_start_: u32,
@@ -291,10 +397,13 @@ struct MessageSpan_ {
 }
 
 /// 解析一行 cargo check JSON；未知字段跳过以兼容 cargo 输出的扩展字段。
-fn decode_cargo_line_(line: &str) -> Option<CargoLine_> {
+fn decode_cargo_line_<A: Allocator + Clone>(line: &str, alloc: &A) -> Option<CargoLine_<A>> {
     let mut config = JsonFormatConfig::compact_default();
     config.message.unknown = UnknownPolicy::Skip;
-    let parser = CargoLine_::decoder_with_ctx(DecodeCtx::value(config.message, Global));
+    let parser = CargoLine_::<A>::decoder_with_ctx(DecodeCtx::value(
+        config.message,
+        A::clone(alloc),
+    ));
     let decoder = JsonDecoder::new(parser, config);
     let mut cursor = line.as_bytes();
     let mut window = [0u8; 8192usize];
@@ -308,13 +417,14 @@ pub fn parse_cargo_check_output<A: Allocator + Clone>(
     alloc: &A,
 ) -> CheckRun<A> {
     let mut diagnostics = Vec::new_in(A::clone(alloc));
+    // cargo JSON 输出文本属于外部命令输出边界，读取时先保留 std &str。
     let text = String::from_utf8_lossy(stdout);
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        let Some(parsed) = decode_cargo_line_(line) else {
+        let Some(parsed) = decode_cargo_line_(line, alloc) else {
             continue;
         };
         if parsed.reason_.as_deref() != Some("compiler-message") {
@@ -328,26 +438,28 @@ pub fn parse_cargo_check_output<A: Allocator + Clone>(
             "warning" => DiagnosticLevel::Warning,
             _ => continue,
         };
-        let span = message
-            .spans_
-            .iter()
-            .find(|span| span.is_primary_)
-            .or_else(|| message.spans_.first())
-            .map(|span| SourceSpan {
-                file: AbsString::from_str_in(&span.file_name_, A::clone(alloc)),
-                range: TextRange { start: 0, end: 0 },
-                start: SourcePos {
-                    line: span.line_start_,
-                    column: span.column_start_,
-                },
-                end: SourcePos {
-                    line: span.line_end_,
-                    column: span.column_end_,
-                },
-            });
+        let span = {
+            let spans = message.spans_.as_deref().unwrap_or(&[]);
+            spans
+                .iter()
+                .find(|span| span.is_primary_)
+                .or_else(|| spans.first())
+                .map(|span| SourceSpan {
+                    file: span.file_name_.clone(),
+                    range: TextRange { start: 0, end: 0 },
+                    start: SourcePos {
+                        line: span.line_start_,
+                        column: span.column_start_,
+                    },
+                    end: SourcePos {
+                        line: span.line_end_,
+                        column: span.column_end_,
+                    },
+                })
+        };
         diagnostics.push(CheckDiagnostic {
             level,
-            message: AbsString::from_str_in(&message.message_, A::clone(alloc)),
+            message: message.message_,
             span,
         });
     }
@@ -379,6 +491,7 @@ pub fn run_cargo_check<A: Allocator + Clone>(
             diagnostics: Vec::new_in(A::clone(alloc)),
         });
     }
+    // 错误文本来自外部 cargo 命令输出边界，保留 std `String`。
     let output = Command::new("cargo")
         .arg("check")
         .arg("--workspace")
@@ -401,6 +514,8 @@ mod tests_ {
         sync::atomic::{AtomicU64, Ordering},
         time::UNIX_EPOCH,
     };
+
+    use bumplist_alloc::{BumpListAlloc, PageSize};
 
     use super::*;
 
@@ -535,5 +650,74 @@ mod tests_ {
         let span = run.diagnostics[0].span.as_ref().expect("warning 应有位置");
         assert_eq!(span.start.line, 1);
         assert_eq!(span.start.column, 3);
+    }
+
+    /// 测试目标：`git_info_with`、git 辅助与 `parse_cargo_check_output` 按调用者传入的
+    /// `BumpListAlloc` 分配结果。
+    /// Test goal: `git_info_with`, the git helpers and `parse_cargo_check_output` allocate
+    /// their results from the caller-provided `BumpListAlloc`.
+    ///
+    /// - 手段：在临时 git 仓库中提交一个文件并修改它，然后用 `BumpListAlloc` 调用
+    ///   `git_info_with`、`git_changed_files_with`、`git_show_file_with`、
+    ///   `git_rev_parse_with`，并用同一 allocator 解析一条 cargo JSON 诊断。
+    /// - 判定：版本信息已填充且 dirty 为真，脏文件包含被修改文件，旧版本内容正确，
+    ///   HEAD 提交号与版本信息一致，诊断消息与位置正确。
+    /// - Method: commit a file in a temp git repo, modify it, then call `git_info_with`,
+    ///   `git_changed_files_with`, `git_show_file_with` and `git_rev_parse_with` with a
+    ///   `BumpListAlloc`, and parse one cargo JSON diagnostic with the same allocator.
+    /// - Verdict: git info is populated and dirty, the changed list contains the modified
+    ///   file, the old content matches, the HEAD revision equals the reported commit, and
+    ///   the diagnostic message and span are correct.
+    #[test]
+    fn custom_allocator_git_info_and_cargo_output_() {
+        let root = temp_dir_();
+        fs::create_dir_all(root.join("src")).expect("创建 src 应成功");
+        fs::write(root.join("src/a.rs"), "pub fn a() {}\n").expect("写文件应成功");
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .expect("git 应可执行");
+            assert!(status.success(), "git {args:?} 应成功");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "src/a.rs"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        fs::write(root.join("src/a.rs"), "pub fn a() { 1; }\n").expect("写文件应成功");
+        let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+        let info = git_info_with(&root, alloc.clone()).expect("读取版本信息应成功");
+        assert!(info.commit.as_deref().is_some());
+        assert!(!info.branch.as_str().is_empty());
+        assert!(info.dirty);
+        let changed =
+            git_changed_files_with(&root, None, alloc.clone()).expect("读取脏文件应成功");
+        assert!(changed.iter().any(|path| path.as_str() == "src/a.rs"));
+        let old = git_show_file_with(&root, "HEAD", "src/a.rs", alloc.clone())
+            .expect("读取旧版本应成功")
+            .expect("旧文件应存在");
+        assert_eq!(old.as_str(), "pub fn a() {}\n");
+        let revision =
+            git_rev_parse_with(&root, "HEAD", alloc.clone()).expect("解析版本应成功");
+        assert_eq!(revision.as_str(), info.commit.as_deref().unwrap_or(""));
+        let line = r#"{"reason":"compiler-message","message":{"level":"error","message":"boom","spans":[{"file_name":"src/a.rs","line_start":2,"line_end":2,"column_start":1,"column_end":3,"is_primary":true}]}}"#;
+        let run = parse_cargo_check_output(format!("{line}\n").as_bytes(), false, &alloc);
+        assert_eq!(run.status, CheckStatus::Failed);
+        assert_eq!(run.diagnostics.len(), 1usize);
+        assert_eq!(run.diagnostics[0].message.as_str(), "boom");
+        let span = run.diagnostics[0].span.as_ref().expect("error 应有位置");
+        assert_eq!(span.start.line, 2);
+        assert_eq!(span.start.column, 1);
+        let _ = fs::remove_dir_all(&root);
     }
 }

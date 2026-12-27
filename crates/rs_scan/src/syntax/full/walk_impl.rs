@@ -37,16 +37,16 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_trait.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_trait.generics, &mut generics, self.alloc_);
         for bound in &item_trait.supertraits {
             if let syn::TypeParamBound::Trait(bound) = bound {
-                let text = path_string_(&bound.path);
-                if !text.is_empty() && !is_excluded_type_path_(&text, &generics) {
+                let text = path_string_(&bound.path, self.alloc_);
+                if !text.as_str().is_empty() && !is_excluded_type_path_(text.as_str(), &generics) {
                     self.push_path_relation_(
                         &id,
                         RelationKind::TypeRef,
-                        &text,
+                        text.as_str(),
                         range_of_span_(bound.span()),
                     );
                 }
@@ -68,8 +68,8 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_fn.sig.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_fn.sig.generics, &mut generics, self.alloc_);
         self.add_sig_type_refs_(&id, &item_fn.sig, &generics);
         self.add_calls_(&id, &item_fn.block, &generics);
     }
@@ -81,29 +81,29 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         parent_path: &[AbsString<A>],
         parent_id: &SymbolId<A>,
     ) {
-        let type_name = impl_type_base_(&item_impl.self_ty, self.source_);
+        let type_name = impl_type_base_(&item_impl.self_ty, self.source_, self.alloc_);
         let trait_path = item_impl
             .trait_
             .as_ref()
-            .map(|(_, path, _)| path_string_(path));
-        let path = self.impl_path_(parent_path, &type_name, trait_path.as_deref());
+            .map(|(_, path, _)| path_string_(path, self.alloc_));
+        let path = self.impl_path_(parent_path, type_name.as_str(), trait_path.as_deref());
         let (id, span) = self.add_symbol_(
             DeclKind::Impl,
-            &type_name,
+            type_name.as_str(),
             path.clone(),
             item_impl.span(),
             Visibility::Private,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_impl.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_impl.generics, &mut generics, self.alloc_);
         if let Some((_, trait_path_node, _)) = &item_impl.trait_ {
-            let text = path_string_(trait_path_node);
-            if !text.is_empty() && !is_excluded_type_path_(&text, &generics) {
+            let text = path_string_(trait_path_node, self.alloc_);
+            if !text.as_str().is_empty() && !is_excluded_type_path_(text.as_str(), &generics) {
                 self.push_path_relation_(
                     &id,
                     RelationKind::Impl,
-                    &text,
+                    text.as_str(),
                     range_of_span_(trait_path_node.span()),
                 );
                 self.add_type_refs_(&id, &Type::Path(syn::TypePath {
@@ -134,8 +134,8 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             visibility,
         );
         self.push_contains_(parent_id, &id, span);
-        let mut generics = Vec::new();
-        generic_names_(&item_type.generics, &mut generics);
+        let mut generics = Vec::new_in(A::clone(self.alloc_));
+        generic_names_(&item_type.generics, &mut generics, self.alloc_);
         self.add_type_refs_(&id, &item_type.ty, &generics);
     }
 
@@ -170,7 +170,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         items: &[TraitItem],
         parent_path: &[AbsString<A>],
         parent_id: &SymbolId<A>,
-        outer_generics: &[String],
+        outer_generics: &[AbsString<A>],
     ) {
         for item in items {
             match item {
@@ -185,8 +185,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         Visibility::Private,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    let mut generics = outer_generics.to_vec();
-                    generic_names_(&item_fn.sig.generics, &mut generics);
+                    let mut generics = Vec::new_in(A::clone(self.alloc_));
+                    for name in outer_generics {
+                        generics.push(name.clone());
+                    }
+                    generic_names_(&item_fn.sig.generics, &mut generics, self.alloc_);
                     self.add_sig_type_refs_(&id, &item_fn.sig, &generics);
                     if let Some(block) = &item_fn.default {
                         self.add_calls_(&id, block, &generics);
@@ -203,8 +206,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         Visibility::Private,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    let mut generics = outer_generics.to_vec();
-                    generic_names_(&item_const.generics, &mut generics);
+                    let mut generics = Vec::new_in(A::clone(self.alloc_));
+                    for name in outer_generics {
+                        generics.push(name.clone());
+                    }
+                    generic_names_(&item_const.generics, &mut generics, self.alloc_);
                     self.add_type_refs_(&id, &item_const.ty, &generics);
                 }
                 TraitItem::Type(item_type) => {
@@ -219,8 +225,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                     );
                     self.push_contains_(parent_id, &id, span);
                     if let Some((_, ty)) = &item_type.default {
-                        let mut generics = outer_generics.to_vec();
-                        generic_names_(&item_type.generics, &mut generics);
+                        let mut generics = Vec::new_in(A::clone(self.alloc_));
+                        for name in outer_generics {
+                            generics.push(name.clone());
+                        }
+                        generic_names_(&item_type.generics, &mut generics, self.alloc_);
                         self.add_type_refs_(&id, ty, &generics);
                     }
                 }
@@ -235,7 +244,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         items: &[ImplItem],
         parent_path: &[AbsString<A>],
         parent_id: &SymbolId<A>,
-        outer_generics: &[String],
+        outer_generics: &[AbsString<A>],
     ) {
         for item in items {
             match item {
@@ -251,8 +260,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         visibility,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    let mut generics = outer_generics.to_vec();
-                    generic_names_(&item_fn.sig.generics, &mut generics);
+                    let mut generics = Vec::new_in(A::clone(self.alloc_));
+                    for name in outer_generics {
+                        generics.push(name.clone());
+                    }
+                    generic_names_(&item_fn.sig.generics, &mut generics, self.alloc_);
                     self.add_sig_type_refs_(&id, &item_fn.sig, &generics);
                     self.add_calls_(&id, &item_fn.block, &generics);
                 }
@@ -268,8 +280,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         visibility,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    let mut generics = outer_generics.to_vec();
-                    generic_names_(&item_const.generics, &mut generics);
+                    let mut generics = Vec::new_in(A::clone(self.alloc_));
+                    for name in outer_generics {
+                        generics.push(name.clone());
+                    }
+                    generic_names_(&item_const.generics, &mut generics, self.alloc_);
                     self.add_type_refs_(&id, &item_const.ty, &generics);
                 }
                 ImplItem::Type(item_type) => {
@@ -284,8 +299,11 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                         visibility,
                     );
                     self.push_contains_(parent_id, &id, span);
-                    let mut generics = outer_generics.to_vec();
-                    generic_names_(&item_type.generics, &mut generics);
+                    let mut generics = Vec::new_in(A::clone(self.alloc_));
+                    for name in outer_generics {
+                        generics.push(name.clone());
+                    }
+                    generic_names_(&item_type.generics, &mut generics, self.alloc_);
                     self.add_type_refs_(&id, &item_type.ty, &generics);
                 }
                 _ => {}

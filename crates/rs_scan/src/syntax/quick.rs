@@ -31,9 +31,9 @@ pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
     /// 折叠空白后的签名头部。
     pub(crate) header_: AbsString<A>,
     /// 挂在该声明前的外置注释 token。
-    pub(crate) outer_comments_: Vec<CommentToken>,
+    pub(crate) outer_comments_: Vec<CommentToken, A>,
     /// 挂在该声明内部的内置注释 token。
-    pub(crate) inner_comments_: Vec<CommentToken>,
+    pub(crate) inner_comments_: Vec<CommentToken, A>,
     /// 嵌套条目。
     pub(crate) children_: Vec<SyntaxItem<A>, A>,
 }
@@ -45,11 +45,11 @@ pub(crate) struct SyntaxItem<A: Allocator = alloc::alloc::Global> {
 /// @layer acquisition_layer
 pub(crate) struct SyntaxFile<A: Allocator = alloc::alloc::Global> {
     /// 文件级内置注释 token。
-    pub(crate) file_comments_: Vec<CommentToken>,
+    pub(crate) file_comments_: Vec<CommentToken, A>,
     /// 顶层条目。
     pub(crate) items_: Vec<SyntaxItem<A>, A>,
     /// 未关联到声明的外置注释组。
-    pub(crate) orphan_groups_: Vec<Vec<CommentToken>>,
+    pub(crate) orphan_groups_: Vec<Vec<CommentToken, A>, A>,
     /// 语法诊断。
     pub(crate) diagnostics_: Vec<ScanDiagnostic<A>, A>,
 }
@@ -130,7 +130,7 @@ fn impl_type_name_<A: Allocator + Clone>(node: Node<'_>, source: &str, alloc: &A
 /// @layer acquisition_layer
 struct Parsed<A: Allocator> {
     items_: Vec<SyntaxItem<A>, A>,
-    orphan_groups_: Vec<Vec<CommentToken>>,
+    orphan_groups_: Vec<Vec<CommentToken, A>, A>,
     diagnostics_: Vec<ScanDiagnostic<A>, A>,
 }
 
@@ -153,16 +153,17 @@ struct Ctx<'a, A: Allocator> {
 /// @domain syntax
 /// @layer acquisition_layer
 struct ScopeResult<A: Allocator> {
-    inner_comments_: Vec<CommentToken>,
+    inner_comments_: Vec<CommentToken, A>,
     items_: Vec<SyntaxItem<A>, A>,
 }
 
 /// 把挂起的外置注释组作为游离注释保存。
-fn flush_orphan_<A: Allocator>(pending: &mut Vec<CommentToken>, ctx: &mut Ctx<'_, A>) {
+fn flush_orphan_<A: Allocator + Clone>(pending: &mut Vec<CommentToken, A>, ctx: &mut Ctx<'_, A>) {
     if pending.is_empty() {
         return;
     }
-    ctx.parsed_.orphan_groups_.push(core::mem::take(pending));
+    let orphan = core::mem::replace(pending, Vec::new_in(A::clone(ctx.alloc_)));
+    ctx.parsed_.orphan_groups_.push(orphan);
 }
 
 /// 读取一个声明节点的名字。
@@ -193,7 +194,7 @@ fn build_item_<A: Allocator + Clone>(
     node: Node<'_>,
     kind: DeclKind,
     parent_path: &[AbsString<A>],
-    outer_comments: Vec<CommentToken>,
+    outer_comments: Vec<CommentToken, A>,
     ctx: &mut Ctx<'_, A>,
 ) -> SyntaxItem<A> {
     let file_ = ctx.file_;
@@ -230,7 +231,7 @@ fn build_item_<A: Allocator + Clone>(
         .unwrap_or_else(|| node.end_byte());
     let header = collapse_ws_(source_, node.start_byte(), header_end, alloc_);
 
-    let mut inner_comments = Vec::new();
+    let mut inner_comments = Vec::new_in(A::clone(alloc_));
     let mut children = Vec::new_in(A::clone(alloc_));
     if matches!(kind, DeclKind::Module | DeclKind::Trait | DeclKind::Impl)
         && let Some(body) = body
@@ -258,8 +259,8 @@ fn collect_scope_<A: Allocator + Clone>(
     ctx: &mut Ctx<'_, A>,
 ) -> ScopeResult<A> {
     let mut items = Vec::new_in(A::clone(ctx.alloc_));
-    let mut outer_pending: Vec<CommentToken> = Vec::new();
-    let mut inner_pending: Vec<CommentToken> = Vec::new();
+    let mut outer_pending: Vec<CommentToken, A> = Vec::new_in(A::clone(ctx.alloc_));
+    let mut inner_pending: Vec<CommentToken, A> = Vec::new_in(A::clone(ctx.alloc_));
     let mut child_index = 0u32;
     while let Some(child) = scope.child(child_index) {
         child_index += 1;
@@ -281,7 +282,8 @@ fn collect_scope_<A: Allocator + Clone>(
             continue;
         }
         if let Some(kind) = item_kind_(child_kind) {
-            let outer_comments = core::mem::take(&mut outer_pending);
+            let outer_comments =
+                core::mem::replace(&mut outer_pending, Vec::new_in(A::clone(ctx.alloc_)));
             let item = build_item_(child, kind, parent_path, outer_comments, ctx);
             items.push(item);
             continue;
@@ -313,7 +315,7 @@ pub(crate) fn parse_quick_<A: Allocator + Clone>(
     let root = tree.root_node();
     let mut parsed = Parsed {
         items_: Vec::new_in(A::clone(alloc)),
-        orphan_groups_: Vec::new(),
+        orphan_groups_: Vec::new_in(A::clone(alloc)),
         diagnostics_: Vec::new_in(A::clone(alloc)),
     };
     let file_comments;

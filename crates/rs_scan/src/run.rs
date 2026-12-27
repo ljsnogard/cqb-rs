@@ -1,7 +1,7 @@
 //! rs_scan 初始化/增量扫描执行流程。
 
 use alloc::vec::Vec as AllocVec;
-use core::alloc::Allocator;
+use core::alloc::{Allocator, AllocatorClone};
 use std::{
     collections::BTreeSet,
     path::Path,
@@ -15,18 +15,25 @@ use cqb_core::indexing::{
     VersionMeta, delta_from_snapshots, diff_relations, diff_symbols,
 };
 use cqb_rs_scan::{
-    CheckRun, Scanner, git_changed_files, git_rev_parse, git_show_file, run_cargo_check,
-    protocol::snapshot_of_outlines_ref,
+    CheckRun, Scanner, git_changed_files_with, git_rev_parse_with, git_show_file_with,
+    run_cargo_check, protocol::snapshot_of_outlines_ref,
 };
 
 use crate::{ScanAlloc, cli::Args, http, scope};
 
+/// 文件内容映射条目：相对路径键与可选源码文本。
+type ContentEntry_ = (AbsString<ScanAlloc>, Option<AbsString<ScanAlloc>>);
+
 /// 把文件绝对路径转换为 Scanner 使用的相对路径键。
-pub(crate) fn relative_key_(root: &Path, file: &Path) -> Result<String, String> {
+pub(crate) fn relative_key_<A: AllocatorClone>(
+    root: &Path,
+    file: &Path,
+    alloc: &A,
+) -> Result<AbsString<A>, String> {
     let relative = file
         .strip_prefix(root)
         .map_err(|_| format!("文件 {} 不在扫描根 {} 内", file.display(), root.display()))?;
-    let mut key = String::new();
+    let mut key = AbsString::new_in(A::clone(alloc));
     for (index, component) in relative.components().enumerate() {
         let Some(text) = component.as_os_str().to_str() else {
             return Err(format!("路径不是有效 UTF-8：{}", file.display()));
@@ -36,13 +43,15 @@ pub(crate) fn relative_key_(root: &Path, file: &Path) -> Result<String, String> 
         }
         key.push_str(text);
     }
-    if key.is_empty() {
+    if key.as_str().is_empty() {
         return Err(format!("文件路径为空：{}", file.display()));
     }
     Ok(key)
 }
 
 /// 在 compio 阻塞线程池上执行同步操作。
+// 线程池边界：闭包返回值与错误文本跨线程传递，错误保留 std `String`；
+// 文件系统路径仍使用 std `Path` / `PathBuf` 边界。
 pub(crate) async fn run_blocking_<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -61,11 +70,11 @@ fn now_secs_() -> u64 {
 }
 
 /// 构造版本元数据。
-fn version_meta_<A: Allocator + Clone>(
+fn version_meta_<A: AllocatorClone>(
     root: &Path,
-    git: Option<&cqb_rs_scan::GitInfo>,
-    commit: Option<String>,
-    parent: Option<String>,
+    git: Option<&cqb_rs_scan::GitInfo<A>>,
+    commit: Option<&str>,
+    parent: Option<&str>,
     workspace: bool,
     check: CheckStatus,
     alloc: &A,
@@ -76,8 +85,8 @@ fn version_meta_<A: Allocator + Clone>(
             git.map(|info| info.branch.as_str()).unwrap_or("unknown"),
             A::clone(alloc),
         ),
-        commit: commit.map(|commit| AbsString::from_str_in(&commit, A::clone(alloc))),
-        parent: parent.map(|parent| AbsString::from_str_in(&parent, A::clone(alloc))),
+        commit: commit.map(|commit| AbsString::from_str_in(commit, A::clone(alloc))),
+        parent: parent.map(|parent| AbsString::from_str_in(parent, A::clone(alloc))),
         created_at: now_secs_(),
         workspace,
         check,
@@ -172,21 +181,27 @@ fn requires_full_rebuild_<A: Allocator + Clone>(
 /// 读取当前工作区中若干相对路径的文件内容；不存在的文件返回 `None`。
 async fn read_current_contents_(
     root: &Path,
-    keys: &[String],
-) -> Result<Vec<(String, Option<String>)>, String> {
-    let mut out = Vec::new();
+    keys: &[AbsString<ScanAlloc>],
+    alloc: &ScanAlloc,
+) -> Result<AllocVec<ContentEntry_, ScanAlloc>, String> {
+    let mut out = AllocVec::new_in(alloc.clone());
     for key in keys {
-        let path = root.join(key);
+        let path = root.join(key.as_str());
         match compio::fs::read(&path).await {
             Ok(bytes) => {
-                let text = String::from_utf8(bytes)
-                    .map_err(|error| format!("源文件 {key} 不是有效 UTF-8：{error}"))?;
-                out.push((key.clone(), Some(text)));
+                let text = core::str::from_utf8(&bytes)
+                    .map_err(|error| format!("源文件 {} 不是有效 UTF-8：{error}", key.as_str()))?;
+                out.push((
+                    key.clone(),
+                    Some(AbsString::from_str_in(text, alloc.clone())),
+                ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 out.push((key.clone(), None));
             }
-            Err(error) => return Err(format!("读取 {key} 失败：{error}")),
+            Err(error) => {
+                return Err(format!("读取 {} 失败：{error}", key.as_str()));
+            }
         }
     }
     Ok(out)
@@ -196,14 +211,13 @@ async fn read_current_contents_(
 fn read_base_contents_(
     root: &Path,
     revision: &str,
-    keys: &[String],
-) -> Result<Vec<(String, Option<String>)>, String> {
-    let mut out = Vec::new();
+    keys: &[AbsString<ScanAlloc>],
+    alloc: &ScanAlloc,
+) -> Result<AllocVec<ContentEntry_, ScanAlloc>, String> {
+    let mut out = AllocVec::new_in(alloc.clone());
     for key in keys {
-        out.push((
-            key.clone(),
-            git_show_file(root, revision, key)?,
-        ));
+        let content = git_show_file_with(root, revision, key.as_str(), alloc.clone())?;
+        out.push((key.clone(), content));
     }
     Ok(out)
 }
@@ -211,7 +225,7 @@ fn read_base_contents_(
 /// 用内存中的文件内容构造扫描器。
 async fn scanner_with_contents_(
     root: &Path,
-    contents: &[(String, Option<String>)],
+    contents: &[ContentEntry_],
     alloc: ScanAlloc,
 ) -> Result<Scanner<ScanAlloc>, String> {
     let mut scanner = Scanner::new_in_async(root, alloc)
@@ -220,7 +234,7 @@ async fn scanner_with_contents_(
     for (key, content) in contents {
         if let Some(source) = content {
             scanner
-                .set_file(Path::new(key), source)
+                .set_file(Path::new(key.as_str()), source.as_str())
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -255,7 +269,7 @@ pub(crate) async fn run_init_(
     args: &Args,
     alloc: &ScanAlloc,
     resolved: &scope::ResolvedScope_,
-    git: Option<&cqb_rs_scan::GitInfo>,
+    git: Option<&cqb_rs_scan::GitInfo<ScanAlloc>>,
 ) -> Result<(), String> {
     let check = run_check_(args, alloc).await?;
     let mut scanner = Scanner::new_in_async(&args.root_, alloc.clone())
@@ -268,8 +282,8 @@ pub(crate) async fn run_init_(
     let meta = version_meta_(
         &args.root_,
         git,
-        git.and_then(|info| info.commit.clone()),
-        git.and_then(|info| info.parent.clone()),
+        git.and_then(|info| info.commit.as_deref()),
+        git.and_then(|info| info.parent.as_deref()),
         git.map(|info| info.dirty).unwrap_or(true),
         check.status,
         alloc,
@@ -277,7 +291,7 @@ pub(crate) async fn run_init_(
     let mut snapshot = snapshot_from_scanner_(&scanner, meta, check.diagnostics, alloc);
     trim_snapshot_(&mut snapshot, resolved.range_, alloc);
     let request = IndexRequest::Snapshot(snapshot);
-    let response = http::send_index_request_(&args.socket_, &request).await?;
+    let response = http::send_index_request_(&args.socket_, &request, alloc).await?;
     eprintln!(
         "rs_scan: 已提交快照版本 {}（{} 个符号，{} 个关系）",
         response.version.id, response.symbols, response.relations
@@ -290,33 +304,38 @@ pub(crate) async fn run_incremental_(
     args: &Args,
     alloc: &ScanAlloc,
     resolved: &scope::ResolvedScope_,
-    git: &cqb_rs_scan::GitInfo,
-    target_keys: &BTreeSet<String>,
+    git: &cqb_rs_scan::GitInfo<ScanAlloc>,
+    target_keys: &BTreeSet<AbsString<ScanAlloc>, ScanAlloc>,
 ) -> Result<(), String> {
     let base_ref = args.base_.as_deref().unwrap_or("HEAD");
+    let base_commit = {
+        let root = args.root_.clone();
+        let base_ref_owned = base_ref.to_string();
+        let parse_alloc = alloc.clone();
+        run_blocking_(move || git_rev_parse_with(&root, &base_ref_owned, parse_alloc)).await?
+    };
     let root = args.root_.clone();
     let base_ref_owned = base_ref.to_string();
-    let base_commit = run_blocking_(move || git_rev_parse(&root, &base_ref_owned)).await?;
-    let root = args.root_.clone();
-    let base_ref_owned = base_ref.to_string();
+    let dirty_alloc = alloc.clone();
     let dirty_paths = run_blocking_(move || {
-        git_changed_files(&root, Some(&base_ref_owned))
+        git_changed_files_with(&root, Some(&base_ref_owned), dirty_alloc)
     })
     .await?;
-    let relevant_dirty: Vec<String> = dirty_paths
-        .into_iter()
-        .filter(|key| key.ends_with(".rs"))
-        .filter(|key| {
-            target_keys.contains(key)
-                || scope::key_in_roots_(&args.root_, key, &resolved.roots_)
-        })
-        .collect();
+    let mut relevant_dirty = AllocVec::new_in(alloc.clone());
+    for key in dirty_paths {
+        if key.as_str().ends_with(".rs")
+            && (target_keys.contains(key.as_str())
+                || scope::key_in_roots_(&args.root_, key.as_str(), &resolved.roots_))
+        {
+            relevant_dirty.push(key);
+        }
+    }
 
     let check = run_check_(args, alloc).await?;
     let base_meta = version_meta_(
         &args.root_,
         Some(git),
-        Some(base_commit.clone()),
+        Some(base_commit.as_str()),
         None,
         true,
         CheckStatus::Skipped,
@@ -325,8 +344,8 @@ pub(crate) async fn run_incremental_(
     let head_meta = version_meta_(
         &args.root_,
         Some(git),
-        git.commit.clone(),
-        git.parent.clone(),
+        git.commit.as_deref(),
+        git.parent.as_deref(),
         git.dirty,
         check.status,
         alloc,
@@ -336,9 +355,10 @@ pub(crate) async fn run_incremental_(
         let root = args.root_.clone();
         let revision = base_commit.clone();
         let keys = relevant_dirty.clone();
-        run_blocking_(move || read_base_contents_(&root, &revision, &keys)).await?
+        let read_alloc = alloc.clone();
+        run_blocking_(move || read_base_contents_(&root, &revision, &keys, &read_alloc)).await?
     };
-    let new_current = read_current_contents_(&args.root_, &relevant_dirty).await?;
+    let new_current = read_current_contents_(&args.root_, &relevant_dirty, alloc).await?;
     let old_scanner = scanner_with_contents_(&args.root_, &old_base, alloc.clone()).await?;
     let new_scanner = scanner_with_contents_(&args.root_, &new_current, alloc.clone()).await?;
     let mut old_fragment = snapshot_from_scanner_(
@@ -365,17 +385,23 @@ pub(crate) async fn run_incremental_(
             .scan_all_async(&resolved.files_)
             .await
             .map_err(|error| error.to_string())?;
-        let old_keys_set: BTreeSet<String> = target_keys
-            .iter()
-            .cloned()
-            .chain(relevant_dirty.iter().cloned())
-            .collect();
-        let old_keys: Vec<String> = old_keys_set.into_iter().collect();
+        let mut old_keys_set = BTreeSet::new_in(alloc.clone());
+        for key in target_keys {
+            old_keys_set.insert(key.clone());
+        }
+        for key in &relevant_dirty {
+            old_keys_set.insert(key.clone());
+        }
+        let mut old_keys = AllocVec::new_in(alloc.clone());
+        for key in old_keys_set {
+            old_keys.push(key);
+        }
         let old_base = {
             let root = args.root_.clone();
             let revision = base_commit.clone();
             let keys = old_keys;
-            run_blocking_(move || read_base_contents_(&root, &revision, &keys)).await?
+            let read_alloc = alloc.clone();
+            run_blocking_(move || read_base_contents_(&root, &revision, &keys, &read_alloc)).await?
         };
         let old_scanner =
             scanner_with_contents_(&args.root_, &old_base, alloc.clone()).await?;
@@ -399,7 +425,7 @@ pub(crate) async fn run_incremental_(
         delta_from_snapshots(&old_fragment, &new_fragment, alloc)
     };
     let request = IndexRequest::Delta(delta);
-    let response = http::send_index_request_(&args.socket_, &request).await?;
+    let response = http::send_index_request_(&args.socket_, &request, alloc).await?;
     eprintln!(
         "rs_scan: 已提交增量版本 {}（{} 个变化）",
         response.version.id, response.applied
@@ -447,10 +473,10 @@ mod tests_ {
     ///   errors; path comparison is true only when fully equal.
     #[test]
     fn relative_key_and_path_eq_() {
-        let key = relative_key_(Path::new("/repo"), Path::new("/repo/src/lib.rs"))
+        let key = relative_key_(Path::new("/repo"), Path::new("/repo/src/lib.rs"), &Global)
             .expect("根内路径应可转换");
-        assert_eq!(key, "src/lib.rs");
-        assert!(relative_key_(Path::new("/repo"), Path::new("/other/lib.rs")).is_err());
+        assert_eq!(key.as_str(), "src/lib.rs");
+        assert!(relative_key_(Path::new("/repo"), Path::new("/other/lib.rs"), &Global).is_err());
         let left = [AbsString::from_str_in("a", Global)];
         let same = [AbsString::from_str_in("a", Global)];
         let other = [AbsString::from_str_in("b", Global)];
@@ -483,17 +509,20 @@ mod tests_ {
             .await
             .expect("阻塞调用应成功");
         assert_eq!(value, 42u32);
-        let contents =
-            read_current_contents_(&root, &["lib.rs".to_string()])
-                .await
-                .expect("当前源码应可读取");
-        assert_eq!(contents.len(), 1usize);
-        assert_eq!(contents[0].1.as_deref(), Some(source));
         let alloc: ScanAlloc =
             BumpListAlloc::with_big_page(Global, PageSize::P64K).expect("P64K 应受支持");
+        let keys = [AbsString::from_str_in("lib.rs", alloc.clone())];
+        let contents = read_current_contents_(&root, &keys, &alloc)
+            .await
+            .expect("当前源码应可读取");
+        assert_eq!(contents.len(), 1usize);
+        assert_eq!(contents[0].1.as_deref(), Some(source));
         let scanner = scanner_with_contents_(
             &root,
-            &[("lib.rs".to_string(), Some(source.to_string()))],
+            &[(
+                AbsString::from_str_in("lib.rs", alloc.clone()),
+                Some(AbsString::from_str_in(source, alloc.clone())),
+            )],
             alloc.clone(),
         )
         .await

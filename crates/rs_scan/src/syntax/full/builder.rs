@@ -50,7 +50,7 @@ pub(super) struct Builder_<'a, A: Allocator + Clone> {
     /// 诊断。
     pub(super) diagnostics_: Vec<ScanDiagnostic<A>, A>,
     /// 已收集的 use 导入别名（alias -> 规范化目标路径）。
-    pub(super) imports_: Vec<(String, String)>,
+    pub(super) imports_: Vec<(AbsString<A>, AbsString<A>), A>,
 }
 
 
@@ -129,14 +129,14 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
     pub(super) fn fingerprint_(&self, kind: DeclKind, name: &str, item_span: Span, header: &str) -> u64 {
         let is_container = matches!(kind, DeclKind::Module | DeclKind::Trait | DeclKind::Impl);
         let raw = if is_container {
-            header.to_string()
+            AbsString::from_str_in(header, A::clone(self.alloc_))
         } else {
             let range = range_of_span_(item_span);
             let start = range.start.min(self.source_.len());
             let end = range.end.min(self.source_.len()).max(start);
-            self.source_[start..end].to_string()
+            AbsString::from_str_in(&self.source_[start..end], A::clone(self.alloc_))
         };
-        let normalized = normalize_own_name_(&raw, name);
+        let normalized = normalize_own_name_(raw.as_str(), name, self.alloc_);
         let mut hasher = DefaultHasher::new();
         kind.hash(&mut hasher);
         normalized.hash(&mut hasher);

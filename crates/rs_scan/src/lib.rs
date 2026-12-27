@@ -88,8 +88,9 @@ mod span;
 pub use cqb_core::{indexing::TagKind, labels::MetaLabel};
 pub use error::ScanError;
 pub use incremental::{
-    CheckRun, GitInfo, git_changed_files, git_info, git_repo_root, git_rev_parse,
-    git_show_file, parse_cargo_check_output, run_cargo_check,
+    CheckRun, GitInfo, git_changed_files, git_changed_files_with, git_info, git_info_with,
+    git_repo_root, git_rev_parse, git_rev_parse_with, git_show_file, git_show_file_with,
+    parse_cargo_check_output, run_cargo_check,
 };
 pub use model::{
     DeclKind, DeclTarget, DiagnosticKind, DocBlock, FileFingerprint, FileOutline, FileUpdate,

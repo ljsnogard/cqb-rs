@@ -5,6 +5,8 @@
 //! 构建诊断与检查状态，并对仅文档/标签变化的脏文件走局部差分，其余情况升级为
 //! 全量重算后提交相对基线版本的增量。
 
+#![feature(allocator_ext, btreemap_alloc)]
+
 extern crate alloc;
 
 mod cli;
@@ -19,7 +21,7 @@ use std::{
 };
 
 use bumplist_alloc::{BigPage, BumpListAlloc, PageSize};
-use cqb_rs_scan::git_info;
+use cqb_rs_scan::git_info_with;
 
 use crate::{
     cli::{Args, parse_args_},
@@ -38,14 +40,17 @@ async fn run_async_(args: Args) -> Result<(), String> {
     let alloc: ScanAlloc = BumpListAlloc::with_big_page(Global, PageSize::P64K)
         .map_err(|error| format!("创建 BumpListAlloc 失败：{error}"))?;
     let resolved = scope::resolve_scope_(&args.root_, &args.scope_).await?;
-    let mut target_keys = BTreeSet::new();
+    let mut target_keys = BTreeSet::new_in(alloc.clone());
     for file in &resolved.files_ {
-        target_keys.insert(relative_key_(&args.root_, file)?);
+        target_keys.insert(relative_key_(&args.root_, file, &alloc)?);
     }
     let root = args.root_.clone();
-    let git = run_blocking_(move || git_info(&root).map_err(|error| error.to_string()))
-        .await
-        .ok();
+    let git_alloc = alloc.clone();
+    let git = run_blocking_(move || {
+        git_info_with(&root, git_alloc).map_err(|error| error.to_string())
+    })
+    .await
+    .ok();
     if args.incremental_ {
         let Some(git) = git.as_ref() else {
             return Err("增量扫描需要 git 仓库".into());

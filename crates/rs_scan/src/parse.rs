@@ -258,7 +258,7 @@ pub(crate) fn parse_source_<A: Allocator + Clone>(
     file: &SourcePath<A>,
     source: &str,
     fingerprint: FileFingerprint,
-    context: &FileContext,
+    context: &FileContext<A>,
     alloc: &A,
 ) -> Result<FileOutline<A>, ScanError<A>> {
     let line_index = LineIndex::new_(source, alloc);

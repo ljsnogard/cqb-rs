@@ -49,11 +49,24 @@
   --all-targets`：通过（仅既有 workspace manifest license 警告）。
 - `python3 ../format_use_imports.py --check .`：通过。
 
+## 阶段 2 已完成（本轮）
+
+- 新增 `crates/cqb_navi/src/report.rs`，定义架构报告全部 section、顶层
+  `ArchitectureReport_`、报告参数/摘要/契约与 SARIF 2.1.0 的静态 `Encode` 类型。
+- `analysis/*`、`algorithms.rs`、`contract_check`、`prepare` 等不再用
+  `serde_json::Value`/`json!` 构造报告；`Analysis_ { report_ }` 改为
+  `AnalysisSections_`；`sarif_report_` 返回静态 `SarifReport_`。
+- 报告编码使用 `OptionRepr::Null`，保持 `revision`/`cochange_error`/`violations` 等
+  可空字段的 `null` 形状；SARIF 也使用 `OptionRepr::Null` 保留 properties 的 `null`
+  字段，`locations`/`startColumn` 改为始终存在（当前违规均有文件/列时与旧输出一致）。
+- `lib.rs` 提取 `architecture_report_` 顶层组装函数；新增顶层报告 key 集合、SARIF
+  顶层 key/版本/规则与 properties null 形状断言，锁定 v2 与 SARIF 2.1.0 契约。
+- `serde_json` 现在在 `cqb_navi` 仅用于报告/SARIF 的 pretty-print 边界、仍待阶段 3 的
+  `params`/`contract`/`async_report` 解析，以及 GUI settings/history。
+
 ## 剩余阶段
 
-- **阶段 2**：`cqb_navi` 架构报告/SARIF 静态 section 类型化；需保持
-  `cqb-architecture-report/v2` 与 SARIF 2.1.0 的 JSON 形状并补形状回归测试。
-- **阶段 3**：分析请求 `params`/`contract` 边界、`params_hash` 算法升级与缓存失效、
+- **阶段 3**：分析请求 `params`/`contract` 边界、`params_hash` 算法版本升级与缓存失效、
   `cqb_navi` async_report/params/contract 类型化；`cqb_navi` GUI settings/history 的
   serde derive 迁移视收益再评估。
 - `cqb` CLI 任意 JSON pretty-print 按决策继续保留 `serde_json`。

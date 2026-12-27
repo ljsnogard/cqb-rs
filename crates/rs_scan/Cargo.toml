@@ -18,12 +18,12 @@ abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-featur
 bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
 compio = { version = "0.19.*", features = ["fs", "io", "net", "runtime"] }
 cqb_core = { path = "../cqb_core" }
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 gen_mcf2 = { git = "https://github.com/ljsnogard/cancel_rs.git" }
 glob = "0.3"
 json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 syn = { version = "2", features = ["full", "extra-traits", "visit"] }
 toml = "0.8"
 tree-sitter = "0.27.3"

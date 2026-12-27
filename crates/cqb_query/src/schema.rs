@@ -1,5 +1,12 @@
 //! 查询字段 schema：供 `cqb schema --json` 与 `--help` 输出。
 
+use abs_denco::{
+    driver::sync::XtWriteEncode,
+    message::TrEncode,
+};
+use denco_macro::Encode;
+use json_denco::message::{JsonEncoder, JsonFormatConfig};
+
 /// 一个查询字段的说明。
 ///
 /// @ability search
@@ -234,36 +241,139 @@ pub fn field_names() -> Vec<&'static str> {
     FIELDS.iter().map(|field| field.name).collect()
 }
 
+/// schema JSON 中一个字段的固定结构。
+#[derive(Encode)]
+struct FieldSpecJson_<'a> {
+    name: &'a str,
+    description: &'a str,
+    values: Vec<&'a str>,
+    examples: Vec<&'a str>,
+    relation: bool,
+}
+
+/// schema JSON 的固定顶层结构。
+#[derive(Encode)]
+struct SchemaJson_<'a> {
+    syntax: SchemaSyntaxJson_<'a>,
+    fields: Vec<FieldSpecJson_<'a>>,
+}
+
+/// schema JSON 的语法说明字段。
+#[derive(Encode)]
+struct SchemaSyntaxJson_<'a> {
+    and: &'a str,
+    or: &'a str,
+    not: &'a str,
+    group: &'a str,
+    quote: &'a str,
+    prefix: &'a str,
+}
+
+/// 构造 schema 的固定静态结构。
+fn schema_value_() -> SchemaJson_<'static> {
+    SchemaJson_ {
+        syntax: SchemaSyntaxJson_ {
+            and: "空白或 AND",
+            or: "OR",
+            not: "- 或 NOT",
+            group: "( ... )",
+            quote: "含空格或特殊字符的值需要加引号",
+            prefix: "词尾 * 表示前缀匹配（引号内外均可）",
+        },
+        fields: FIELDS
+            .iter()
+            .map(|field| FieldSpecJson_ {
+                name: field.name,
+                description: field.description,
+                values: field.values.to_vec(),
+                examples: field.examples.to_vec(),
+                relation: field.relation,
+            })
+            .collect(),
+    }
+}
+
+/// 用 `json_denco` 把 schema 编码为紧凑 JSON。
+fn encode_schema_() -> Result<Vec<u8>, String> {
+    let value = schema_value_();
+    let config = JsonFormatConfig::compact_default();
+    let generator = value.encoder_with_ctx(config.message);
+    let mut encoder = JsonEncoder::new(generator, config);
+    let mut out = Vec::new();
+    let mut window = [0u8; 8192usize];
+    out.encode::<SchemaJson_<'static>, _>(&mut encoder, &mut window)
+        .map_err(|error| format!("编码查询 schema 失败：{error}"))?;
+    Ok(out)
+}
+
 /// 以紧凑 JSON 输出字段 schema。
 pub fn schema_json() -> String {
-    let value = serde_json::json!({
-        "syntax": {
-            "and": "空白或 AND",
-            "or": "OR",
-            "not": "- 或 NOT",
-            "group": "( ... )",
-            "quote": "含空格或特殊字符的值需要加引号",
-            "prefix": "词尾 * 表示前缀匹配（引号内外均可）",
-        },
-        "fields": FIELDS,
-    });
-    value.to_string()
+    encode_schema_()
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_else(|| "{}".to_owned())
 }
 
 /// 以格式化 JSON 输出字段 schema。
 pub fn schema_json_pretty() -> String {
-    let value = serde_json::json!({
-        "syntax": {
-            "and": "空白或 AND",
-            "or": "OR",
-            "not": "- 或 NOT",
-            "group": "( ... )",
-            "quote": "含空格或特殊字符的值需要加引号",
-            "prefix": "词尾 * 表示前缀匹配（引号内外均可）",
-        },
-        "fields": FIELDS,
-    });
-    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+    pretty_json_(&schema_json())
+}
+
+/// 给紧凑 JSON 插入换行与缩进；只处理结构空白，字符串内容原样保留。
+fn pretty_json_(compact: &str) -> String {
+    let mut out = String::new();
+    let mut indent = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut chars = compact.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            '{' | '[' => {
+                out.push(ch);
+                let closing = if ch == '{' { '}' } else { ']' };
+                if chars.peek() == Some(&closing) {
+                    out.push(closing);
+                    chars.next();
+                } else {
+                    indent += 1usize;
+                    out.push('\n');
+                    out.push_str(&"  ".repeat(indent));
+                }
+            }
+            '}' | ']' => {
+                indent = indent.saturating_sub(1usize);
+                out.push('\n');
+                out.push_str(&"  ".repeat(indent));
+                out.push(ch);
+            }
+            ',' => {
+                out.push(',');
+                out.push('\n');
+                out.push_str(&"  ".repeat(indent));
+            }
+            ':' => {
+                out.push(':');
+                out.push(' ');
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// 以人类可读文本输出字段 schema，供 `cqb schema --help` 使用。
@@ -282,22 +392,6 @@ pub fn schema_text() -> String {
         }
     }
     out
-}
-
-impl serde::Serialize for FieldSpec {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("FieldSpec", 5usize)?;
-        state.serialize_field("name", self.name)?;
-        state.serialize_field("description", self.description)?;
-        state.serialize_field("values", self.values)?;
-        state.serialize_field("examples", self.examples)?;
-        state.serialize_field("relation", &self.relation)?;
-        state.end()
-    }
 }
 
 #[cfg(test)]
@@ -336,5 +430,28 @@ mod tests_ {
         for field in FIELDS {
             assert!(text.contains(&format!("{}:", field.name)), "缺少字段 {}", field.name);
         }
+    }
+
+    /// 测试目标：紧凑与格式化 schema 输出语义一致，格式化版本带缩进换行。
+    /// Test goal: compact and pretty schema outputs carry the same semantics, and the
+    /// pretty form has indentation and newlines.
+    ///
+    /// - 手段：分别调用 `schema_json` 与 `schema_json_pretty` 并用 `serde_json` 解析。
+    /// - 判定：两个 JSON 值相等；格式化文本包含换行与缩进，紧凑文本不含换行。
+    /// - Method: call `schema_json` and `schema_json_pretty` and parse both with
+    ///   `serde_json`.
+    /// - Verdict: the JSON values are equal; the pretty text has newlines and indentation,
+    ///   while the compact text has none.
+    #[test]
+    fn schema_json_compact_and_pretty_agree_() {
+        let compact = schema_json();
+        let pretty = schema_json_pretty();
+        assert!(!compact.contains('\n'));
+        assert!(pretty.contains("\n  \"syntax\""));
+        let compact_value: serde_json::Value =
+            serde_json::from_str(&compact).expect("紧凑 schema 应为合法 JSON");
+        let pretty_value: serde_json::Value =
+            serde_json::from_str(&pretty).expect("格式化 schema 应为合法 JSON");
+        assert_eq!(compact_value, pretty_value);
     }
 }

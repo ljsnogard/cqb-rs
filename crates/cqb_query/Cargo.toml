@@ -7,10 +7,16 @@ description = "Query grammar adapter for CQB"
 repository = "https://github.com/ljsnogard/cqb-rs"
 
 [dependencies]
+abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0", features = [
+    "driver-std",
+] }
 abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
     "str_alloc",
 ] }
 cqb_core = { path = "../cqb_core" }
-serde = "1"
-serde_json = "1"
+denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
+json_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 tantivy-query-grammar = "0.27"
+
+[dev-dependencies]
+serde_json = "1"

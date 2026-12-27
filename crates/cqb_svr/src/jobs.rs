@@ -1,8 +1,9 @@
 //! cqb_svr 的异步分析任务状态与 worker 调度。
 //!
 //! 任务状态中的自有字符串、任务表 `BTreeMap`、共享 `Arc` 与取消标记使用泛型
-//! allocator `A` 分配；`std::path::PathBuf`、`std::sync::mpsc` 内部节点、
-//! `std::thread` 与 `serde_json::Value` 仍由 `Global` 承接，属于已记录的边界。
+//! allocator `A` 分配；`std::path::PathBuf`、`std::sync::mpsc` 内部节点与
+//! `std::thread` 仍由 `Global` 承接，属于已记录的边界。任务响应 JSON 已改为静态
+//! `Encode` 类型；分析请求的动态 JSON 信封仍在 `analysis_create` 边界保留。
 
 use core::alloc::AllocatorClone;
 use std::{
@@ -19,7 +20,7 @@ use std::{
 
 use abs_str::String as AbsString;
 use axum::{http::StatusCode, response::Response};
-use serde_json::{Value, json};
+use denco_macro::Encode;
 
 use cqb_http::server::{error_response, json_response};
 
@@ -166,22 +167,41 @@ pub(super) fn update_job_<A>(
     }
 }
 
-/// 把任务状态编码为 JSON 值。
-pub(super) fn job_value_<A: AllocatorClone>(state_: &JobState_<A>) -> Value {
-    json!({
-        "job_id": state_.job_id_.as_str(),
-        "status": state_.status_.as_str(),
-        "progress": state_.progress_,
-        "revision": state_.revision_.as_ref().map(|value| value.as_str()),
-        "version_id": state_.version_id_,
-        "params_hash": state_.params_hash_.as_str(),
-        "algorithm_version": state_.algorithm_version_.as_str(),
-        "cached": state_.cached_,
-        "error": state_.error_.as_ref().map(|value| value.as_str()),
-        "created_at": state_.created_at_,
-        "started_at": state_.started_at_,
-        "finished_at": state_.finished_at_,
-    })
+/// 任务状态的 JSON 响应结构。
+#[derive(Encode)]
+pub(super) struct JobValue_<'a> {
+    pub(super) job_id: &'a str,
+    pub(super) status: &'a str,
+    pub(super) progress: u8,
+    pub(super) revision: Option<&'a str>,
+    pub(super) version_id: u64,
+    pub(super) params_hash: &'a str,
+    pub(super) algorithm_version: &'a str,
+    pub(super) cached: bool,
+    pub(super) error: Option<&'a str>,
+    pub(super) created_at: u64,
+    pub(super) started_at: Option<u64>,
+    pub(super) finished_at: Option<u64>,
+}
+
+/// 把任务状态转换为可编码的 JSON 视图。
+pub(super) fn job_value_<'a, A: AllocatorClone>(
+    state_: &'a JobState_<A>,
+) -> JobValue_<'a> {
+    JobValue_ {
+        job_id: state_.job_id_.as_str(),
+        status: state_.status_.as_str(),
+        progress: state_.progress_,
+        revision: state_.revision_.as_ref().map(|value| value.as_str()),
+        version_id: state_.version_id_,
+        params_hash: state_.params_hash_.as_str(),
+        algorithm_version: state_.algorithm_version_.as_str(),
+        cached: state_.cached_,
+        error: state_.error_.as_ref().map(|value| value.as_str()),
+        created_at: state_.created_at_,
+        started_at: state_.started_at_,
+        finished_at: state_.finished_at_,
+    }
 }
 
 /// 向客户端返回任务 JSON。
@@ -189,7 +209,7 @@ pub(super) fn job_response_<A: AllocatorClone>(
     status: StatusCode,
     state_: &JobState_<A>,
 ) -> Response {
-    match serde_json::to_vec(&job_value_(state_)) {
+    match cqb_http::wire::encode_json(&job_value_(state_)) {
         Ok(body) => json_response(status, body),
         Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
@@ -223,24 +243,24 @@ mod tests_ {
         }
     }
 
-    /// 测试目标：任务状态编码为 JSON 值，响应携带状态码与 JSON 头。
-    /// Test goal: job state encodes to a JSON value and the response carries the status code
-    /// and JSON content type.
+    /// 测试目标：任务状态静态响应的字段与 HTTP 响应头保持稳定。
+    /// Test goal: the static job response fields and HTTP headers stay stable.
     ///
     /// - 手段：用固定 `JobState_` 调用 `job_value_` 与 `job_response_`。
-    /// - 判定：JSON 字段值匹配；响应状态为 200 且 `Content-Type` 存在。
+    /// - 判定：静态字段值匹配；响应状态为 200 且 `Content-Type` 存在。
     /// - Method: call `job_value_` and `job_response_` with a fixed `JobState_`.
-    /// - Verdict: JSON fields match; the response status is 200 and `Content-Type` is present.
+    /// - Verdict: static field values match; the response status is 200 and `Content-Type`
+    ///   is present.
     #[test]
     fn job_value_and_response_encode_state_() {
         let state = sample_job_();
         let value = job_value_(&state);
-        assert_eq!(value["job_id"], "job-1");
-        assert_eq!(value["status"], "succeeded");
-        assert_eq!(value["revision"], "v1");
-        assert_eq!(value["version_id"], 3);
-        assert_eq!(value["cached"], true);
-        assert!(value["error"].is_null());
+        assert_eq!(value.job_id, "job-1");
+        assert_eq!(value.status, "succeeded");
+        assert_eq!(value.revision, Some("v1"));
+        assert_eq!(value.version_id, 3);
+        assert!(value.cached);
+        assert_eq!(value.error, None);
         let response = job_response_(StatusCode::OK, &state);
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(CONTENT_TYPE).is_some());

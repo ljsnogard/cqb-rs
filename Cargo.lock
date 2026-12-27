@@ -1091,9 +1091,11 @@ dependencies = [
 name = "cqb_query"
 version = "0.1.0"
 dependencies = [
+ "abs_denco",
  "abs_str",
  "cqb_core",
- "serde",
+ "denco_macro",
+ "json_denco",
  "serde_json",
  "tantivy-query-grammar 0.27.0",
 ]
@@ -1109,12 +1111,12 @@ dependencies = [
  "compio",
  "cqb_core",
  "cqb_http",
+ "denco_macro",
  "gen_mcf2",
  "glob",
  "json_denco",
  "proc-macro2",
  "serde",
- "serde_json",
  "syn 2.0.119",
  "toml 0.8.23",
  "tree-sitter",
@@ -1135,6 +1137,7 @@ dependencies = [
  "cqb_http",
  "cqb_query",
  "cyper-axum",
+ "denco_macro",
  "json_denco",
  "serde_json",
 ]

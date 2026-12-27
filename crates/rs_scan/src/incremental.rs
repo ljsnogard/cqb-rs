@@ -11,11 +11,16 @@ use std::{
     process::Command,
 };
 
+use abs_denco::{
+    driver::sync::XtReadDecode,
+    message::{DecodeCtx, TrDecode, UnknownPolicy},
+};
 use abs_str::String as AbsString;
 use cqb_core::indexing::{
     CheckDiagnostic, CheckStatus, DiagnosticLevel, SourcePos, SourceSpan, TextRange,
 };
-use serde::Deserialize;
+use denco_macro::Decode;
+use json_denco::message::{JsonDecoder, JsonFormatConfig};
 
 /// 当前 git 版本信息。
 ///
@@ -230,13 +235,13 @@ pub fn git_show_file(
 /// @ability report
 /// @domain cargo
 /// @layer reporting_layer
-#[derive(Deserialize)]
+#[derive(Decode)]
 struct CargoLine_ {
     /// 行类型。
-    #[serde(rename = "reason")]
+    #[denco(rename = "reason")]
     reason_: Option<String>,
     /// 编译器消息。
-    #[serde(rename = "message")]
+    #[denco(rename = "message")]
     message_: Option<CompilerMessage_>,
 }
 
@@ -245,16 +250,16 @@ struct CargoLine_ {
 /// @ability report
 /// @domain cargo
 /// @layer reporting_layer
-#[derive(Deserialize)]
+#[derive(Decode)]
 struct CompilerMessage_ {
     /// 级别。
-    #[serde(rename = "level")]
+    #[denco(rename = "level")]
     level_: String,
     /// 文本。
-    #[serde(rename = "message")]
+    #[denco(rename = "message")]
     message_: String,
     /// 位置列表。
-    #[serde(rename = "spans", default)]
+    #[denco(rename = "spans", default)]
     spans_: Vec<MessageSpan_>,
 }
 
@@ -263,26 +268,37 @@ struct CompilerMessage_ {
 /// @ability report
 /// @domain cargo
 /// @layer reporting_layer
-#[derive(Deserialize)]
+#[derive(Decode)]
 struct MessageSpan_ {
     /// 文件路径（相对 workspace 根）。
-    #[serde(rename = "file_name")]
+    #[denco(rename = "file_name")]
     file_name_: String,
     /// 起始行（1-based）。
-    #[serde(rename = "line_start")]
+    #[denco(rename = "line_start")]
     line_start_: u32,
     /// 结束行（1-based）。
-    #[serde(rename = "line_end")]
+    #[denco(rename = "line_end")]
     line_end_: u32,
     /// 起始列（1-based）。
-    #[serde(rename = "column_start")]
+    #[denco(rename = "column_start")]
     column_start_: u32,
     /// 结束列（1-based）。
-    #[serde(rename = "column_end")]
+    #[denco(rename = "column_end")]
     column_end_: u32,
     /// 是否为主位置。
-    #[serde(rename = "is_primary", default)]
+    #[denco(rename = "is_primary", default)]
     is_primary_: bool,
+}
+
+/// 解析一行 cargo check JSON；未知字段跳过以兼容 cargo 输出的扩展字段。
+fn decode_cargo_line_(line: &str) -> Option<CargoLine_> {
+    let mut config = JsonFormatConfig::compact_default();
+    config.message.unknown = UnknownPolicy::Skip;
+    let parser = CargoLine_::decoder_with_ctx(DecodeCtx::value(config.message, Global));
+    let decoder = JsonDecoder::new(parser, config);
+    let mut cursor = line.as_bytes();
+    let mut window = [0u8; 8192usize];
+    cursor.decode(decoder, &mut window).ok()
 }
 
 /// 解析 `cargo check --message-format=json` 的输出。
@@ -298,7 +314,7 @@ pub fn parse_cargo_check_output<A: Allocator + Clone>(
         if line.is_empty() {
             continue;
         }
-        let Ok(parsed) = serde_json::from_str::<CargoLine_>(line) else {
+        let Some(parsed) = decode_cargo_line_(line) else {
             continue;
         };
         if parsed.reason_.as_deref() != Some("compiler-message") {
@@ -494,5 +510,30 @@ mod tests_ {
             &Global,
         );
         assert_eq!(run.status, CheckStatus::Passed);
+    }
+
+    /// 测试目标：cargo check JSON 的未知字段可被跳过，缺省字段使用默认值。
+    /// Test goal: unknown fields in cargo check JSON are skipped and missing optional fields
+    /// use defaults.
+    ///
+    /// - 手段：构造含未知顶层/嵌套字段与缺省 `is_primary` 的 compiler-message 行并解析。
+    /// - 判定：诊断仍被识别，消息与位置正确，缺省 `is_primary` 不阻止解析。
+    /// - Method: parse a compiler-message line with unknown top-level/nested fields and a
+    ///   missing `is_primary`.
+    /// - Verdict: the diagnostic is still recognized with the right message and location,
+    ///   and the missing `is_primary` does not block parsing.
+    #[test]
+    fn parse_cargo_json_skips_unknown_fields_() {
+        let line = r#"{"reason":"compiler-message","extra":123,"message":{"level":"warning","message":"unused","children":[],"rendered":"...","spans":[{"file_name":"src/lib.rs","line_start":1,"line_end":2,"column_start":3,"column_end":4,"extra_span":true}]}}"#;
+        let run = parse_cargo_check_output(
+            format!("{line}\n").as_bytes(),
+            true,
+            &Global,
+        );
+        assert_eq!(run.diagnostics.len(), 1usize);
+        assert_eq!(run.diagnostics[0].message.as_str(), "unused");
+        let span = run.diagnostics[0].span.as_ref().expect("warning 应有位置");
+        assert_eq!(span.start.line, 1);
+        assert_eq!(span.start.column, 3);
     }
 }

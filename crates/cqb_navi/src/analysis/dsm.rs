@@ -9,6 +9,7 @@ use std::{
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::vec_resized_in_,
     contract::{ExternalDepsAgg_, is_analysis_kind_},
     report::{DsmEdge_, ExternalDependency_, FanInOut_},
 };
@@ -53,8 +54,8 @@ pub(super) fn build_dsm_<A: AllocatorClone>(
         BTreeMap<AbsString<A>, u64, A>,
         A,
     > = BTreeMap::new_in(A::clone(&view_.alloc_));
-    let mut fan_in = vec![0u64; dense_count];
-    let mut fan_out = vec![0u64; dense_count];
+    let mut fan_in: Vec<u64, A> = vec_resized_in_(&view_.alloc_, dense_count, 0u64);
+    let mut fan_out: Vec<u64, A> = vec_resized_in_(&view_.alloc_, dense_count, 0u64);
     let mut external_out: Vec<BTreeMap<AbsString<A>, u64, A>, A> =
         Vec::new_in(A::clone(&view_.alloc_));
     for _ in 0..dense_count {

@@ -10,6 +10,7 @@ use std::{
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::{collect_in_, vec_resized_in_},
     contract::ArchContract_,
     graph::TypeNode_,
 };
@@ -49,7 +50,7 @@ pub(super) struct ArchSector_<A: AllocatorClone = Global> {
 /// @layer analysis_layer
 pub(super) struct ArchitectureLayout_<A: AllocatorClone = Global> {
     /// 每个节点相对图心的坐标。
-    pub(super) positions_: Vec<(f64, f64)>,
+    pub(super) positions_: Vec<(f64, f64), A>,
     /// 由内到外的 layer 环。
     pub(super) rings_: Vec<ArchRing_<A>, A>,
     /// ability 扇区。
@@ -113,8 +114,10 @@ pub(super) fn layout_architecture_<A: AllocatorClone>(
     ];
     let layer_depths = layer_depths_(contract_, alloc_);
     let max_depth = layer_depths.values().copied().max().unwrap_or(0usize);
-    let mut sector_of_node: Vec<Option<AbsString<A>>> = vec![None; nodes_.len()];
-    let mut node_depth: Vec<Option<usize>> = vec![None; nodes_.len()];
+    let mut sector_of_node: Vec<Option<AbsString<A>>, A> =
+        vec_resized_in_(alloc_, nodes_.len(), None);
+    let mut node_depth: Vec<Option<usize>, A> =
+        vec_resized_in_(alloc_, nodes_.len(), None);
     let mut ability_counts: BTreeMap<AbsString<A>, usize, A> =
         BTreeMap::new_in(A::clone(alloc_));
     for (index, node) in nodes_.iter().enumerate() {
@@ -168,7 +171,8 @@ pub(super) fn layout_architecture_<A: AllocatorClone>(
             cursor += span;
         }
     }
-    let mut ring_radii = vec![0.0_f64; max_depth + 1usize];
+    let mut ring_radii: Vec<f64, A> =
+        vec_resized_in_(alloc_, max_depth + 1usize, 0.0_f64);
     let mut previous = 0.0_f64;
     for (depth, ring_radius) in ring_radii.iter_mut().enumerate() {
         let mut required = BASE_RADIUS + depth as f64 * RING_STEP;
@@ -212,16 +216,18 @@ pub(super) fn layout_architecture_<A: AllocatorClone>(
             label_,
         });
     }
-    let mut positions: Vec<(f64, f64)> = vec![(0.0, 0.0); nodes_.len()];
+    let mut positions: Vec<(f64, f64), A> =
+        vec_resized_in_(alloc_, nodes_.len(), (0.0, 0.0));
     for sector in &sectors {
         let span = sector.end_ - sector.start_;
         for (depth, ring_radius) in ring_radii.iter().enumerate() {
-            let mut group: Vec<usize> = (0..nodes_.len())
-                .filter(|&index| {
+            let mut group: Vec<usize, A> = collect_in_(
+                alloc_,
+                (0..nodes_.len()).filter(|&index| {
                     node_depth[index] == Some(depth)
                         && sector_of_node[index].as_deref() == Some(sector.label_.as_str())
-                })
-                .collect();
+                }),
+            );
             group.sort_by(|&left, &right| {
                 nodes_[left]
                     .domain_
@@ -242,9 +248,11 @@ pub(super) fn layout_architecture_<A: AllocatorClone>(
             }
         }
     }
-    let mut unclassified: Vec<usize> = (0..nodes_.len())
-        .filter(|&index| !nodes_[index].external_ && sector_of_node[index].is_none())
-        .collect();
+    let mut unclassified: Vec<usize, A> = collect_in_(
+        alloc_,
+        (0..nodes_.len())
+            .filter(|&index| !nodes_[index].external_ && sector_of_node[index].is_none()),
+    );
     unclassified.sort_by(|&left, &right| {
         nodes_[left].full_path_.cmp(&nodes_[right].full_path_)
     });
@@ -260,9 +268,10 @@ pub(super) fn layout_architecture_<A: AllocatorClone>(
         previous = radius;
         Some(radius)
     };
-    let mut external: Vec<usize> = (0..nodes_.len())
-        .filter(|&index| nodes_[index].external_)
-        .collect();
+    let mut external: Vec<usize, A> = collect_in_(
+        alloc_,
+        (0..nodes_.len()).filter(|&index| nodes_[index].external_),
+    );
     external.sort_by(|&left, &right| {
         nodes_[left].full_path_.cmp(&nodes_[right].full_path_)
     });

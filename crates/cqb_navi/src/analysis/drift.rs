@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use abs_str::String as AbsString;
 
-use crate::report::{ClusterDrift_, NeighborItem_, SuggestedDomain_};
+use crate::{
+    alloc_util::map_in_,
+    report::{ClusterDrift_, NeighborItem_, SuggestedDomain_},
+};
 
 use super::{context::GraphView_, prepare::Prepared_};
 
@@ -79,16 +82,18 @@ pub(super) fn build_cluster_drift_<A: AllocatorClone>(
     for dense in 0..dense_count {
         let node = &nodes_[project_nodes[dense]];
         let own_cluster = cluster_of[dense];
-        let mut neighbor_cluster_weights: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut neighbor_cluster_weights: BTreeMap<usize, f64, A> =
+            map_in_(&view_.alloc_);
         for (&neighbor, &weight) in &weighted_adj[dense] {
             *neighbor_cluster_weights
                 .entry(cluster_of[neighbor])
                 .or_insert(0.0) += weight;
         }
-        let mut top_neighbors: Vec<(f64, usize)> = weighted_adj[dense]
-            .iter()
-            .map(|(&neighbor, &weight)| (weight, neighbor))
-            .collect();
+        let mut top_neighbors: Vec<(f64, usize), A> =
+            Vec::new_in(A::clone(&view_.alloc_));
+        for (&neighbor, &weight) in &weighted_adj[dense] {
+            top_neighbors.push((weight, neighbor));
+        }
         top_neighbors.sort_by(|left, right| {
             right
                 .0
@@ -116,7 +121,8 @@ pub(super) fn build_cluster_drift_<A: AllocatorClone>(
             })
             .map(|(&cluster, &weight)| (cluster, weight));
         if let Some(domain) = &node.domain_ {
-            let mut reasons: Vec<&'static str> = Vec::new();
+            let mut reasons: Vec<&'static str, A> =
+                Vec::new_in(A::clone(&view_.alloc_));
             if let Some(cluster_domain) = &majority_domain[own_cluster]
                 && cluster_domain != domain
             {

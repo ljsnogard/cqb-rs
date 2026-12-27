@@ -1,31 +1,33 @@
 //! cqb_graph 的径向布局与声明架构布局。
 
 use core::alloc::AllocatorClone;
-use std::{
-    collections::{HashSet, VecDeque},
-    f64::consts::PI,
-};
+use std::{alloc::Global, f64::consts::PI};
 
-use crate::graph::{EdgeData_, GraphStats_, TypeNode_};
+use crate::{
+    alloc_util::{
+        collect_in_, deque_in_, hash_set_in_, vec_in_, vec_resized_in_,
+    },
+    graph::{EdgeData_, GraphStats_, TypeNode_},
+};
 
 /// 径向布局结果。
 ///
 /// @ability analyze
 /// @domain analysis
 /// @layer analysis_layer
-pub(super) struct Layout_ {
-    pub(super) positions_: Vec<(f64, f64)>,
+pub(super) struct Layout_<A: AllocatorClone = Global> {
+    pub(super) positions_: Vec<(f64, f64), A>,
     pub(super) virtual_root_: bool,
-    pub(super) component_roots_: Vec<usize>,
+    pub(super) component_roots_: Vec<usize, A>,
     pub(super) max_radius_: f64,
 }
 
 /// 递归给 BFS 树节点分配角度区间。
-pub(super) fn assign_angles_(
+pub(super) fn assign_angles_<A: AllocatorClone>(
     node_: usize,
     start_: f64,
     end_: f64,
-    children_: &[Vec<usize>],
+    children_: &[Vec<usize, A>],
     subtree_: &[usize],
     angles_: &mut [f64],
 ) {
@@ -52,9 +54,13 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
     nodes_: &[TypeNode_<A>],
     edges_: &[EdgeData_<A>],
     stats_: &mut GraphStats_<A>,
-) -> Layout_ {
+    alloc_: &A,
+) -> Layout_<A> {
     let n = nodes_.len();
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut adjacency: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
+    for _ in 0..n {
+        adjacency.push(Vec::new_in(A::clone(alloc_)));
+    }
     for edge in edges_ {
         if edge.src_ != edge.dst_ {
             adjacency[edge.src_].push(edge.dst_);
@@ -65,16 +71,17 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
         list.sort_unstable();
         list.dedup();
     }
-    let mut components: Vec<Vec<usize>> = Vec::new();
-    let mut comp_id = vec![usize::MAX; n];
+    let mut components: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
+    let mut comp_id: Vec<usize, A> = vec_resized_in_(alloc_, n, usize::MAX);
     for start in 0..n {
         if comp_id[start] != usize::MAX {
             continue;
         }
         let id = components.len();
-        let mut stack = vec![start];
+        let mut stack: Vec<usize, A> = vec_in_(alloc_);
+        stack.push(start);
         comp_id[start] = id;
-        let mut component = Vec::new();
+        let mut component: Vec<usize, A> = vec_in_(alloc_);
         while let Some(node) = stack.pop() {
             component.push(node);
             for &next in &adjacency[node] {
@@ -89,18 +96,21 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
     }
     stats_.components_ = components.len();
     stats_.isolated_nodes_ = (0..n).filter(|&node| adjacency[node].is_empty()).count();
-    let isolated: Vec<usize> = (0..n).filter(|&node| adjacency[node].is_empty()).collect();
-    let is_isolated: Vec<bool> = {
-        let mut flags = vec![false; n];
+    let isolated: Vec<usize, A> =
+        collect_in_(alloc_, (0..n).filter(|&node| adjacency[node].is_empty()));
+    let is_isolated: Vec<bool, A> = {
+        let mut flags: Vec<bool, A> = vec_resized_in_(alloc_, n, false);
         for &node in &isolated {
             flags[node] = true;
         }
         flags
     };
-    let mut components: Vec<Vec<usize>> = components
-        .into_iter()
-        .filter(|component| !is_isolated[component[0]])
-        .collect();
+    let mut components: Vec<Vec<usize, A>, A> = collect_in_(
+        alloc_,
+        components
+            .into_iter()
+            .filter(|component| !is_isolated[component[0]]),
+    );
     components.sort_by(|left, right| {
         right
             .len()
@@ -121,11 +131,14 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
         .map(|component| component.len().max(1) as f64)
         .sum();
     let mut cursor = -90.0_f64;
-    let mut parent = vec![usize::MAX; n];
-    let mut depth = vec![0usize; n];
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut component_roots = Vec::new();
-    let mut angles = vec![0.0_f64; n];
+    let mut parent: Vec<usize, A> = vec_resized_in_(alloc_, n, usize::MAX);
+    let mut depth: Vec<usize, A> = vec_resized_in_(alloc_, n, 0usize);
+    let mut children: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
+    for _ in 0..n {
+        children.push(Vec::new_in(A::clone(alloc_)));
+    }
+    let mut component_roots: Vec<usize, A> = vec_in_(alloc_);
+    let mut angles: Vec<f64, A> = vec_resized_in_(alloc_, n, 0.0_f64);
     let mut max_depth = 0usize;
     for component in &components {
         let root = *component
@@ -143,11 +156,11 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
         let end = cursor + span;
         cursor = end + gap;
         // BFS tree for this component.
-        let mut queue = VecDeque::new();
-        let mut seen = HashSet::new();
+        let mut queue = deque_in_(alloc_);
+        let mut seen = hash_set_in_(alloc_);
         queue.push_back(root);
         seen.insert(root);
-        let mut order = Vec::new();
+        let mut order: Vec<usize, A> = vec_in_(alloc_);
         while let Some(node) = queue.pop_front() {
             order.push(node);
             for &next in &adjacency[node] {
@@ -168,7 +181,7 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
                 children[parent[node]].push(node);
             }
         }
-        let mut subtree = vec![0usize; n];
+        let mut subtree: Vec<usize, A> = vec_resized_in_(alloc_, n, 0usize);
         for &node in order.iter().rev() {
             subtree[node] = 1 + children[node]
                 .iter()
@@ -183,11 +196,11 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
     }
     // Reset children/parent arrays for nodes in later components? BFS above cleared children for all,
     // which would wipe previous components; recompute tree is not needed after angles/subtree.
-    let mut counts = vec![0usize; max_depth + 1];
+    let mut counts: Vec<usize, A> = vec_resized_in_(alloc_, max_depth + 1, 0usize);
     for &node in &depth {
         counts[node] += 1;
     }
-    let mut radii = vec![0.0_f64; max_depth + 1];
+    let mut radii: Vec<f64, A> = vec_resized_in_(alloc_, max_depth + 1, 0.0_f64);
     let mut previous = 0.0_f64;
     for (level, count) in counts.iter().enumerate().skip(1) {
         let needed = *count as f64 * 40.0 / (2.0 * PI) + 60.0;
@@ -195,7 +208,7 @@ pub(super) fn layout_radial_<A: AllocatorClone>(
         radii[level] = radius;
         previous = radius;
     }
-    let mut positions: Vec<(f64, f64)> = (0..n).map(|_| (0.0, 0.0)).collect();
+    let mut positions: Vec<(f64, f64), A> = vec_resized_in_(alloc_, n, (0.0, 0.0));
     for node in 0..n {
         if !is_isolated[node] {
             let radius = radii[depth[node]];

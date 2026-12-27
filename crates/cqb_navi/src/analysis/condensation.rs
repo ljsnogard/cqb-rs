@@ -9,6 +9,7 @@ use std::{
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::{collect_in_, map_in_, set_in_, vec_in_, vec_resized_in_},
     algorithms::edge_betweenness_,
     contract::is_analysis_kind_,
     report::{
@@ -38,7 +39,8 @@ pub(super) fn build_condensation_<A: AllocatorClone>(
     let sccs = &prepared_.sccs_;
     let scc_of = prepared_.scc_of_.as_slice();
     // 凝聚 DAG、拓扑/最长路径层级与环内回边证据。
-    let mut condensation_edges: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    let mut condensation_edges: BTreeMap<(usize, usize), u64, A> =
+        map_in_(&view_.alloc_);
     let mut feedback_edges: Vec<EdgeEvidence_<A>, A> =
         Vec::new_in(A::clone(&view_.alloc_));
     for edge in edges_ {
@@ -64,21 +66,26 @@ pub(super) fn build_condensation_<A: AllocatorClone>(
             .entry((src_scc, dst_scc))
             .or_insert(0u64) += edge.count_;
     }
-    let mut condensation_adjacency: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    let mut condensation_indegree = vec![0usize; sccs.len()];
+    let mut condensation_adjacency: BTreeMap<usize, BTreeSet<usize, A>, A> =
+        map_in_(&view_.alloc_);
+    let mut condensation_indegree: Vec<usize, A> =
+        vec_resized_in_(&view_.alloc_, sccs.len(), 0usize);
     for &(src_scc, dst_scc) in condensation_edges.keys() {
         if condensation_adjacency
             .entry(src_scc)
-            .or_default()
+            .or_insert_with(|| set_in_(&view_.alloc_))
             .insert(dst_scc)
         {
             condensation_indegree[dst_scc] += 1usize;
         }
     }
-    let mut topo_queue: BTreeSet<usize> = (0..sccs.len())
-        .filter(|&index| condensation_indegree[index] == 0usize)
-        .collect();
-    let mut topo_order = Vec::new();
+    let mut topo_queue: BTreeSet<usize, A> = set_in_(&view_.alloc_);
+    for (index, &indegree) in condensation_indegree.iter().enumerate() {
+        if indegree == 0usize {
+            topo_queue.insert(index);
+        }
+    }
+    let mut topo_order: Vec<usize, A> = vec_in_(&view_.alloc_);
     while let Some(node) = topo_queue.iter().next().copied() {
         topo_queue.remove(&node);
         topo_order.push(node);
@@ -92,7 +99,8 @@ pub(super) fn build_condensation_<A: AllocatorClone>(
             }
         }
     }
-    let mut condensation_rank = vec![0usize; sccs.len()];
+    let mut condensation_rank: Vec<usize, A> =
+        vec_resized_in_(&view_.alloc_, sccs.len(), 0usize);
     for &node in &topo_order {
         if let Some(nexts) = condensation_adjacency.get(&node) {
             for &next in nexts {
@@ -148,9 +156,9 @@ pub(super) fn build_betweenness_<A: AllocatorClone>(
     let directed = prepared_.directed_.as_slice();
     let node_path = |dense: usize| view_.node_path_(dense);
     // 边介数。
-    let betweenness = edge_betweenness_(directed);
-    let mut betweenness_entries: Vec<((usize, usize), f64)> =
-        betweenness.into_iter().collect();
+    let betweenness = edge_betweenness_(directed, &view_.alloc_);
+    let mut betweenness_entries: Vec<((usize, usize), f64), A> =
+        collect_in_(&view_.alloc_, betweenness);
     betweenness_entries.sort_by(|left, right| {
         right
             .1

@@ -101,7 +101,8 @@ pub(super) fn check_contract_<A: AllocatorClone>(
     // 层依赖图环检测。
     let mut layer_names: BTreeSet<AbsString<A>, A> =
         BTreeSet::new_in(A::clone(&view_.alloc_));
-    let mut layer_edges_all: Vec<(AbsString<A>, AbsString<A>, &EdgeData_<A>)> = Vec::new();
+    let mut layer_edges_all: Vec<(AbsString<A>, AbsString<A>, &EdgeData_<A>), A> =
+        Vec::new_in(A::clone(&view_.alloc_));
     for edge in edges_ {
         if !is_contract_kind_(edge.kind_)
             || nodes_[edge.src_].external_
@@ -129,7 +130,11 @@ pub(super) fn check_contract_<A: AllocatorClone>(
     for (index, name) in layer_names.iter().enumerate() {
         layer_index.insert(name.clone(), index);
     }
-    let mut layer_directed = vec![Vec::new(); layer_names.len()];
+    let mut layer_directed: Vec<Vec<usize, A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for _ in 0..layer_names.len() {
+        layer_directed.push(Vec::new_in(A::clone(&view_.alloc_)));
+    }
     for (src_layer, dst_layer, _) in &layer_edges_all {
         if let (Some(&src), Some(&dst)) = (
             layer_index.get(src_layer.as_str()),
@@ -142,7 +147,7 @@ pub(super) fn check_contract_<A: AllocatorClone>(
         list.sort_unstable();
         list.dedup();
     }
-    for scc in strongly_connected_(&layer_directed) {
+    for scc in strongly_connected_(&layer_directed, &view_.alloc_) {
         if scc.len() < 2usize {
             continue;
         }

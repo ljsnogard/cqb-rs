@@ -5,7 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cqb_core::indexing::RelationKind;
 
-use crate::params::AnalysisParams_;
+use crate::{
+    alloc_util::{
+        collect_in_, map_in_, set_in_, vec_in_, vec_resized_in_, vec_with_capacity_in_,
+    },
+    params::AnalysisParams_,
+};
 
 /// 返回关系种类的分析权重。
 pub(super) fn kind_weight_<A: AllocatorClone>(
@@ -20,8 +25,13 @@ pub(super) fn kind_weight_<A: AllocatorClone>(
 }
 
 /// 使用 LCG 生成确定性的洗牌顺序。
-pub(super) fn shuffle_order_(n_: usize, state_: &mut u64) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..n_).collect();
+pub(super) fn shuffle_order_<A: AllocatorClone>(
+    n_: usize,
+    state_: &mut u64,
+    alloc_: &A,
+) -> Vec<usize, A> {
+    let mut order: Vec<usize, A> = vec_with_capacity_in_(alloc_, n_);
+    order.extend(0..n_);
     for index in (1..n_).rev() {
         *state_ = state_
             .wrapping_mul(6364136223846793005u64)
@@ -33,28 +43,36 @@ pub(super) fn shuffle_order_(n_: usize, state_: &mut u64) -> Vec<usize> {
 }
 
 /// 把社区 id 规范化为连续编号。
-pub(super) fn normalize_communities_(membership_: &[usize]) -> (Vec<usize>, usize) {
-    let ids: Vec<usize> = membership_
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut mapping: BTreeMap<usize, usize> = BTreeMap::new();
+pub(super) fn normalize_communities_<A: AllocatorClone>(
+    membership_: &[usize],
+    alloc_: &A,
+) -> (Vec<usize, A>, usize) {
+    let mut ids: BTreeSet<usize, A> = set_in_(alloc_);
+    for &id in membership_ {
+        ids.insert(id);
+    }
+    let mut mapping: BTreeMap<usize, usize, A> = map_in_(alloc_);
     for (new_id, old_id) in ids.into_iter().enumerate() {
         mapping.insert(old_id, new_id);
     }
-    let normalized: Vec<usize> = membership_
-        .iter()
-        .map(|old_id| mapping.get(old_id).copied().unwrap_or(0usize))
-        .collect();
+    let mut normalized: Vec<usize, A> =
+        vec_with_capacity_in_(alloc_, membership_.len());
+    for old_id in membership_ {
+        normalized.push(mapping.get(old_id).copied().unwrap_or(0usize));
+    }
     (normalized, mapping.len())
 }
 
 /// 把社区成员向量转换为按节点编号排序的簇列表。
-pub(super) fn community_groups_(membership_: &[usize]) -> Vec<Vec<usize>> {
-    let (normalized, count) = normalize_communities_(membership_);
-    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); count];
+pub(super) fn community_groups_<A: AllocatorClone>(
+    membership_: &[usize],
+    alloc_: &A,
+) -> Vec<Vec<usize, A>, A> {
+    let (normalized, count) = normalize_communities_(membership_, alloc_);
+    let mut groups: Vec<Vec<usize, A>, A> = vec_with_capacity_in_(alloc_, count);
+    for _ in 0..count {
+        groups.push(Vec::new_in(A::clone(alloc_)));
+    }
     for (node, community) in normalized.into_iter().enumerate() {
         groups
             .get_mut(community)
@@ -66,32 +84,33 @@ pub(super) fn community_groups_(membership_: &[usize]) -> Vec<Vec<usize>> {
 }
 
 /// Louvain 局部移动阶段：返回每个节点的社区编号与社区数量。
-pub(super) fn louvain_local_moving_(
-    graph_: &[BTreeMap<usize, f64>],
+pub(super) fn louvain_local_moving_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
     resolution_: f64,
     seed_: u64,
-) -> (Vec<usize>, usize) {
+    alloc_: &A,
+) -> (Vec<usize, A>, usize) {
     let n = graph_.len();
     if n == 0usize {
-        return (Vec::new(), 0usize);
+        return (Vec::new_in(A::clone(alloc_)), 0usize);
     }
-    let mut community: Vec<usize> = (0..n).collect();
-    let mut community_degree: Vec<f64> = graph_
-        .iter()
-        .map(|neighbors| neighbors.values().sum())
-        .collect();
+    let mut community: Vec<usize, A> = collect_in_(alloc_, 0..n);
+    let mut community_degree: Vec<f64, A> = vec_with_capacity_in_(alloc_, n);
+    for neighbors in graph_ {
+        community_degree.push(neighbors.values().sum());
+    }
     let total_degree: f64 = community_degree.iter().sum();
     if total_degree <= 0.0 {
         return (community, n);
     }
     let mut state = seed_ ^ 0x9e37_79b9_7f4a_7c15u64;
     for _ in 0..64usize {
-        let order = shuffle_order_(n, &mut state);
+        let order = shuffle_order_(n, &mut state, alloc_);
         let mut improved = false;
         for &node in &order {
             let current = community[node];
             let ki = community_degree[node];
-            let mut neighbor_weights: BTreeMap<usize, f64> = BTreeMap::new();
+            let mut neighbor_weights: BTreeMap<usize, f64, A> = map_in_(alloc_);
             for (&neighbor, &weight) in &graph_[node] {
                 if neighbor == node {
                     continue;
@@ -125,16 +144,21 @@ pub(super) fn louvain_local_moving_(
             break;
         }
     }
-    normalize_communities_(&community)
+    normalize_communities_(&community, alloc_)
 }
 
 /// 按社区划分聚合加权无向图（忽略社区内部边）。
-pub(super) fn aggregate_graph_(
-    graph_: &[BTreeMap<usize, f64>],
+pub(super) fn aggregate_graph_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
     assign_: &[usize],
     count_: usize,
-) -> Vec<BTreeMap<usize, f64>> {
-    let mut new_graph: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); count_];
+    alloc_: &A,
+) -> Vec<BTreeMap<usize, f64, A>, A> {
+    let mut new_graph: Vec<BTreeMap<usize, f64, A>, A> =
+        vec_with_capacity_in_(alloc_, count_);
+    for _ in 0..count_ {
+        new_graph.push(BTreeMap::new_in(A::clone(alloc_)));
+    }
     for (left, neighbors) in graph_.iter().enumerate() {
         for (&right, &weight) in neighbors {
             if left >= right {
@@ -157,40 +181,42 @@ pub(super) fn aggregate_graph_(
 }
 
 /// 合并小于最小规模的社区到连接权重最大的相邻社区。
-pub(super) fn merge_small_communities_(
-    graph_: &[BTreeMap<usize, f64>],
-    membership_: Vec<usize>,
+pub(super) fn merge_small_communities_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
+    membership_: Vec<usize, A>,
     min_size_: usize,
-) -> Vec<usize> {
+    alloc_: &A,
+) -> Vec<usize, A> {
     if min_size_ <= 1usize || membership_.is_empty() {
         return membership_;
     }
     let mut membership = membership_;
     loop {
-        let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut sizes: BTreeMap<usize, usize, A> = map_in_(alloc_);
         for &community in &membership {
             *sizes.entry(community).or_insert(0usize) += 1usize;
         }
-        let candidates: Vec<usize> = sizes
-            .iter()
-            .filter(|(_, size)| **size < min_size_)
-            .map(|(&community, _)| community)
-            .collect();
+        let mut candidates: Vec<usize, A> = vec_in_(alloc_);
+        for (&community, &size) in &sizes {
+            if size < min_size_ {
+                candidates.push(community);
+            }
+        }
         if candidates.is_empty() {
             break;
         }
         let mut merged = false;
         for small in candidates {
-            let members: Vec<usize> = membership
-                .iter()
-                .enumerate()
-                .filter(|(_, community)| **community == small)
-                .map(|(node, _)| node)
-                .collect();
+            let mut members: Vec<usize, A> = vec_in_(alloc_);
+            for (node, &community) in membership.iter().enumerate() {
+                if community == small {
+                    members.push(node);
+                }
+            }
             if members.is_empty() {
                 continue;
             }
-            let mut weights: BTreeMap<usize, f64> = BTreeMap::new();
+            let mut weights: BTreeMap<usize, f64, A> = map_in_(alloc_);
             for &node in &members {
                 for (&neighbor, &weight) in &graph_[node] {
                     let community = membership[neighbor];
@@ -220,27 +246,30 @@ pub(super) fn merge_small_communities_(
             break;
         }
     }
-    normalize_communities_(&membership).0
+    normalize_communities_(&membership, alloc_).0
 }
 
 /// Louvain 社区发现，返回每个节点的社区编号。
-pub(super) fn louvain_communities_(
-    graph_: &[BTreeMap<usize, f64>],
+pub(super) fn louvain_communities_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
     resolution_: f64,
     seed_: u64,
     min_size_: usize,
-) -> Vec<usize> {
+    alloc_: &A,
+) -> Vec<usize, A> {
     let n = graph_.len();
     if n == 0usize {
-        return Vec::new();
+        return Vec::new_in(A::clone(alloc_));
     }
-    let mut membership: Vec<usize> = (0..n).collect();
-    let mut current_graph = graph_.to_vec();
+    let mut membership: Vec<usize, A> = collect_in_(alloc_, 0..n);
+    let mut current_graph: Vec<BTreeMap<usize, f64, A>, A> =
+        collect_in_(alloc_, graph_.iter().cloned());
     for level in 0..=n {
         let (assign, count) = louvain_local_moving_(
             &current_graph,
             resolution_,
             seed_.wrapping_add(level as u64),
+            alloc_,
         );
         for item in &mut membership {
             *item = assign[*item];
@@ -248,20 +277,21 @@ pub(super) fn louvain_communities_(
         if count == 0usize || count == current_graph.len() {
             break;
         }
-        current_graph = aggregate_graph_(&current_graph, &assign, count);
+        current_graph = aggregate_graph_(&current_graph, &assign, count, alloc_);
     }
-    let membership = merge_small_communities_(graph_, membership, min_size_);
-    normalize_communities_(&membership).0
+    let membership = merge_small_communities_(graph_, membership, min_size_, alloc_);
+    normalize_communities_(&membership, alloc_).0
 }
 
 /// Leiden 连通细化：把每个粗社区拆成连通分量。
-pub(super) fn connected_refine_(
-    graph_: &[BTreeMap<usize, f64>],
+pub(super) fn connected_refine_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
     assign_: &[usize],
     count_: usize,
-) -> (Vec<usize>, usize) {
+    alloc_: &A,
+) -> (Vec<usize, A>, usize) {
     let n = graph_.len();
-    let mut refined = vec![usize::MAX; n];
+    let mut refined: Vec<usize, A> = vec_resized_in_(alloc_, n, usize::MAX);
     let mut refined_count = 0usize;
     for coarse in 0..count_ {
         for start in 0..n {
@@ -270,7 +300,8 @@ pub(super) fn connected_refine_(
             }
             let id = refined_count;
             refined_count += 1usize;
-            let mut stack = vec![start];
+            let mut stack: Vec<usize, A> = vec_in_(alloc_);
+            stack.push(start);
             while let Some(node) = stack.pop() {
                 if refined[node] != usize::MAX {
                     continue;
@@ -288,47 +319,51 @@ pub(super) fn connected_refine_(
 }
 
 /// 加权 Leiden（局部移动 + 连通细化 + 聚合），返回每个节点的社区编号。
-pub(super) fn leiden_communities_(
-    graph_: &[BTreeMap<usize, f64>],
+pub(super) fn leiden_communities_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
     resolution_: f64,
     seed_: u64,
     min_size_: usize,
-) -> Vec<usize> {
+    alloc_: &A,
+) -> Vec<usize, A> {
     let n = graph_.len();
     if n == 0usize {
-        return Vec::new();
+        return Vec::new_in(A::clone(alloc_));
     }
-    let mut membership: Vec<usize> = (0..n).collect();
-    let mut current_graph = graph_.to_vec();
+    let mut membership: Vec<usize, A> = collect_in_(alloc_, 0..n);
+    let mut current_graph: Vec<BTreeMap<usize, f64, A>, A> =
+        collect_in_(alloc_, graph_.iter().cloned());
     for level in 0..=n {
         let (coarse, coarse_count) = louvain_local_moving_(
             &current_graph,
             resolution_,
             seed_.wrapping_add(level as u64),
+            alloc_,
         );
         let (refined, refined_count) =
-            connected_refine_(&current_graph, &coarse, coarse_count);
+            connected_refine_(&current_graph, &coarse, coarse_count, alloc_);
         for item in &mut membership {
             *item = refined[*item];
         }
         if refined_count == 0usize || refined_count == current_graph.len() {
             break;
         }
-        current_graph = aggregate_graph_(&current_graph, &refined, refined_count);
+        current_graph = aggregate_graph_(&current_graph, &refined, refined_count, alloc_);
     }
-    let membership = merge_small_communities_(graph_, membership, min_size_);
-    normalize_communities_(&membership).0
+    let membership = merge_small_communities_(graph_, membership, min_size_, alloc_);
+    normalize_communities_(&membership, alloc_).0
 }
 
 /// 计算加权无向图的模块度。
-pub(super) fn modularity_(
-    graph_: &[BTreeMap<usize, f64>],
+pub(super) fn modularity_<A: AllocatorClone>(
+    graph_: &[BTreeMap<usize, f64, A>],
     membership_: &[usize],
     resolution_: f64,
+    alloc_: &A,
 ) -> f64 {
     let mut total_weight = 0.0_f64;
-    let mut community_internal: BTreeMap<usize, f64> = BTreeMap::new();
-    let mut community_degree: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut community_internal: BTreeMap<usize, f64, A> = map_in_(alloc_);
+    let mut community_degree: BTreeMap<usize, f64, A> = map_in_(alloc_);
     for (node, neighbors) in graph_.iter().enumerate() {
         let community = membership_.get(node).copied().unwrap_or(0usize);
         let degree: f64 = neighbors.values().sum();

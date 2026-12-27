@@ -9,31 +9,23 @@ use std::{
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::vec_resized_in_,
     graph::{EdgeData_, TypeNode_},
     report::{EdgeEvidence_, LabelConflict_},
 };
 
-/// 把任意迭代器收集进给定 allocator 的 `Vec`。
-pub(super) fn collect_in_<T, A, I>(alloc_: &A, items_: I) -> Vec<T, A>
-where
-    A: AllocatorClone,
-    I: IntoIterator<Item = T>,
-{
-    let mut out = Vec::new_in(A::clone(alloc_));
-    out.extend(items_);
-    out
-}
+pub(super) use crate::alloc_util::collect_in_;
 
 /// 把 A 分配的字符串键表复制到报告 wire 使用的 `Global` 容器壳。
 ///
 /// wire 类型中的 `BTreeMap`/`BTreeSet` 因 denco 嵌套机器只带 `A: Allocator`
 /// 约束而必须使用 `Global` 容器，键与值字符串仍来自调用方 allocator。
-pub(super) fn map_global_<A, V>(
+pub(super) fn map_global_<V, A>(
     source_: &BTreeMap<AbsString<A>, V, A>,
 ) -> BTreeMap<AbsString<A>, V, Global>
 where
-    A: AllocatorClone,
     V: Clone,
+    A: AllocatorClone,
 {
     let mut out = BTreeMap::new();
     for (key, value) in source_ {
@@ -48,8 +40,8 @@ pub(super) struct GraphView_<'a, A: AllocatorClone = Global> {
     pub(super) edges_: &'a [EdgeData_<A>],
     /// 结果数据使用的 allocator。
     pub(super) alloc_: A,
-    pub(super) project_nodes_: Vec<usize>,
-    pub(super) dense_of_: Vec<usize>,
+    pub(super) project_nodes_: Vec<usize, A>,
+    pub(super) dense_of_: Vec<usize, A>,
 }
 
 impl<'a, A: AllocatorClone> GraphView_<'a, A> {
@@ -59,10 +51,14 @@ impl<'a, A: AllocatorClone> GraphView_<'a, A> {
         edges_: &'a [EdgeData_<A>],
         alloc_: A,
     ) -> Self {
-        let project_nodes_: Vec<usize> = (0..nodes_.len())
-            .filter(|&index| !nodes_[index].external_)
-            .collect();
-        let mut dense_of_ = vec![usize::MAX; nodes_.len()];
+        let mut project_nodes_: Vec<usize, A> = Vec::new_in(A::clone(&alloc_));
+        for (index, node) in nodes_.iter().enumerate() {
+            if !node.external_ {
+                project_nodes_.push(index);
+            }
+        }
+        let mut dense_of_: Vec<usize, A> =
+            vec_resized_in_(&alloc_, nodes_.len(), usize::MAX);
         for (dense, &global) in project_nodes_.iter().enumerate() {
             dense_of_[global] = dense;
         }

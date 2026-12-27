@@ -1,7 +1,7 @@
 //! cqb_graph 的符号/关系投影与类型图构建。
 
 use core::alloc::AllocatorClone;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use abs_str::String as AbsString;
 use cqb_core::{
@@ -12,7 +12,10 @@ use cqb_core::{
     labels::{ArchLabel, MetaLabel},
 };
 
-use crate::graph::{EdgeData_, GraphStats_, TypeNode_};
+use crate::{
+    alloc_util::{collect_in_, map_in_},
+    graph::{EdgeData_, GraphStats_, TypeNode_},
+};
 
 /// 判断声明种类是否作为图中类型节点。
 pub(super) fn is_type_kind_(kind_: DeclKind) -> bool {
@@ -93,17 +96,20 @@ pub(super) fn choose_primary_ability_<A: AllocatorClone>(
     counts_: &BTreeMap<AbsString<A>, BTreeMap<AbsString<A>, usize, A>, A>,
     domain_: Option<&str>,
     own_: &[AbsString<A>],
+    alloc_: &A,
 ) -> Option<AbsString<A>> {
     if let Some(domain) = domain_
         && let Some(abilities) = counts_.get(domain)
         && !abilities.is_empty()
     {
         let max = abilities.values().copied().max().unwrap_or(0usize);
-        let mut best: Vec<&AbsString<A>> = abilities
-            .iter()
-            .filter(|(_, count)| **count == max)
-            .map(|(ability, _)| ability)
-            .collect();
+        let mut best: Vec<&AbsString<A>, A> = collect_in_(
+            alloc_,
+            abilities
+                .iter()
+                .filter(|(_, count)| **count == max)
+                .map(|(ability, _)| ability),
+        );
         best.sort();
         if let Some(own) = own_.iter().find(|ability| best.contains(ability))
         {
@@ -119,6 +125,7 @@ pub(super) fn owner_of_<A: AllocatorClone>(
     symbol_: &SymbolSnapshot<A>,
     type_paths_: &[(AbsString<A>, usize)],
     type_names_: &BTreeMap<AbsString<A>, Option<usize>, A>,
+    alloc_: &A,
 ) -> Option<usize> {
     let full = symbol_.full_path.as_str();
     for (path, index) in type_paths_ {
@@ -133,7 +140,7 @@ pub(super) fn owner_of_<A: AllocatorClone>(
     // Some impl blocks live in a different module than their type definition, so
     // `Type::method` may not share the type's module prefix. Match a type-name
     // segment before the final function segment when the name is unambiguous.
-    let segments: Vec<&str> = full.split("::").collect();
+    let segments: Vec<&str, A> = collect_in_(alloc_, full.split("::"));
     if segments.len() < 2 {
         return None;
     }
@@ -159,8 +166,12 @@ pub(super) fn build_graph_<A: AllocatorClone>(
     {
         let own_abilities = arch_tags_(symbol, ArchLabel::Ability, alloc_);
         let domain = arch_tag_(symbol, ArchLabel::Domain, alloc_);
-        let sector_ability =
-            choose_primary_ability_(&domain_abilities, domain.as_deref(), &own_abilities);
+        let sector_ability = choose_primary_ability_(
+            &domain_abilities,
+            domain.as_deref(),
+            &own_abilities,
+            alloc_,
+        );
         nodes.push(TypeNode_ {
             full_path_: AbsString::from_str_in(
                 symbol.full_path.as_str(),
@@ -181,11 +192,11 @@ pub(super) fn build_graph_<A: AllocatorClone>(
         });
     }
     nodes.sort_by(|left, right| left.full_path_.cmp(&right.full_path_));
-    let mut type_paths: Vec<(AbsString<A>, usize)> = nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| (node.full_path_.clone(), index))
-        .collect();
+    let mut type_paths: Vec<(AbsString<A>, usize), A> =
+        Vec::with_capacity_in(nodes.len(), A::clone(alloc_));
+    for (index, node) in nodes.iter().enumerate() {
+        type_paths.push((node.full_path_.clone(), index));
+    }
     type_paths.sort_by(|left, right| {
         right
             .0
@@ -193,7 +204,7 @@ pub(super) fn build_graph_<A: AllocatorClone>(
             .cmp(&left.0.len())
             .then_with(|| left.0.cmp(&right.0))
     });
-    let mut name_counts: HashMap<&str, usize> = HashMap::new();
+    let mut name_counts: BTreeMap<&str, usize, A> = map_in_(alloc_);
     for node in &nodes {
         *name_counts.entry(node.name_.as_str()).or_insert(0usize) += 1;
     }
@@ -230,7 +241,7 @@ pub(super) fn build_graph_<A: AllocatorClone>(
     let mut seen_external_hits: BTreeSet<(usize, usize, AbsString<A>, u64, u64), A> =
         BTreeSet::new_in(A::clone(alloc_));
     for hit in relations_ {
-        let Some(src) = owner_of_(&hit.source, &type_paths, &type_names) else {
+        let Some(src) = owner_of_(&hit.source, &type_paths, &type_names, alloc_) else {
             stats.skipped_source_owner_ += 1;
             *stats
                 .source_skip_kinds_
@@ -276,7 +287,7 @@ pub(super) fn build_graph_<A: AllocatorClone>(
                     stats.skipped_unresolved_target_ += 1;
                     continue;
                 };
-                let Some(dst) = owner_of_(target, &type_paths, &type_names) else {
+                let Some(dst) = owner_of_(target, &type_paths, &type_names, alloc_) else {
                     stats.skipped_target_owner_ += 1;
                     *stats
                         .target_skip_kinds_

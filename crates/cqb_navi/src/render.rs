@@ -11,6 +11,7 @@ use abs_str::String as AbsString;
 use cqb_core::indexing::{DeclKind, RelationKind};
 
 use crate::{
+    alloc_util::{collect_in_, vec_with_capacity_in_},
     graph::{EdgeData_, GraphStats_, TypeNode_},
     layout::Layout_,
     options::ColorBy_,
@@ -88,7 +89,7 @@ struct Frame_ {
 struct Legend_<A: AllocatorClone = Global> {
     node_rows_: Vec<Vec<(AbsString<A>, AbsString<A>), A>, A>,
     edge_rows_: Vec<Vec<(AbsString<A>, AbsString<A>), A>, A>,
-    edge_kinds_: BTreeSet<RelationKind>,
+    edge_kinds_: BTreeSet<RelationKind, A>,
     tag_colors_: BTreeMap<AbsString<A>, AbsString<A>, A>,
     height_: f64,
 }
@@ -157,10 +158,10 @@ fn collect_node_legend_<A: AllocatorClone>(
 fn collect_edge_legend_<A: AllocatorClone>(
     edges_: &[EdgeData_<A>],
     alloc_: &A,
-) -> (Vec<(AbsString<A>, AbsString<A>), A>, BTreeSet<RelationKind>) {
+) -> (Vec<(AbsString<A>, AbsString<A>), A>, BTreeSet<RelationKind, A>) {
     let mut edge_legend: Vec<(AbsString<A>, AbsString<A>), A> =
         Vec::new_in(A::clone(alloc_));
-    let mut edge_kinds: BTreeSet<RelationKind> = BTreeSet::new();
+    let mut edge_kinds: BTreeSet<RelationKind, A> = BTreeSet::new_in(A::clone(alloc_));
     for edge in edges_ {
         edge_kinds.insert(edge.kind_);
     }
@@ -218,7 +219,7 @@ fn build_legend_<A: AllocatorClone>(
 }
 
 /// 计算画布尺寸与中心点。
-fn build_frame_<A: AllocatorClone>(layout_: &Layout_, legend_: &Legend_<A>) -> Frame_ {
+fn build_frame_<A: AllocatorClone>(layout_: &Layout_<A>, legend_: &Legend_<A>) -> Frame_ {
     let label_margin = 230.0_f64;
     let chart_radius = (layout_.max_radius_ + label_margin).max(320.0);
     let width_ = (chart_radius * 2.0).max(1050.0);
@@ -240,8 +241,10 @@ fn build_frame_<A: AllocatorClone>(layout_: &Layout_, legend_: &Legend_<A>) -> F
 fn positions_<A: AllocatorClone>(
     nodes_: &[TypeNode_<A>],
     frame_: &Frame_,
-) -> Vec<(f64, f64)> {
-    let mut positions: Vec<(f64, f64)> = Vec::with_capacity(nodes_.len());
+    alloc_: &A,
+) -> Vec<(f64, f64), A> {
+    let mut positions: Vec<(f64, f64), A> =
+        vec_with_capacity_in_(alloc_, nodes_.len());
     for node in nodes_ {
         positions.push((frame_.center_x_ + node.x_, frame_.center_y_ + node.y_));
     }
@@ -344,7 +347,7 @@ fn write_legend_<A: AllocatorClone>(
     frame_: &Frame_,
     legend_: &Legend_<A>,
     stats_: &GraphStats_<A>,
-    layout_: &Layout_,
+    layout_: &Layout_<A>,
     color_by_: ColorBy_,
     alloc_: &A,
 ) {
@@ -398,7 +401,7 @@ fn write_legend_<A: AllocatorClone>(
 /// 写入关系边箭头 marker 定义。
 fn write_markers_<A: AllocatorClone>(
     svg_: &mut AbsString<A>,
-    edge_kinds_: &BTreeSet<RelationKind>,
+    edge_kinds_: &BTreeSet<RelationKind, A>,
 ) {
     let _ = writeln!(svg_, "<defs>");
     for kind in edge_kinds_ {
@@ -414,7 +417,7 @@ fn write_markers_<A: AllocatorClone>(
 /// 写入虚拟 ROOT 到各组件根的连接线。
 fn write_root_links_<A: AllocatorClone>(
     svg_: &mut AbsString<A>,
-    layout_: &Layout_,
+    layout_: &Layout_<A>,
     frame_: &Frame_,
     positions_: &[(f64, f64)],
 ) {
@@ -500,7 +503,7 @@ fn write_edges_<A: AllocatorClone>(
     positions_: &[(f64, f64)],
     alloc_: &A,
 ) {
-    let mut edges_sorted: Vec<&EdgeData_<A>> = edges_.iter().collect();
+    let mut edges_sorted: Vec<&EdgeData_<A>, A> = collect_in_(alloc_, edges_.iter());
     edges_sorted.sort_by(|left, right| {
         relation_style_(left.kind_)
             .0
@@ -514,7 +517,7 @@ fn write_edges_<A: AllocatorClone>(
 }
 
 /// 写入虚拟 ROOT 节点。
-fn write_root_node_<A: AllocatorClone>(svg_: &mut AbsString<A>, layout_: &Layout_, frame_: &Frame_) {
+fn write_root_node_<A: AllocatorClone>(svg_: &mut AbsString<A>, layout_: &Layout_<A>, frame_: &Frame_) {
     if !layout_.virtual_root_ {
         return;
     }
@@ -663,7 +666,7 @@ fn write_nodes_<A: AllocatorClone>(
 /// 写入单组件布局的根类型标记。
 fn write_root_marker_<A: AllocatorClone>(
     svg_: &mut AbsString<A>,
-    layout_: &Layout_,
+    layout_: &Layout_<A>,
     frame_: &Frame_,
     positions_: &[(f64, f64)],
 ) {
@@ -686,13 +689,13 @@ pub(super) fn render_svg_<A: AllocatorClone>(
     nodes_: &[TypeNode_<A>],
     edges_: &[EdgeData_<A>],
     stats_: &GraphStats_<A>,
-    layout_: &Layout_,
+    layout_: &Layout_<A>,
     color_by_: ColorBy_,
     alloc_: &A,
 ) -> AbsString<A> {
     let legend_ = build_legend_(nodes_, edges_, color_by_, alloc_);
     let frame_ = build_frame_(layout_, &legend_);
-    let positions_ = positions_(nodes_, &frame_);
+    let positions_ = positions_(nodes_, &frame_, alloc_);
     let mut svg = AbsString::new_in(A::clone(alloc_));
     write_svg_open_(&mut svg, &frame_);
     write_legend_(&mut svg, &frame_, &legend_, stats_, layout_, color_by_, alloc_);

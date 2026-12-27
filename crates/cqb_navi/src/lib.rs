@@ -33,6 +33,7 @@ macro_rules! format_in_ {
     }};
 }
 
+mod alloc_util;
 mod algorithms;
 mod analysis;
 mod architecture_layout;
@@ -175,7 +176,8 @@ async fn run_async_() -> Result_<()> {
     } else {
         (Vec::new(), None)
     };
-    let mut cochange_sets: Vec<BTreeSet<AbsString<NaviAlloc>, NaviAlloc>> = Vec::new();
+    let mut cochange_sets: Vec<BTreeSet<AbsString<NaviAlloc>, NaviAlloc>, NaviAlloc> =
+        Vec::new_in(alloc.clone());
     for files in &git_commits {
         let mut set: BTreeSet<AbsString<NaviAlloc>, NaviAlloc> =
             BTreeSet::new_in(alloc.clone());
@@ -188,7 +190,7 @@ async fn run_async_() -> Result_<()> {
             cochange_sets.push(set);
         }
     }
-    let layout = layout_radial_(&nodes, &edges, &mut stats);
+    let layout = layout_radial_(&nodes, &edges, &mut stats, &alloc);
     let architecture_layout = (options.layout_ == LayoutMode_::Architecture)
         .then(|| layout_architecture_(&nodes, &contract, &alloc));
     eprintln!(
@@ -509,7 +511,7 @@ mod tests_ {
         assert!(edges.iter().any(|edge| {
             edge.kind_ == RelationKind::ExternalDepends && edge.dst_ == external_index
         }));
-        let layout = layout_radial_(&nodes, &edges, &mut stats);
+        let layout = layout_radial_(&nodes, &edges, &mut stats, &Global);
         for (index, node) in nodes.iter_mut().enumerate() {
             if let Some((x, y)) = layout.positions_.get(index) {
                 node.x_ = *x;
@@ -1064,7 +1066,8 @@ mod tests_ {
             choose_primary_ability_(
                 &counts,
                 Some("query"),
-                &[s_("analyze"), s_("search")]
+                &[s_("analyze"), s_("search")],
+                &Global,
             ),
             Some(s_("search"))
         );
@@ -1079,7 +1082,8 @@ mod tests_ {
             choose_primary_ability_(
                 &counts,
                 Some("index"),
-                &[s_("report"), s_("indexing")]
+                &[s_("report"), s_("indexing")],
+                &Global,
             ),
             Some(s_("report"))
         );
@@ -1087,7 +1091,8 @@ mod tests_ {
             choose_primary_ability_(
                 &counts,
                 Some("missing"),
-                &[s_("analyze")]
+                &[s_("analyze")],
+                &Global,
             ),
             Some(s_("analyze"))
         );
@@ -1332,5 +1337,134 @@ mod tests_ {
             serde_json::from_str(&sarif_alloc_pretty).expect("SARIF 应为合法 JSON");
         assert_eq!(sarif_value["version"], "2.1.0");
         assert!(sarif_value["runs"].is_array());
+    }
+
+    /// 测试目标：布局与社区发现等数值容器在 `BumpListAlloc` 下与 `Global` 产生完全一致的
+    /// 结果，确认 allocator 参数化不改变遍历顺序与确定性输出。
+    /// Test goal: layout and community-detection numeric containers produce identical results
+    /// under `BumpListAlloc` and `Global`, confirming allocator parameterization preserves
+    /// traversal order and deterministic output.
+    ///
+    /// - 手段：对同一张小图分别在 `Global` 与 `BumpListAlloc::with_big_page(Global, P64K)`
+    ///   下以 Leiden 参数运行 `analyze_graph_`，并运行 `layout_radial_`、
+    ///   `layout_architecture_`、`render_svg_`、`render_architecture_svg_`，比较 section
+    ///   JSON、布局坐标与 SVG 文本。
+    /// - 判定：两套 section JSON、径向/架构布局坐标序列与两份 SVG 文本完全一致。
+    /// - Method: run `analyze_graph_` with Leiden parameters, `layout_radial_`,
+    ///   `layout_architecture_`, `render_svg_` and `render_architecture_svg_` on the same
+    ///   small graph under `Global` and under `BumpListAlloc::with_big_page(Global, P64K)`,
+    ///   then compare section JSON, layout coordinates and SVG text.
+    /// - Verdict: both section JSON values, both radial/architecture coordinate sequences and
+    ///   both SVG texts are identical.
+    #[test]
+    fn bump_allocator_layout_and_community_match_global_() {
+        let alloc_: BumpListAlloc<BigPage> =
+            BumpListAlloc::with_big_page(Global, PageSize::P64K)
+                .expect("应能创建 BumpListAlloc");
+        let (nodes_global, edges_global) = fixture_graph_(&Global);
+        let contract_global = default_contract_();
+        let params_global = AnalysisParams_ {
+            cluster_: ClusterBy_::Leiden,
+            seed_: 7u64,
+            ..AnalysisParams_::default()
+        };
+        let analysis_global = analyze_graph_(
+            &nodes_global,
+            &edges_global,
+            &params_global,
+            &contract_global,
+            &[],
+            &Global,
+        );
+        let sections_global = report::sections_value_(&analysis_global.report_)
+            .expect("分析报告应可编码为 JSON");
+        let mut stats_global = GraphStats_::default();
+        let layout_global =
+            layout_radial_(&nodes_global, &edges_global, &mut stats_global, &Global);
+        let architecture_global =
+            layout_architecture_(&nodes_global, &contract_global, &Global);
+        let radial_svg_global = render_svg_(
+            &nodes_global,
+            &edges_global,
+            &stats_global,
+            &layout_global,
+            ColorBy_::Kind,
+            &Global,
+        );
+        let architecture_svg_global = render_architecture_svg_(
+            &nodes_global,
+            &edges_global,
+            &stats_global,
+            &architecture_global,
+            &Global,
+        );
+
+        let (nodes_alloc, edges_alloc) = fixture_graph_(&alloc_);
+        let contract_alloc = contract::default_contract_in_(&alloc_);
+        let params_alloc = AnalysisParams_ {
+            cluster_: ClusterBy_::Leiden,
+            seed_: 7u64,
+            ..AnalysisParams_::new_in_(alloc_.clone())
+        };
+        let analysis_alloc = analyze_graph_(
+            &nodes_alloc,
+            &edges_alloc,
+            &params_alloc,
+            &contract_alloc,
+            &[],
+            &alloc_,
+        );
+        let sections_alloc = report::sections_value_(&analysis_alloc.report_)
+            .expect("分析报告应可编码为 JSON");
+        let mut stats_alloc = GraphStats_::new_in_(alloc_.clone());
+        let layout_alloc =
+            layout_radial_(&nodes_alloc, &edges_alloc, &mut stats_alloc, &alloc_);
+        let architecture_alloc =
+            layout_architecture_(&nodes_alloc, &contract_alloc, &alloc_);
+        let radial_svg_alloc = render_svg_(
+            &nodes_alloc,
+            &edges_alloc,
+            &stats_alloc,
+            &layout_alloc,
+            ColorBy_::Kind,
+            &alloc_,
+        );
+        let architecture_svg_alloc = render_architecture_svg_(
+            &nodes_alloc,
+            &edges_alloc,
+            &stats_alloc,
+            &architecture_alloc,
+            &alloc_,
+        );
+
+        assert_eq!(
+            sections_alloc, sections_global,
+            "两种 allocator 的社区分析 section 应一致"
+        );
+        assert_eq!(
+            layout_alloc.positions_.as_slice(),
+            layout_global.positions_.as_slice(),
+            "径向布局坐标应一致"
+        );
+        assert_eq!(
+            layout_alloc.component_roots_.as_slice(),
+            layout_global.component_roots_.as_slice(),
+            "径向布局组件根应一致"
+        );
+        assert_eq!(
+            architecture_alloc.positions_.as_slice(),
+            architecture_global.positions_.as_slice(),
+            "架构布局坐标应一致"
+        );
+        assert_eq!(
+            radial_svg_alloc.as_str(),
+            radial_svg_global.as_str(),
+            "径向 SVG 应一致"
+        );
+        assert_eq!(
+            architecture_svg_alloc.as_str(),
+            architecture_svg_global.as_str(),
+            "架构 SVG 应一致"
+        );
     }
 }

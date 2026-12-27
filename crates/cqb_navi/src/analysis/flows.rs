@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::{map_in_, vec_resized_in_},
     algorithms::dfs_entry_paths_,
     contract::is_analysis_kind_,
     params::AnalysisParams_,
@@ -31,47 +32,54 @@ pub(super) fn build_entry_flows_<A: AllocatorClone>(
     let node_path = |dense: usize| view_.node_path_(dense);
     let directed = prepared_.directed_.as_slice();
     // 入口到出口的路径与 ability 候选。
-    let mut in_degree = vec![0usize; dense_count];
+    let mut in_degree: Vec<usize, A> =
+        vec_resized_in_(&view_.alloc_, dense_count, 0usize);
     for nexts in directed {
         for &dst in nexts {
             in_degree[dst] += 1usize;
         }
     }
-    let entry_nodes: Vec<usize> = if params_.entry_symbols_.is_empty() {
-        let public_sources: Vec<usize> = (0..dense_count)
-            .filter(|&dense| {
-                in_degree[dense] == 0usize && nodes_[project_nodes[dense]].public_
-            })
-            .collect();
+    let entry_nodes: Vec<usize, A> = if params_.entry_symbols_.is_empty() {
+        let mut public_sources: Vec<usize, A> =
+            Vec::new_in(A::clone(&view_.alloc_));
+        for dense in 0..dense_count {
+            if in_degree[dense] == 0usize && nodes_[project_nodes[dense]].public_ {
+                public_sources.push(dense);
+            }
+        }
         if public_sources.is_empty() {
-            (0..dense_count)
-                .filter(|&dense| in_degree[dense] == 0usize)
-                .collect()
+            collect_in_(
+                &view_.alloc_,
+                (0..dense_count).filter(|&dense| in_degree[dense] == 0usize),
+            )
         } else {
             public_sources
         }
     } else {
-        (0..dense_count)
-            .filter(|&dense| {
+        collect_in_(
+            &view_.alloc_,
+            (0..dense_count).filter(|&dense| {
                 let node = &nodes_[project_nodes[dense]];
                 params_.entry_symbols_.iter().any(|symbol| {
                     symbol.as_str() == node.full_path_.as_str()
                         || symbol.as_str() == node.name_.as_str()
                 })
-            })
-            .collect()
+            }),
+        )
     };
-    let exits: Vec<bool> = (0..dense_count)
-        .map(|dense| directed[dense].is_empty())
-        .collect();
-    let mut entry_paths: Vec<Vec<usize>> = Vec::new();
-    let mut visited = vec![false; dense_count];
+    let exits: Vec<bool, A> = collect_in_(
+        &view_.alloc_,
+        (0..dense_count).map(|dense| directed[dense].is_empty()),
+    );
+    let mut entry_paths: Vec<Vec<usize, A>, A> = Vec::new_in(A::clone(&view_.alloc_));
+    let mut visited: Vec<bool, A> = vec_resized_in_(&view_.alloc_, dense_count, false);
     for &entry in &entry_nodes {
         if entry_paths.len() >= params_.max_paths_ {
             break;
         }
         visited[entry] = true;
-        let mut path = vec![entry];
+        let mut path: Vec<usize, A> = Vec::new_in(A::clone(&view_.alloc_));
+        path.push(entry);
         dfs_entry_paths_(
             entry,
             directed,
@@ -84,7 +92,8 @@ pub(super) fn build_entry_flows_<A: AllocatorClone>(
         );
         visited[entry] = false;
     }
-    let mut pair_edge_counts: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    let mut pair_edge_counts: BTreeMap<(usize, usize), u64, A> =
+        map_in_(&view_.alloc_);
     for edge in edges_ {
         if !is_analysis_kind_(edge.kind_) {
             continue;
@@ -138,7 +147,7 @@ pub(super) fn build_entry_flows_<A: AllocatorClone>(
     }
     let mut entry_groups: BTreeMap<
         (AbsString<A>, AbsString<A>),
-        Vec<&Vec<usize>>,
+        Vec<&Vec<usize, A>, A>,
         A,
     > = BTreeMap::new_in(A::clone(&view_.alloc_));
     for path in &entry_paths {
@@ -146,7 +155,7 @@ pub(super) fn build_entry_flows_<A: AllocatorClone>(
         let exit = *path.last().unwrap_or(&0usize);
         entry_groups
             .entry((node_path(entry), node_path(exit)))
-            .or_default()
+            .or_insert_with(|| Vec::new_in(A::clone(&view_.alloc_)))
             .push(path);
     }
     let mut entry_ability_values: Vec<EntryAbility_<A>, A> =

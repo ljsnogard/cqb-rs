@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::vec_resized_in_,
     algorithms::induced_components_,
     contract::is_analysis_kind_,
     report::{EdgeEvidence_, LabelConflict_},
@@ -20,23 +21,29 @@ use super::{
 fn collect_label_groups_<A: AllocatorClone>(
     view_: &GraphView_<A>,
 ) -> (
-    BTreeMap<AbsString<A>, Vec<usize>, A>,
-    BTreeMap<AbsString<A>, Vec<usize>, A>,
+    BTreeMap<AbsString<A>, Vec<usize, A>, A>,
+    BTreeMap<AbsString<A>, Vec<usize, A>, A>,
 ) {
     let nodes_ = view_.nodes_;
     let project_nodes = view_.project_nodes_.as_slice();
     let dense_count = view_.dense_count_();
-    let mut domain_groups: BTreeMap<AbsString<A>, Vec<usize>, A> =
+    let mut domain_groups: BTreeMap<AbsString<A>, Vec<usize, A>, A> =
         BTreeMap::new_in(A::clone(&view_.alloc_));
-    let mut ability_groups: BTreeMap<AbsString<A>, Vec<usize>, A> =
+    let mut ability_groups: BTreeMap<AbsString<A>, Vec<usize, A>, A> =
         BTreeMap::new_in(A::clone(&view_.alloc_));
     for dense in 0..dense_count {
         let node = &nodes_[project_nodes[dense]];
         if let Some(domain) = &node.domain_ {
-            domain_groups.entry(domain.clone()).or_default().push(dense);
+            domain_groups
+                .entry(domain.clone())
+                .or_insert_with(|| Vec::new_in(A::clone(&view_.alloc_)))
+                .push(dense);
         }
         if let Some(ability) = &node.ability_ {
-            ability_groups.entry(ability.clone()).or_default().push(dense);
+            ability_groups
+                .entry(ability.clone())
+                .or_insert_with(|| Vec::new_in(A::clone(&view_.alloc_)))
+                .push(dense);
         }
     }
     (domain_groups, ability_groups)
@@ -253,7 +260,7 @@ fn scc_conflicts_<A: AllocatorClone>(
 fn domain_group_conflicts_<A: AllocatorClone>(
     view_: &GraphView_<A>,
     prepared_: &Prepared_<A>,
-    domain_groups_: &BTreeMap<AbsString<A>, Vec<usize>, A>,
+    domain_groups_: &BTreeMap<AbsString<A>, Vec<usize, A>, A>,
     conflicts_: &mut Vec<LabelConflict_<A>, A>,
 ) {
     let dense_count = view_.dense_count_();
@@ -286,11 +293,13 @@ fn domain_group_conflicts_<A: AllocatorClone>(
         if members.len() < 2usize {
             continue;
         }
-        let mut flags = vec![false; dense_count];
+        let mut flags: Vec<bool, A> =
+            vec_resized_in_(&view_.alloc_, dense_count, false);
         for &member in members {
             flags[member] = true;
         }
-        let components = induced_components_(members, undirected, &flags);
+        let components =
+            induced_components_(members, undirected, &flags, &view_.alloc_);
         if components.len() > 1usize {
             conflicts_.push(view_.conflict_(
                 "domain_disconnected",
@@ -338,7 +347,7 @@ fn component_label_<A: AllocatorClone>(
 fn ability_group_conflicts_<A: AllocatorClone>(
     view_: &GraphView_<A>,
     prepared_: &Prepared_<A>,
-    ability_groups_: &BTreeMap<AbsString<A>, Vec<usize>, A>,
+    ability_groups_: &BTreeMap<AbsString<A>, Vec<usize, A>, A>,
     conflicts_: &mut Vec<LabelConflict_<A>, A>,
 ) {
     let dense_count = view_.dense_count_();
@@ -347,11 +356,13 @@ fn ability_group_conflicts_<A: AllocatorClone>(
         if members.len() < 2usize {
             continue;
         }
-        let mut flags = vec![false; dense_count];
+        let mut flags: Vec<bool, A> =
+            vec_resized_in_(&view_.alloc_, dense_count, false);
         for &member in members {
             flags[member] = true;
         }
-        let components = induced_components_(members, undirected, &flags);
+        let components =
+            induced_components_(members, undirected, &flags, &view_.alloc_);
         if components.len() > 1usize {
             conflicts_.push(view_.conflict_(
                 "ability_disconnected",

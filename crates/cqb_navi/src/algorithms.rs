@@ -8,12 +8,14 @@ use std::{
 
 use abs_str::String as AbsString;
 
+use crate::alloc_util::{deque_in_, map_in_, set_in_, vec_in_, vec_resized_in_};
+
 /// 第一遍 DFS 后序列。
-pub(super) fn dfs_postorder_(
+pub(super) fn dfs_postorder_<A: AllocatorClone>(
     node_: usize,
-    adjacency_: &[Vec<usize>],
+    adjacency_: &[Vec<usize, A>],
     visited_: &mut [bool],
-    order_: &mut Vec<usize>,
+    order_: &mut Vec<usize, A>,
 ) {
     if visited_[node_] {
         return;
@@ -26,11 +28,11 @@ pub(super) fn dfs_postorder_(
 }
 
 /// 第二遍 DFS 收集一个强连通分量。
-pub(super) fn dfs_reverse_(
+pub(super) fn dfs_reverse_<A: AllocatorClone>(
     node_: usize,
-    reverse_: &[Vec<usize>],
+    reverse_: &[Vec<usize, A>],
     assigned_: &mut [bool],
-    component_: &mut Vec<usize>,
+    component_: &mut Vec<usize, A>,
 ) {
     if assigned_[node_] {
         return;
@@ -43,26 +45,32 @@ pub(super) fn dfs_reverse_(
 }
 
 /// 计算有向图的强连通分量（Kosaraju）。
-pub(super) fn strongly_connected_(adjacency_: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn strongly_connected_<A: AllocatorClone>(
+    adjacency_: &[Vec<usize, A>],
+    alloc_: &A,
+) -> Vec<Vec<usize, A>, A> {
     let n = adjacency_.len();
-    let mut reverse = vec![Vec::new(); n];
+    let mut reverse: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
+    for _ in 0..n {
+        reverse.push(Vec::new_in(A::clone(alloc_)));
+    }
     for (node, nexts) in adjacency_.iter().enumerate() {
         for &next in nexts {
             reverse[next].push(node);
         }
     }
-    let mut visited = vec![false; n];
-    let mut order = Vec::new();
+    let mut visited: Vec<bool, A> = vec_resized_in_(alloc_, n, false);
+    let mut order: Vec<usize, A> = vec_in_(alloc_);
     for node in 0..n {
         dfs_postorder_(node, adjacency_, &mut visited, &mut order);
     }
-    let mut assigned = vec![false; n];
-    let mut components = Vec::new();
+    let mut assigned: Vec<bool, A> = vec_resized_in_(alloc_, n, false);
+    let mut components: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
     for node in order.into_iter().rev() {
         if assigned[node] {
             continue;
         }
-        let mut component = Vec::new();
+        let mut component: Vec<usize, A> = vec_in_(alloc_);
         dfs_reverse_(node, &reverse, &mut assigned, &mut component);
         component.sort_unstable();
         components.push(component);
@@ -71,17 +79,21 @@ pub(super) fn strongly_connected_(adjacency_: &[Vec<usize>]) -> Vec<Vec<usize>> 
 }
 
 /// 计算无向连通分量。
-pub(super) fn connected_components_(adjacency_: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn connected_components_<A: AllocatorClone>(
+    adjacency_: &[Vec<usize, A>],
+    alloc_: &A,
+) -> Vec<Vec<usize, A>, A> {
     let n = adjacency_.len();
-    let mut visited = vec![false; n];
-    let mut components = Vec::new();
+    let mut visited: Vec<bool, A> = vec_resized_in_(alloc_, n, false);
+    let mut components: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
     for start in 0..n {
         if visited[start] {
             continue;
         }
-        let mut stack = vec![start];
+        let mut stack: Vec<usize, A> = vec_in_(alloc_);
+        stack.push(start);
         visited[start] = true;
-        let mut component = Vec::new();
+        let mut component: Vec<usize, A> = vec_in_(alloc_);
         while let Some(node) = stack.pop() {
             component.push(node);
             for &next in &adjacency_[node] {
@@ -98,17 +110,22 @@ pub(super) fn connected_components_(adjacency_: &[Vec<usize>]) -> Vec<Vec<usize>
 }
 
 /// 在给定成员集合内按无向边计算连通分量。
-pub(super) fn induced_components_(
+pub(super) fn induced_components_<A: AllocatorClone>(
     members_: &[usize],
-    undirected_: &[Vec<usize>],
+    undirected_: &[Vec<usize, A>],
     member_flags_: &[bool],
-) -> Vec<Vec<usize>> {
-    let mut remaining: BTreeSet<usize> = members_.iter().copied().collect();
-    let mut components = Vec::new();
+    alloc_: &A,
+) -> Vec<Vec<usize, A>, A> {
+    let mut remaining: BTreeSet<usize, A> = set_in_(alloc_);
+    for &member in members_ {
+        remaining.insert(member);
+    }
+    let mut components: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
     while let Some(&start) = remaining.iter().next() {
-        let mut stack = vec![start];
+        let mut stack: Vec<usize, A> = vec_in_(alloc_);
+        stack.push(start);
         remaining.remove(&start);
-        let mut component = Vec::new();
+        let mut component: Vec<usize, A> = vec_in_(alloc_);
         while let Some(node) = stack.pop() {
             component.push(node);
             for &next in &undirected_[node] {
@@ -156,17 +173,23 @@ pub(super) fn dfs_layer_paths_<A: AllocatorClone>(
 }
 
 /// 有向图边介数（Brandes 算法）。
-pub(super) fn edge_betweenness_(adjacency_: &[Vec<usize>]) -> BTreeMap<(usize, usize), f64> {
+pub(super) fn edge_betweenness_<A: AllocatorClone>(
+    adjacency_: &[Vec<usize, A>],
+    alloc_: &A,
+) -> BTreeMap<(usize, usize), f64, A> {
     let n = adjacency_.len();
-    let mut betweenness: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut betweenness: BTreeMap<(usize, usize), f64, A> = map_in_(alloc_);
     for source in 0..n {
-        let mut stack = Vec::new();
-        let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut sigma = vec![0.0_f64; n];
+        let mut stack: Vec<usize, A> = vec_in_(alloc_);
+        let mut predecessors: Vec<Vec<usize, A>, A> = vec_in_(alloc_);
+        for _ in 0..n {
+            predecessors.push(Vec::new_in(A::clone(alloc_)));
+        }
+        let mut sigma: Vec<f64, A> = vec_resized_in_(alloc_, n, 0.0_f64);
         sigma[source] = 1.0;
-        let mut distance = vec![-1i64; n];
+        let mut distance: Vec<i64, A> = vec_resized_in_(alloc_, n, -1i64);
         distance[source] = 0;
-        let mut queue = VecDeque::new();
+        let mut queue: VecDeque<usize, A> = deque_in_(alloc_);
         queue.push_back(source);
         while let Some(node) = queue.pop_front() {
             stack.push(node);
@@ -181,7 +204,7 @@ pub(super) fn edge_betweenness_(adjacency_: &[Vec<usize>]) -> BTreeMap<(usize, u
                 }
             }
         }
-        let mut delta = vec![0.0_f64; n];
+        let mut delta: Vec<f64, A> = vec_resized_in_(alloc_, n, 0.0_f64);
         while let Some(node) = stack.pop() {
             for &pred in &predecessors[node] {
                 if sigma[node] > 0.0 {
@@ -198,15 +221,15 @@ pub(super) fn edge_betweenness_(adjacency_: &[Vec<usize>]) -> BTreeMap<(usize, u
 /// 从入口到出口枚举简单路径。
 // 路径搜索参数较多且均为单次 DFS 上下文，保留显式参数便于审阅。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn dfs_entry_paths_(
+pub(super) fn dfs_entry_paths_<A: AllocatorClone>(
     current_: usize,
-    adjacency_: &[Vec<usize>],
+    adjacency_: &[Vec<usize, A>],
     exits_: &[bool],
     max_length_: usize,
     max_paths_: usize,
     visited_: &mut [bool],
-    path_: &mut Vec<usize>,
-    out_: &mut Vec<Vec<usize>>,
+    path_: &mut Vec<usize, A>,
+    out_: &mut Vec<Vec<usize, A>, A>,
 ) {
     if out_.len() >= max_paths_ {
         return;

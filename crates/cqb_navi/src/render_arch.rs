@@ -11,6 +11,7 @@ use std::{
 use abs_str::String as AbsString;
 
 use crate::{
+    alloc_util::collect_in_,
     architecture_layout::ArchitectureLayout_,
     graph::{EdgeData_, GraphStats_, TypeNode_},
     render::{PALETTE_, xml_escape_},
@@ -194,7 +195,8 @@ fn write_arch_domain_rows_<A: AllocatorClone>(
     mut ly_: f64,
     alloc_: &A,
 ) -> f64 {
-    let domain_labels: Vec<&AbsString<A>> = frame_.domain_colors_.keys().collect();
+    let domain_labels: Vec<&AbsString<A>, A> =
+        collect_in_(alloc_, frame_.domain_colors_.keys());
     for row in domain_labels.chunks(4usize) {
         let mut lx = 32.0_f64;
         for domain in row {

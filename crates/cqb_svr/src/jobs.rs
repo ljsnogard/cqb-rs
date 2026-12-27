@@ -18,9 +18,16 @@ use std::{
     thread,
 };
 
+use abs_denco::{
+    driver::sync::XtWriteEncode,
+    message::{
+        DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, TrEncode, UnknownPolicy,
+    },
+};
 use abs_str::String as AbsString;
 use axum::{http::StatusCode, response::Response};
 use denco_macro::Encode;
+use json_denco::message::{JsonEncoder, JsonFormatConfig};
 
 use cqb_http::server::{error_response, json_response};
 
@@ -204,14 +211,31 @@ pub(super) fn job_value_<'a, A: AllocatorClone>(
     }
 }
 
+/// 用 `OptionRepr::Null` 编码任务响应，保持 `revision`/`error` 等可空字段为 `null`。
+fn encode_job_json_<T: TrEncode>(value_: &T) -> Result<Vec<u8>, String> {
+    let config = JsonFormatConfig::new(MessageConfig {
+        order: OrderPolicy::Any,
+        unknown: UnknownPolicy::Error,
+        duplicate: DuplicatePolicy::Error,
+        option_repr: OptionRepr::Null,
+    });
+    let generator = value_.encoder_with_ctx(config.message);
+    let mut encoder = JsonEncoder::new(generator, config);
+    let mut out = Vec::new();
+    let mut window = [0u8; 8192usize];
+    out.encode::<T, _>(&mut encoder, &mut window)
+        .map_err(|error| format!("编码任务响应失败：{error}"))?;
+    Ok(out)
+}
+
 /// 向客户端返回任务 JSON。
 pub(super) fn job_response_<A: AllocatorClone>(
     status: StatusCode,
     state_: &JobState_<A>,
 ) -> Response {
-    match cqb_http::wire::encode_json(&job_value_(state_)) {
+    match encode_job_json_(&job_value_(state_)) {
         Ok(body) => json_response(status, body),
-        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
     }
 }
 
@@ -261,6 +285,11 @@ mod tests_ {
         assert_eq!(value.version_id, 3);
         assert!(value.cached);
         assert_eq!(value.error, None);
+        let bytes = encode_job_json_(&value).expect("任务响应应可编码");
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("任务响应应为合法 JSON");
+        assert!(json["error"].is_null());
+        assert!(json["revision"].is_string());
         let response = job_response_(StatusCode::OK, &state);
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(CONTENT_TYPE).is_some());

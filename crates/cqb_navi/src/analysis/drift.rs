@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use crate::report::{ClusterDrift_, NeighborItem_, SuggestedDomain_};
 
 use super::{context::GraphView_, prepare::Prepared_};
 
@@ -10,7 +10,7 @@ use super::{context::GraphView_, prepare::Prepared_};
 pub(super) fn build_cluster_drift_(
     view_: &GraphView_,
     prepared_: &Prepared_,
-) -> (Vec<Value>, Vec<Value>) {
+) -> (Vec<ClusterDrift_>, Vec<SuggestedDomain_>) {
     let nodes_ = view_.nodes_;
     let dense_count = view_.dense_count_();
     let project_nodes = view_.project_nodes_.as_slice();
@@ -86,14 +86,12 @@ pub(super) fn build_cluster_drift_(
                 .then_with(|| node_path(left.1).cmp(&node_path(right.1)))
         });
         top_neighbors.truncate(3usize);
-        let top_neighbor_values: Vec<Value> = top_neighbors
+        let top_neighbor_values: Vec<NeighborItem_> = top_neighbors
             .iter()
-            .map(|(weight, neighbor)| {
-                json!({
-                    "type": node_path(*neighbor),
-                    "weight": weight,
-                    "cluster": cluster_ids[cluster_of[*neighbor]],
-                })
+            .map(|(weight, neighbor)| NeighborItem_ {
+                type_: node_path(*neighbor),
+                weight_: *weight,
+                cluster_: cluster_ids[cluster_of[*neighbor]].clone(),
             })
             .collect();
         let best_neighbor = neighbor_cluster_weights
@@ -129,26 +127,27 @@ pub(super) fn build_cluster_drift_(
                 reasons.push("neighbor_cluster_drift");
             }
             if !reasons.is_empty() {
-                cluster_drift.push(json!({
-                    "type": node.full_path_,
-                    "declared_domain": domain,
-                    "declared_layer": node.layer_,
-                    "own_cluster": cluster_ids[own_cluster],
-                    "cluster_domain": majority_domain[own_cluster],
-                    "cluster_layer": majority_layer[own_cluster],
-                    "neighbor_cluster": best_neighbor.map(|(cluster, _)| cluster_ids[cluster].clone()),
-                    "reasons": reasons,
-                    "top_neighbors": top_neighbor_values,
-                }));
+                cluster_drift.push(ClusterDrift_ {
+                    type_: node.full_path_.clone(),
+                    declared_domain_: domain.clone(),
+                    declared_layer_: node.layer_.clone(),
+                    own_cluster_: cluster_ids[own_cluster].clone(),
+                    cluster_domain_: majority_domain[own_cluster].clone(),
+                    cluster_layer_: majority_layer[own_cluster].clone(),
+                    neighbor_cluster_: best_neighbor
+                        .map(|(cluster, _)| cluster_ids[cluster].clone()),
+                    reasons_: reasons.into_iter().map(str::to_string).collect(),
+                    top_neighbors_: top_neighbor_values,
+                });
             }
         } else {
-            suggested_domain.push(json!({
-                "type": node.full_path_,
-                "suggested_cluster": cluster_ids[own_cluster],
-                "cluster_domain": majority_domain[own_cluster],
-                "cluster_layer": majority_layer[own_cluster],
-                "top_neighbors": top_neighbor_values,
-            }));
+            suggested_domain.push(SuggestedDomain_ {
+                type_: node.full_path_.clone(),
+                suggested_cluster_: cluster_ids[own_cluster].clone(),
+                cluster_domain_: majority_domain[own_cluster].clone(),
+                cluster_layer_: majority_layer[own_cluster].clone(),
+                top_neighbors_: top_neighbor_values,
+            });
         }
     }
     (cluster_drift, suggested_domain)

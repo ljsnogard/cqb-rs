@@ -8,7 +8,6 @@ use std::{
     fs,
     process::ExitCode,
 };
-use serde_json::json;
 
 mod algorithms;
 mod analysis;
@@ -24,6 +23,7 @@ mod options;
 mod params;
 mod render;
 mod render_arch;
+mod report;
 
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod gui;
@@ -39,7 +39,11 @@ use layout::layout_radial_;
 use render::render_svg_;
 use render_arch::render_architecture_svg_;
 use options::{LayoutMode_, ReportFormat_, parse_options_};
-use params::{cluster_name_, params_value_};
+use params::{cluster_name_, params_report_};
+use report::{
+    AnalysisSections_, ArchitectureReport_, ReportContract_, ReportSummary_, report_pretty_,
+    sarif_pretty_,
+};
 
 /// 分析/抓取流程的简化结果类型。
 ///
@@ -47,6 +51,63 @@ use params::{cluster_name_, params_value_};
 /// @domain query
 /// @layer analysis_layer
 type Result_<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// 组装 `cqb-architecture-report/v2` 顶层报告。
+fn architecture_report_(
+    sections_: AnalysisSections_,
+    params_: &params::AnalysisParams_,
+    contract_: &contract::ArchContract_,
+    stats_: &graph::GraphStats_,
+    revision_: Option<String>,
+    cochange_error_: Option<String>,
+) -> ArchitectureReport_ {
+    ArchitectureReport_ {
+        schema_: "cqb-architecture-report/v2".to_string(),
+        algorithm_version_: "cqb-analysis/1".to_string(),
+        cluster_algorithm_: cluster_name_(params_.cluster_).to_string(),
+        revision_,
+        seed_: params_.seed_,
+        params_: params_report_(params_),
+        generated_at_: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0),
+        cochange_error_,
+        summary_: ReportSummary_ {
+            symbols_: stats_.total_symbols_ as u64,
+            type_nodes_: stats_.type_nodes_ as u64,
+            external_nodes_: stats_.external_nodes_ as u64,
+            relations_fetched_: stats_.relations_fetched_ as u64,
+            edges_aggregated_: stats_.edges_aggregated_ as u64,
+            mapped_relations_: stats_.mapped_relations_,
+        },
+        contract_: ReportContract_ {
+            layer_dependencies_: contract_.layer_dependencies_.clone(),
+            domain_dependencies_: contract_.domain_dependencies_.clone(),
+        },
+        clusters_: sections_.clusters_,
+        domain_candidates_: sections_.domain_candidates_,
+        sccs_: sections_.sccs_,
+        community_: sections_.community_,
+        similarity_: sections_.similarity_,
+        condensation_: sections_.condensation_,
+        edge_betweenness_: sections_.edge_betweenness_,
+        entry_exit_flows_: sections_.entry_exit_flows_,
+        entry_exit_ability_candidates_: sections_.entry_exit_ability_candidates_,
+        cochange_: sections_.cochange_,
+        cluster_drift_: sections_.cluster_drift_,
+        suggested_domain_: sections_.suggested_domain_,
+        dsm_: sections_.dsm_,
+        dsm_clusters_: sections_.dsm_clusters_,
+        fan_in_out_: sections_.fan_in_out_,
+        external_dependencies_: sections_.external_dependencies_,
+        layer_directions_: sections_.layer_directions_,
+        vertical_flows_: sections_.vertical_flows_,
+        ability_candidates_: sections_.ability_candidates_,
+        label_conflicts_: sections_.label_conflicts_,
+        violations_: sections_.violations_,
+    }
+}
 
 async fn run_async_() -> Result_<()> {
     let options = match parse_options_(std::env::args().skip(1usize)) {
@@ -164,38 +225,15 @@ async fn run_async_() -> Result_<()> {
         let analysis =
             analyze_graph_(&nodes, &edges, &params, &contract, &cochange_sets);
         let sarif = sarif_report_(&analysis.violations_);
-        let mut report = json!({
-            "schema": "cqb-architecture-report/v2",
-            "algorithm_version": "cqb-analysis/1",
-            "cluster_algorithm": cluster_name_(params.cluster_),
-            "revision": options.rev_,
-            "seed": params.seed_,
-            "params": params_value_(&params),
-            "generated_at": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_secs())
-                .unwrap_or(0),
-            "cochange_error": cochange_error,
-            "summary": {
-                "symbols": stats.total_symbols_,
-                "type_nodes": stats.type_nodes_,
-                "external_nodes": stats.external_nodes_,
-                "relations_fetched": stats.relations_fetched_,
-                "edges_aggregated": stats.edges_aggregated_,
-                "mapped_relations": stats.mapped_relations_,
-            },
-            "contract": {
-                "layer_dependencies": contract.layer_dependencies_,
-                "domain_dependencies": contract.domain_dependencies_,
-            },
-        });
-        if let (Some(target), Some(analysis_object)) =
-            (report.as_object_mut(), analysis.report_.as_object())
-        {
-            for (key, value) in analysis_object {
-                target.insert(key.clone(), value.clone());
-            }
-        }
+        let violation_count = analysis.violations_.len();
+        let report = architecture_report_(
+            analysis.report_,
+            &params,
+            &contract,
+            &stats,
+            options.rev_.clone(),
+            cochange_error,
+        );
         if let Some(parent) = report_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -204,26 +242,21 @@ async fn run_async_() -> Result_<()> {
         let sarif_path = report_path.with_extension("sarif");
         match options.format_ {
             ReportFormat_::Json => {
-                fs::write(report_path, serde_json::to_string_pretty(&report)?)?;
+                fs::write(report_path, report_pretty_(&report)?)?;
             }
             ReportFormat_::Sarif => {
-                fs::write(report_path, serde_json::to_string_pretty(&sarif)?)?;
+                fs::write(report_path, sarif_pretty_(&sarif)?)?;
             }
             ReportFormat_::Both => {
-                fs::write(report_path, serde_json::to_string_pretty(&report)?)?;
-                fs::write(&sarif_path, serde_json::to_string_pretty(&sarif)?)?;
+                fs::write(report_path, report_pretty_(&report)?)?;
+                fs::write(&sarif_path, sarif_pretty_(&sarif)?)?;
             }
         }
         eprintln!(
             "cqb_navi: wrote report {} (clusters={}, violations={})",
             report_path.display(),
-            analysis
-                .report_
-                .get("clusters")
-                .and_then(|value| value.as_array())
-                .map(|value| value.len())
-                .unwrap_or(0usize),
-            analysis.violations_.len()
+            report.clusters_.len(),
+            violation_count
         );
     }
     Ok(())
@@ -275,6 +308,7 @@ fn run_gui_(args: Vec<String>) -> ExitCode {
 
 #[cfg(test)]
 mod tests_ {
+    use serde_json::json;
     use super::*;
 
     use std::{alloc::Global, collections::BTreeMap};
@@ -294,6 +328,16 @@ mod tests_ {
         params::{AnalysisParams_, ClusterBy_, parse_params_},
         render::{relation_style_, xml_escape_},
     };
+
+    /// 把分析 section 编码为测试用 JSON 值。
+    fn sections_json_(analysis_: &contract::Analysis_) -> serde_json::Value {
+        report::sections_value_(&analysis_.report_).expect("分析报告应可编码为 JSON")
+    }
+
+    /// 把 SARIF 报告编码为测试用 JSON 值。
+    fn sarif_json_(sarif_: &report::SarifReport_) -> serde_json::Value {
+        report::sarif_value_(sarif_).expect("SARIF 应可编码为 JSON")
+    }
 
     /// 测试目标：关系查询值中的引号与反斜杠被正确转义。
     /// Test goal: quotes and backslashes in relation query values are escaped correctly.
@@ -556,7 +600,7 @@ mod tests_ {
             ]),
         ];
         let analysis = analyze_graph_(&nodes, &edges, &params, &contract, &cochange);
-        let report = &analysis.report_;
+        let report = sections_json_(&analysis);
         assert!(
             !report["clusters"]
                 .as_array()
@@ -683,8 +727,34 @@ mod tests_ {
                 "契约违规应包含 {rule}"
             );
         }
-        let sarif = sarif_report_(&analysis.violations_);
+        let sarif_typed = sarif_report_(&analysis.violations_);
+        let sarif_pretty =
+            report::sarif_pretty_(&sarif_typed).expect("SARIF 应可编码为 JSON");
+        assert!(sarif_pretty.contains("\"version\": \"2.1.0\""));
+        let sarif = sarif_json_(&sarif_typed);
+        let mut sarif_keys: Vec<String> = sarif
+            .as_object()
+            .expect("SARIF 顶层应为对象")
+            .keys()
+            .cloned()
+            .collect();
+        sarif_keys.sort();
+        assert_eq!(sarif_keys, vec!["$schema", "runs", "version"]);
         assert_eq!(sarif["version"], "2.1.0");
+        assert_eq!(
+            sarif["$schema"],
+            "https://json.schemastore.org/sarif-2.1.0.json"
+        );
+        assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "cqb_graph");
+        let sarif_results = sarif["runs"][0]["results"]
+            .as_array()
+            .expect("SARIF results 应为数组");
+        assert!(
+            sarif_results
+                .iter()
+                .any(|result| result["ruleId"] == "layer-cycle"
+                    && result["properties"]["source"].is_null())
+        );
         assert_eq!(
             sarif["runs"][0]["results"]
                 .as_array()
@@ -699,10 +769,81 @@ mod tests_ {
                 .unwrap_or(0usize),
             3usize
         );
+        let full_report = architecture_report_(
+            analysis.report_.clone(),
+            &params,
+            &contract,
+            &GraphStats_::default(),
+            None,
+            None,
+        );
+        let full_pretty =
+            report::report_pretty_(&full_report).expect("顶层报告应可编码");
+        let full: serde_json::Value =
+            serde_json::from_str(&full_pretty).expect("顶层报告应为合法 JSON");
+        let mut report_keys: Vec<String> = full
+            .as_object()
+            .expect("顶层报告应为对象")
+            .keys()
+            .cloned()
+            .collect();
+        report_keys.sort();
+        assert_eq!(
+            report_keys,
+            vec![
+                "ability_candidates",
+                "algorithm_version",
+                "cluster_algorithm",
+                "cluster_drift",
+                "clusters",
+                "cochange",
+                "cochange_error",
+                "community",
+                "condensation",
+                "contract",
+                "domain_candidates",
+                "dsm",
+                "dsm_clusters",
+                "edge_betweenness",
+                "entry_exit_ability_candidates",
+                "entry_exit_flows",
+                "external_dependencies",
+                "fan_in_out",
+                "generated_at",
+                "label_conflicts",
+                "layer_directions",
+                "params",
+                "revision",
+                "sccs",
+                "schema",
+                "seed",
+                "similarity",
+                "suggested_domain",
+                "summary",
+                "vertical_flows",
+                "violations",
+            ]
+        );
+        assert_eq!(full["schema"], "cqb-architecture-report/v2");
+        assert_eq!(full["algorithm_version"], "cqb-analysis/1");
+        assert_eq!(full["cluster_algorithm"], "scc");
+        assert!(full["revision"].is_null());
+        assert!(full["cochange_error"].is_null());
+        assert_eq!(full["summary"]["symbols"], 0);
+        assert_eq!(
+            full["contract"]["layer_dependencies"]["model_layer"],
+            serde_json::json!([])
+        );
+        assert!(
+            !full["clusters"]
+                .as_array()
+                .expect("顶层 clusters 应为数组")
+                .is_empty()
+        );
         let repeat = analyze_graph_(&nodes, &edges, &params, &contract, &cochange);
         assert_eq!(
-            analysis.report_.to_string(),
-            repeat.report_.to_string(),
+            sections_json_(&analysis).to_string(),
+            sections_json_(&repeat).to_string(),
             "分析报告应可复现"
         );
         let component_params = AnalysisParams_ {
@@ -711,8 +852,9 @@ mod tests_ {
         };
         let component =
             analyze_graph_(&nodes, &edges, &component_params, &contract, &[]);
+        let component_report = sections_json_(&component);
         assert!(
-            !component.report_["clusters"]
+            !component_report["clusters"]
                 .as_array()
                 .expect("component clusters 应为数组")
                 .is_empty()
@@ -783,25 +925,26 @@ mod tests_ {
         };
         let leiden =
             analyze_graph_(&nodes, &edges, &leiden_params, &contract, &[]);
-        assert_eq!(leiden.report_["community"]["algorithm"], "leiden");
+        let leiden_report = sections_json_(&leiden);
+        assert_eq!(leiden_report["community"]["algorithm"], "leiden");
         assert!(
-            leiden.report_["community"]["modularity"]
+            leiden_report["community"]["modularity"]
                 .as_f64()
                 .is_some()
         );
         assert!(
-            leiden.report_["community"]["modularity"]
+            leiden_report["community"]["modularity"]
                 .as_f64()
                 .is_some_and(f64::is_finite)
         );
         assert!(
-            !leiden.report_["clusters"]
+            !leiden_report["clusters"]
                 .as_array()
                 .expect("clusters 应为数组")
                 .is_empty()
         );
         assert!(
-            leiden.report_["suggested_domain"]
+            leiden_report["suggested_domain"]
                 .as_array()
                 .expect("suggested_domain 应为数组")
                 .iter()
@@ -811,8 +954,8 @@ mod tests_ {
         let repeat =
             analyze_graph_(&nodes, &edges, &leiden_params, &contract, &[]);
         assert_eq!(
-            leiden.report_.to_string(),
-            repeat.report_.to_string(),
+            sections_json_(&leiden).to_string(),
+            sections_json_(&repeat).to_string(),
             "Leiden 分析应可复现"
         );
         let mut louvain_params = AnalysisParams_ {
@@ -823,13 +966,14 @@ mod tests_ {
         louvain_params.weights_.insert("type_contains".to_string(), 7.0);
         let louvain =
             analyze_graph_(&nodes, &edges, &louvain_params, &contract, &[]);
-        assert_eq!(louvain.report_["community"]["algorithm"], "louvain");
+        let louvain_report = sections_json_(&louvain);
+        assert_eq!(louvain_report["community"]["algorithm"], "louvain");
         assert_eq!(
-            louvain.report_["community"]["hub_threshold"],
+            louvain_report["community"]["hub_threshold"],
             1.0
         );
         assert_eq!(
-            louvain.report_["community"]["weights"]["type_contains"],
+            louvain_report["community"]["weights"]["type_contains"],
             7.0
         );
         let parsed = parse_params_(&json!({

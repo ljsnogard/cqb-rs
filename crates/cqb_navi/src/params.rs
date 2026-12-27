@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use cqb_core::indexing::RelationKind;
 use serde_json::{Value, json};
 
+use crate::report::ReportParams_;
+
 /// 簇/聚类算法。
 ///
 /// @ability analyze
@@ -94,6 +96,24 @@ pub(super) fn cluster_by_name_(name_: &str) -> std::result::Result<ClusterBy_, S
         other => Err(format!(
             "cluster 只支持 scc|component|louvain|leiden，收到 {other:?}"
         )),
+    }
+}
+
+/// 把分析参数转换为静态报告结构。
+pub(super) fn params_report_(params_: &AnalysisParams_) -> ReportParams_ {
+    ReportParams_ {
+        cluster_: cluster_name_(params_.cluster_).to_string(),
+        seed_: params_.seed_,
+        resolution_: params_.resolution_,
+        min_cluster_size_: params_.min_cluster_size_ as u64,
+        hub_threshold_: params_.hub_threshold_,
+        weights_: params_.weights_.clone(),
+        similarity_top_n_: params_.similarity_top_n_ as u64,
+        entry_symbols_: params_.entry_symbols_.clone(),
+        max_paths_: params_.max_paths_ as u64,
+        max_path_length_: params_.max_path_length_ as u64,
+        cochange_commits_: params_.cochange_commits_ as u64,
+        cochange_weight_: params_.cochange_weight_,
     }
 }
 

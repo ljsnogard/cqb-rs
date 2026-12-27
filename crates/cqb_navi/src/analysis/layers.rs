@@ -2,22 +2,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
 use crate::{
     algorithms::{conflict_value_, dfs_layer_paths_, edge_evidence_},
     contract::is_signature_kind_,
+    report::{
+        AbilityCandidate_, EdgeEvidence_, FlowStep_, InferredDirection_, LabelConflict_,
+        LayerEdge_, VerticalFlow_,
+    },
 };
 
 use super::context::GraphView_;
 
 /// 层方向与垂直流分析结果。
 pub(super) struct LayerSection_ {
-    pub(super) layer_direction_conflicts_: Vec<Value>,
-    pub(super) layer_direction_edges_: Vec<Value>,
-    pub(super) inferred_directions_: Vec<Value>,
-    pub(super) vertical_flows_: Vec<Value>,
-    pub(super) ability_candidates_: Vec<Value>,
+    pub(super) layer_direction_conflicts_: Vec<LabelConflict_>,
+    pub(super) layer_direction_edges_: Vec<LayerEdge_>,
+    pub(super) inferred_directions_: Vec<InferredDirection_>,
+    pub(super) vertical_flows_: Vec<VerticalFlow_>,
+    pub(super) ability_candidates_: Vec<AbilityCandidate_>,
 }
 
 /// 基于签名依赖生成层方向、层路径与垂直流。
@@ -27,7 +29,8 @@ pub(super) fn build_layer_section_(view_: &GraphView_) -> LayerSection_ {
     // 层方向与垂直流：基于签名依赖。
     let mut layer_edge_counts: BTreeMap<(String, String), (u64, BTreeMap<String, u64>)> =
         BTreeMap::new();
-    let mut layer_transition_samples: BTreeMap<(String, String), Value> = BTreeMap::new();
+    let mut layer_transition_samples: BTreeMap<(String, String), EdgeEvidence_> =
+        BTreeMap::new();
     let mut layer_direction_conflicts = Vec::new();
     for edge in edges_ {
         if !is_signature_kind_(edge.kind_) {
@@ -56,15 +59,13 @@ pub(super) fn build_layer_section_(view_: &GraphView_) -> LayerSection_ {
             .entry((src_layer, dst_layer))
             .or_insert_with(|| edge_evidence_(edge, nodes_));
     }
-    let layer_direction_edges: Vec<Value> = layer_edge_counts
+    let layer_direction_edges: Vec<LayerEdge_> = layer_edge_counts
         .iter()
-        .map(|((from, to), (count, kinds))| {
-            json!({
-                "from": from,
-                "to": to,
-                "count": count,
-                "kinds": kinds,
-            })
+        .map(|((from, to), (count, kinds))| LayerEdge_ {
+            from_: from.clone(),
+            to_: to.clone(),
+            count_: *count,
+            kinds_: kinds.clone(),
         })
         .collect();
     let mut inferred_directions = Vec::new();
@@ -93,13 +94,13 @@ pub(super) fn build_layer_section_(view_: &GraphView_) -> LayerSection_ {
             } else {
                 (key.1.clone(), key.0.clone(), reverse, forward)
             };
-        inferred_directions.push(json!({
-            "from": dominant_from,
-            "to": dominant_to,
-            "count": dominant_count,
-            "reverse": reverse_count,
-            "conflict": forward > 0u64 && reverse > 0u64,
-        }));
+        inferred_directions.push(InferredDirection_ {
+            from_: dominant_from,
+            to_: dominant_to,
+            count_: dominant_count,
+            reverse_: reverse_count,
+            conflict_: forward > 0u64 && reverse > 0u64,
+        });
         if forward > 0u64 && reverse > 0u64 {
             let minority = if forward >= reverse {
                 reverse_key.clone()
@@ -139,15 +140,7 @@ pub(super) fn build_layer_section_(view_: &GraphView_) -> LayerSection_ {
         }
     }
     inferred_directions.sort_by(|left, right| {
-        let left_key = (
-            left["from"].as_str().unwrap_or("").to_string(),
-            left["to"].as_str().unwrap_or("").to_string(),
-        );
-        let right_key = (
-            right["from"].as_str().unwrap_or("").to_string(),
-            right["to"].as_str().unwrap_or("").to_string(),
-        );
-        left_key.cmp(&right_key)
+        (&left.from_, &left.to_).cmp(&(&right.from_, &right.to_))
     });
     let mut layer_adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (from, to) in layer_edge_counts.keys() {
@@ -187,7 +180,7 @@ pub(super) fn build_layer_section_(view_: &GraphView_) -> LayerSection_ {
     let mut ability_candidates = Vec::new();
     for (index, path) in layer_paths.iter().enumerate() {
         let weight = flow_weight(path);
-        let steps: Vec<Value> = path
+        let steps: Vec<FlowStep_> = path
             .windows(2usize)
             .map(|pair| {
                 let key = (pair[0].clone(), pair[1].clone());
@@ -195,32 +188,28 @@ pub(super) fn build_layer_section_(view_: &GraphView_) -> LayerSection_ {
                     .get(&key)
                     .map(|entry| entry.0)
                     .unwrap_or(0u64);
-                let sample = layer_transition_samples
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                json!({
-                    "from_layer": pair[0],
-                    "to_layer": pair[1],
-                    "count": count,
-                    "evidence": sample,
-                })
+                FlowStep_ {
+                    from_layer_: pair[0].clone(),
+                    to_layer_: pair[1].clone(),
+                    count_: count,
+                    evidence_: layer_transition_samples.get(&key).cloned(),
+                }
             })
             .collect();
-        let flow = json!({
-            "id": format!("flow-{}", index + 1usize),
-            "layers": path,
-            "length": path.len().saturating_sub(1usize),
-            "weight": weight,
-            "steps": steps,
-        });
+        let flow = VerticalFlow_ {
+            id_: format!("flow-{}", index + 1usize),
+            layers_: path.clone(),
+            length_: path.len().saturating_sub(1usize) as u64,
+            weight_: weight,
+            steps_: steps,
+        };
         if index < 32usize {
-            ability_candidates.push(json!({
-                "id": format!("ability-{}", index + 1usize),
-                "layers": path,
-                "length": path.len().saturating_sub(1usize),
-                "weight": weight,
-            }));
+            ability_candidates.push(AbilityCandidate_ {
+                id_: format!("ability-{}", index + 1usize),
+                layers_: path.clone(),
+                length_: path.len().saturating_sub(1usize) as u64,
+                weight_: weight,
+            });
         }
         vertical_flows.push(flow);
     }

@@ -5,9 +5,10 @@ use std::{
     path::Path,
 };
 
-use serde_json::{Value, json};
-
-use crate::graph::{EdgeData_, TypeNode_};
+use crate::{
+    graph::{EdgeData_, TypeNode_},
+    report::{EdgeEvidence_, LabelConflict_},
+};
 
 /// 第一遍 DFS 后序列。
 pub(super) fn dfs_postorder_(
@@ -124,16 +125,16 @@ pub(super) fn induced_components_(
     components
 }
 
-/// 边证据 JSON。
-pub(super) fn edge_evidence_(edge_: &EdgeData_, nodes_: &[TypeNode_]) -> Value {
-    json!({
-        "source": nodes_[edge_.src_].full_path_,
-        "target": nodes_[edge_.dst_].full_path_,
-        "kind": edge_.kind_.name(),
-        "file": edge_.sample_file_,
-        "line": edge_.sample_line_,
-        "column": edge_.sample_column_,
-    })
+/// 边证据。
+pub(super) fn edge_evidence_(edge_: &EdgeData_, nodes_: &[TypeNode_]) -> EdgeEvidence_ {
+    EdgeEvidence_ {
+        source_: nodes_[edge_.src_].full_path_.clone(),
+        target_: nodes_[edge_.dst_].full_path_.clone(),
+        kind_: edge_.kind_.name().to_string(),
+        file_: edge_.sample_file_.clone(),
+        line_: edge_.sample_line_,
+        column_: edge_.sample_column_,
+    }
 }
 
 /// 构造标签冲突条目。
@@ -144,17 +145,17 @@ pub(super) fn conflict_value_(
     layers_: Vec<String>,
     domains_: Vec<String>,
     clusters_: Vec<String>,
-    evidence_: Vec<Value>,
-) -> Value {
-    json!({
-        "kind": kind_,
-        "message": message_,
-        "types": types_,
-        "layers": layers_,
-        "domains": domains_,
-        "clusters": clusters_,
-        "evidence": evidence_,
-    })
+    evidence_: Vec<EdgeEvidence_>,
+) -> LabelConflict_ {
+    LabelConflict_ {
+        kind_: kind_.to_string(),
+        message_,
+        types_,
+        layers_,
+        domains_,
+        clusters_,
+        evidence_,
+    }
 }
 
 /// 枚举层图中的简单路径。

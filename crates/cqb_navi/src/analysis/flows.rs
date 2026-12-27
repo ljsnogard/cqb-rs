@@ -2,12 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
 use crate::{
     algorithms::dfs_entry_paths_,
     contract::is_analysis_kind_,
     params::AnalysisParams_,
+    report::{EntryAbility_, EntryFlow_},
 };
 
 use super::{context::GraphView_, prepare::Prepared_};
@@ -17,7 +16,7 @@ pub(super) fn build_entry_flows_(
     view_: &GraphView_,
     prepared_: &Prepared_,
     params_: &AnalysisParams_,
-) -> (Vec<Value>, Vec<Value>) {
+) -> (Vec<EntryFlow_>, Vec<EntryAbility_>) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
     let dense_of = view_.dense_of_.as_slice();
@@ -103,7 +102,7 @@ pub(super) fn build_entry_flows_(
             .min()
             .unwrap_or(0u64)
     };
-    let entry_flow_values: Vec<Value> = entry_paths
+    let entry_flow_values: Vec<EntryFlow_> = entry_paths
         .iter()
         .enumerate()
         .map(|(index, path)| {
@@ -113,15 +112,15 @@ pub(super) fn build_entry_flows_(
                 .iter()
                 .filter_map(|&dense| nodes_[project_nodes[dense]].layer_.clone())
                 .collect();
-            json!({
-                "id": format!("entry-flow-{}", index + 1usize),
-                "entry": node_path(entry),
-                "exit": node_path(exit),
-                "length": path.len().saturating_sub(1usize),
-                "weight": path_weight(path),
-                "path": path.iter().map(|&dense| node_path(dense)).collect::<Vec<_>>(),
-                "layers": layers,
-            })
+            EntryFlow_ {
+                id_: format!("entry-flow-{}", index + 1usize),
+                entry_: node_path(entry),
+                exit_: node_path(exit),
+                length_: path.len().saturating_sub(1usize) as u64,
+                weight_: path_weight(path),
+                path_: path.iter().map(|&dense| node_path(dense)).collect::<Vec<_>>(),
+                layers_: layers,
+            }
         })
         .collect();
     let mut entry_groups: BTreeMap<(String, String), Vec<&Vec<usize>>> = BTreeMap::new();
@@ -133,7 +132,7 @@ pub(super) fn build_entry_flows_(
             .or_default()
             .push(path);
     }
-    let entry_ability_values: Vec<Value> = entry_groups
+    let entry_ability_values: Vec<EntryAbility_> = entry_groups
         .iter()
         .enumerate()
         .map(|(index, ((entry, exit), paths))| {
@@ -155,15 +154,15 @@ pub(super) fn build_entry_flows_(
                 .take(10usize)
                 .map(|path| path.iter().map(|&dense| node_path(dense)).collect())
                 .collect();
-            json!({
-                "id": format!("entry-ability-{}", index + 1usize),
-                "entry": entry,
-                "exit": exit,
-                "path_count": paths.len(),
-                "weight": weight,
-                "layers": layers.into_iter().collect::<Vec<_>>(),
-                "paths": sample_paths,
-            })
+            EntryAbility_ {
+                id_: format!("entry-ability-{}", index + 1usize),
+                entry_: entry.clone(),
+                exit_: exit.clone(),
+                path_count_: paths.len() as u64,
+                weight_: weight,
+                layers_: layers.into_iter().collect::<Vec<_>>(),
+                paths_: sample_paths,
+            }
         })
         .collect();
     (entry_flow_values, entry_ability_values)

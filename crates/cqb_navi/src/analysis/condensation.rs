@@ -2,21 +2,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
 use crate::{
     algorithms::{edge_betweenness_, edge_evidence_},
     contract::is_analysis_kind_,
+    report::{
+        BetweennessItem_, CondensationEdge_, CondensationRank_, EdgeEvidence_, LayerHint_,
+    },
 };
 
 use super::{context::GraphView_, prepare::Prepared_};
 
 /// 凝聚 DAG 与反馈边结果。
 pub(super) struct CondensationSection_ {
-    pub(super) condensation_edge_values_: Vec<Value>,
-    pub(super) condensation_ranks_: Vec<Value>,
-    pub(super) layer_hints_: Vec<Value>,
-    pub(super) feedback_edges_: Vec<Value>,
+    pub(super) condensation_edge_values_: Vec<CondensationEdge_>,
+    pub(super) condensation_ranks_: Vec<CondensationRank_>,
+    pub(super) layer_hints_: Vec<LayerHint_>,
+    pub(super) feedback_edges_: Vec<EdgeEvidence_>,
 }
 
 /// 生成凝聚 DAG、拓扑层级与环内回边证据。
@@ -33,7 +34,7 @@ pub(super) fn build_condensation_(
     let scc_of = prepared_.scc_of_.as_slice();
     // 凝聚 DAG、拓扑/最长路径层级与环内回边证据。
     let mut condensation_edges: BTreeMap<(usize, usize), u64> = BTreeMap::new();
-    let mut feedback_edges: Vec<Value> = Vec::new();
+    let mut feedback_edges: Vec<EdgeEvidence_> = Vec::new();
     for edge in edges_ {
         if !is_analysis_kind_(edge.kind_) {
             continue;
@@ -94,31 +95,28 @@ pub(super) fn build_condensation_(
             }
         }
     }
-    let condensation_edge_values: Vec<Value> = condensation_edges
+    let condensation_edge_values: Vec<CondensationEdge_> = condensation_edges
         .iter()
-        .map(|(&(src_scc, dst_scc), &count)| {
-            json!({
-                "from_scc": format!("scc-{}", src_scc + 1usize),
-                "to_scc": format!("scc-{}", dst_scc + 1usize),
-                "count": count,
-            })
+        .map(|(&(src_scc, dst_scc), &count)| CondensationEdge_ {
+            from_scc_: format!("scc-{}", src_scc + 1usize),
+            to_scc_: format!("scc-{}", dst_scc + 1usize),
+            count_: count,
         })
         .collect();
-    let condensation_ranks: Vec<Value> = (0..sccs.len())
-        .map(|scc| {
-            json!({
-                "scc": format!("scc-{}", scc + 1usize),
-                "rank": condensation_rank[scc],
-                "members": sccs[scc].iter().map(|&member| node_path(member)).collect::<Vec<_>>(),
-            })
+    let condensation_ranks: Vec<CondensationRank_> = (0..sccs.len())
+        .map(|scc| CondensationRank_ {
+            scc_: format!("scc-{}", scc + 1usize),
+            rank_: condensation_rank[scc] as u64,
+            members_: sccs[scc]
+                .iter()
+                .map(|&member| node_path(member))
+                .collect::<Vec<_>>(),
         })
         .collect();
-    let layer_hints: Vec<Value> = (0..dense_count)
-        .map(|dense| {
-            json!({
-                "type": node_path(dense),
-                "rank": condensation_rank[scc_of[dense]],
-            })
+    let layer_hints: Vec<LayerHint_> = (0..dense_count)
+        .map(|dense| LayerHint_ {
+            type_: node_path(dense),
+            rank_: condensation_rank[scc_of[dense]] as u64,
         })
         .collect();
     CondensationSection_ {
@@ -133,7 +131,7 @@ pub(super) fn build_condensation_(
 pub(super) fn build_betweenness_(
     view_: &GraphView_,
     prepared_: &Prepared_,
-) -> Vec<Value> {
+) -> Vec<BetweennessItem_> {
     let directed = prepared_.directed_.as_slice();
     let node_path = |dense: usize| view_.node_path_(dense);
     // 边介数。
@@ -148,15 +146,13 @@ pub(super) fn build_betweenness_(
             .then_with(|| node_path(left.0.0).cmp(&node_path(right.0.0)))
             .then_with(|| node_path(left.0.1).cmp(&node_path(right.0.1)))
     });
-    let edge_betweenness_values: Vec<Value> = betweenness_entries
+    let edge_betweenness_values: Vec<BetweennessItem_> = betweenness_entries
         .iter()
         .take(30usize)
-        .map(|((src, dst), score)| {
-            json!({
-                "source": node_path(*src),
-                "target": node_path(*dst),
-                "score": score,
-            })
+        .map(|((src, dst), score)| BetweennessItem_ {
+            source_: node_path(*src),
+            target_: node_path(*dst),
+            score_: *score,
         })
         .collect();
     edge_betweenness_values

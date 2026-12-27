@@ -2,11 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
-
 use crate::{
     algorithms::{conflict_value_, edge_evidence_, induced_components_},
     contract::is_analysis_kind_,
+    report::{EdgeEvidence_, LabelConflict_},
 };
 
 use super::{context::GraphView_, prepare::Prepared_};
@@ -36,7 +35,7 @@ fn collect_label_groups_(
 fn cluster_domain_conflicts_(
     view_: &GraphView_,
     prepared_: &Prepared_,
-    conflicts_: &mut Vec<Value>,
+    conflicts_: &mut Vec<LabelConflict_>,
 ) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
@@ -96,8 +95,8 @@ fn scc_layer_conflict_(
     scc_index: usize,
     scc: &[usize],
     layers: &BTreeSet<String>,
-    conflicts_: &mut Vec<Value>,
-    layer_evidence_: &mut BTreeMap<(String, String), Vec<Value>>,
+    conflicts_: &mut Vec<LabelConflict_>,
+    layer_evidence_: &mut BTreeMap<(String, String), Vec<EdgeEvidence_>>,
 ) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
@@ -155,7 +154,7 @@ fn scc_domain_conflict_(
     scc_index: usize,
     scc: &[usize],
     domains: &BTreeSet<String>,
-    conflicts_: &mut Vec<Value>,
+    conflicts_: &mut Vec<LabelConflict_>,
 ) {
     let scc_id = format!("scc-{}", scc_index + 1usize);
     conflicts_.push(conflict_value_(
@@ -173,8 +172,8 @@ fn scc_domain_conflict_(
 fn scc_conflicts_(
     view_: &GraphView_,
     prepared_: &Prepared_,
-    conflicts_: &mut Vec<Value>,
-    layer_evidence_: &mut BTreeMap<(String, String), Vec<Value>>,
+    conflicts_: &mut Vec<LabelConflict_>,
+    layer_evidence_: &mut BTreeMap<(String, String), Vec<EdgeEvidence_>>,
 ) {
     let nodes_ = view_.nodes_;
     let project_nodes = view_.project_nodes_.as_slice();
@@ -215,7 +214,7 @@ fn domain_group_conflicts_(
     view_: &GraphView_,
     prepared_: &Prepared_,
     domain_groups_: &BTreeMap<String, Vec<usize>>,
-    conflicts_: &mut Vec<Value>,
+    conflicts_: &mut Vec<LabelConflict_>,
 ) {
     let dense_count = view_.dense_count_();
     let undirected = prepared_.undirected_.as_slice();
@@ -285,7 +284,7 @@ fn ability_group_conflicts_(
     view_: &GraphView_,
     prepared_: &Prepared_,
     ability_groups_: &BTreeMap<String, Vec<usize>>,
-    conflicts_: &mut Vec<Value>,
+    conflicts_: &mut Vec<LabelConflict_>,
 ) {
     let dense_count = view_.dense_count_();
     let undirected = prepared_.undirected_.as_slice();
@@ -320,8 +319,8 @@ fn ability_group_conflicts_(
 
 /// 把层间强连通证据补充为 layer_direction_conflict。
 fn append_layer_direction_conflicts_(
-    layer_evidence_: &BTreeMap<(String, String), Vec<Value>>,
-    conflicts_: &mut Vec<Value>,
+    layer_evidence_: &BTreeMap<(String, String), Vec<EdgeEvidence_>>,
+    conflicts_: &mut Vec<LabelConflict_>,
 ) {
     for (layer_from, layer_to) in layer_evidence_.keys() {
         let evidence = layer_evidence_
@@ -329,9 +328,9 @@ fn append_layer_direction_conflicts_(
             .cloned()
             .unwrap_or_default();
         if !conflicts_.iter().any(|conflict| {
-            conflict["kind"].as_str() == Some("layer_direction_conflict")
-                && conflict["layers"][0].as_str() == Some(layer_from.as_str())
-                && conflict["layers"][1].as_str() == Some(layer_to.as_str())
+            conflict.kind_ == "layer_direction_conflict"
+                && conflict.layers_.first().map(String::as_str) == Some(layer_from.as_str())
+                && conflict.layers_.get(1usize).map(String::as_str) == Some(layer_to.as_str())
         }) {
             conflicts_.push(conflict_value_(
                 "layer_direction_conflict",
@@ -353,11 +352,11 @@ fn append_layer_direction_conflicts_(
 pub(super) fn build_label_conflicts_(
     view_: &GraphView_,
     prepared_: &Prepared_,
-    mut layer_direction_conflicts: Vec<Value>,
-) -> Vec<Value> {
+    mut layer_direction_conflicts: Vec<LabelConflict_>,
+) -> Vec<LabelConflict_> {
     let (domain_groups, ability_groups) = collect_label_groups_(view_);
-    let mut label_conflicts: Vec<Value> = Vec::new();
-    let mut layer_conflict_evidence: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
+    let mut label_conflicts: Vec<LabelConflict_> = Vec::new();
+    let mut layer_conflict_evidence: BTreeMap<(String, String), Vec<EdgeEvidence_>> = BTreeMap::new();
     cluster_domain_conflicts_(view_, prepared_, &mut label_conflicts);
     scc_conflicts_(
         view_,

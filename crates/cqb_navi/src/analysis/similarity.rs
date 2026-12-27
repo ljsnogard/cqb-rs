@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
-use crate::params::AnalysisParams_;
+use crate::{
+    params::AnalysisParams_,
+    report::{CochangePair_, SimilarityItem_},
+};
 
 use super::context::GraphView_;
 
@@ -14,7 +15,7 @@ pub(super) fn apply_cochange_(
     params_: &AnalysisParams_,
     cochange_commits_: &[BTreeSet<String>],
     weighted_adj: &mut [BTreeMap<usize, f64>],
-) -> Vec<Value> {
+) -> Vec<CochangePair_> {
     let dense_count = view_.dense_count_();
     let node_path = |dense: usize| view_.node_path_(dense);
     let path_to_dense: BTreeMap<String, usize> = (0..dense_count)
@@ -63,16 +64,14 @@ pub(super) fn apply_cochange_(
             .then_with(|| node_path(left.2).cmp(&node_path(right.2)))
             .then_with(|| node_path(left.3).cmp(&node_path(right.3)))
     });
-    let cochange_pairs: Vec<Value> = cochange_entries
+    let cochange_pairs: Vec<CochangePair_> = cochange_entries
         .iter()
         .take(50usize)
-        .map(|(jaccard, count, left, right)| {
-            json!({
-                "left": node_path(*left),
-                "right": node_path(*right),
-                "count": count,
-                "jaccard": jaccard,
-            })
+        .map(|(jaccard, count, left, right)| CochangePair_ {
+            left_: node_path(*left),
+            right_: node_path(*right),
+            count_: *count as u64,
+            jaccard_: *jaccard,
         })
         .collect();
     cochange_pairs
@@ -83,7 +82,7 @@ pub(super) fn similarity_top_(
     view_: &GraphView_,
     params_: &AnalysisParams_,
     weighted_adj: &[BTreeMap<usize, f64>],
-) -> Vec<Value> {
+) -> Vec<SimilarityItem_> {
     let dense_count = view_.dense_count_();
     let node_path = |dense: usize| view_.node_path_(dense);
     let mut similarity_entries: Vec<(f64, f64, usize, usize)> = Vec::new();
@@ -145,15 +144,13 @@ pub(super) fn similarity_top_(
         });
         similarity_entries.truncate(params_.similarity_top_n_);
     }
-    let similarity_values: Vec<Value> = similarity_entries
+    let similarity_values: Vec<SimilarityItem_> = similarity_entries
         .iter()
-        .map(|(jaccard, adamic_adar, left, right)| {
-            json!({
-                "left": node_path(*left),
-                "right": node_path(*right),
-                "jaccard": jaccard,
-                "adamic_adar": adamic_adar,
-            })
+        .map(|(jaccard, adamic_adar, left, right)| SimilarityItem_ {
+            left_: node_path(*left),
+            right_: node_path(*right),
+            jaccard_: *jaccard,
+            adamic_adar_: *adamic_adar,
         })
         .collect();
     similarity_values

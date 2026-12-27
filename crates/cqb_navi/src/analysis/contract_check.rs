@@ -2,12 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
 use crate::{
     algorithms::strongly_connected_,
     contract::{ArchContract_, Violation_, is_contract_kind_},
     graph::EdgeData_,
+    report::{ViolationItem_, violation_item_},
 };
 
 use super::context::GraphView_;
@@ -16,7 +15,7 @@ use super::context::GraphView_;
 pub(super) fn check_contract_(
     view_: &GraphView_,
     contract_: &ArchContract_,
-) -> (Vec<Violation_>, Vec<Value>) {
+) -> (Vec<Violation_>, Vec<ViolationItem_>) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
     // 显式契约检查。
@@ -169,21 +168,7 @@ pub(super) fn check_contract_(
             .then_with(|| left.file_.cmp(&right.file_))
             .then_with(|| left.line_.cmp(&right.line_))
     });
-    let violation_values: Vec<Value> = violations
-        .iter()
-        .map(|violation| {
-            json!({
-                "rule": violation.rule_id_,
-                "level": violation.level_,
-                "message": violation.message_,
-                "source": violation.source_,
-                "target": violation.target_,
-                "kind": violation.kind_,
-                "file": violation.file_,
-                "line": violation.line_,
-                "column": violation.column_,
-            })
-        })
-        .collect();
+    let violation_values: Vec<ViolationItem_> =
+        violations.iter().map(violation_item_).collect();
     (violations, violation_values)
 }

@@ -9,7 +9,10 @@ use std::{
 use cqb_core::indexing::RelationKind;
 use serde_json::Value;
 
-use crate::params::{AnalysisParams_, ClusterBy_, parse_params_};
+use crate::{
+    params::{AnalysisParams_, ClusterBy_, parse_params_},
+    report::AnalysisSections_,
+};
 
 /// 判断关系种类是否参与架构结构分析。
 pub(super) fn is_analysis_kind_(kind_: RelationKind) -> bool {
@@ -78,7 +81,7 @@ pub(super) struct Violation_ {
 /// @domain analysis
 /// @layer analysis_layer
 pub(super) struct Analysis_ {
-    pub(super) report_: Value,
+    pub(super) report_: AnalysisSections_,
     pub(super) violations_: Vec<Violation_>,
 }
 

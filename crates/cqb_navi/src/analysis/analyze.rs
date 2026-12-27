@@ -2,12 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::json;
-
 use crate::{
     contract::{Analysis_, ArchContract_},
     graph::{EdgeData_, TypeNode_},
     params::{AnalysisParams_, cluster_name_},
+    report::{
+        AnalysisSections_, CochangeReport_, CommunityReport_, CondensationReport_,
+        DsmClustersReport_, DsmReport_, LayerDirectionsReport_, SimilarityReport_,
+    },
 };
 
 use super::{
@@ -34,12 +36,12 @@ pub(crate) fn analyze_graph_(
     let view = GraphView_::new_(nodes_, edges_);
     let prepared = prepare_graph_(&view, params_, cochange_commits_);
     let weighted_pair_count = prepared.weighted_pair_count_;
-    let cochange_pairs = &prepared.cochange_pairs_;
-    let similarity_values = &prepared.similarity_values_;
+    let cochange_pairs = prepared.cochange_pairs_.clone();
+    let similarity_values = prepared.similarity_values_.clone();
     let sccs = &prepared.sccs_;
     let cluster_ids = &prepared.cluster_ids_;
     let modularity = prepared.modularity_;
-    let scc_values = &prepared.scc_values_;
+    let scc_values = prepared.scc_values_.clone();
 
     let (cluster_values, domain_candidates) = build_cluster_values_(&view, &prepared);
 
@@ -77,62 +79,62 @@ pub(crate) fn analyze_graph_(
 
     let (cluster_drift, suggested_domain) = build_cluster_drift_(&view, &prepared);
 
-    let report = json!({
-        "clusters": cluster_values,
-        "domain_candidates": domain_candidates,
-        "sccs": scc_values,
-        "community": {
-            "algorithm": cluster_name_(params_.cluster_),
-            "modularity": modularity,
-            "seed": params_.seed_,
-            "resolution": params_.resolution_,
-            "min_cluster_size": params_.min_cluster_size_,
-            "hub_threshold": params_.hub_threshold_,
-            "weights": params_.weights_,
-            "weighted_edges": weighted_pair_count,
+    let report = AnalysisSections_ {
+        clusters_: cluster_values,
+        domain_candidates_: domain_candidates,
+        sccs_: scc_values,
+        community_: CommunityReport_ {
+            algorithm_: cluster_name_(params_.cluster_).to_string(),
+            modularity_: modularity,
+            seed_: params_.seed_,
+            resolution_: params_.resolution_,
+            min_cluster_size_: params_.min_cluster_size_ as u64,
+            hub_threshold_: params_.hub_threshold_,
+            weights_: params_.weights_.clone(),
+            weighted_edges_: weighted_pair_count as u64,
         },
-        "similarity": {
-            "metric": "jaccard+adamic_adar",
-            "top": similarity_values,
+        similarity_: SimilarityReport_ {
+            metric_: "jaccard+adamic_adar".to_string(),
+            top_: similarity_values,
         },
-        "condensation": {
-            "scc_count": sccs.len(),
-            "edges": condensation_edge_values,
-            "ranks": condensation_ranks,
-            "layer_hints": layer_hints,
-            "feedback_edges": feedback_edges,
+        condensation_: CondensationReport_ {
+            scc_count_: sccs.len() as u64,
+            edges_: condensation_edge_values,
+            ranks_: condensation_ranks,
+            layer_hints_: layer_hints,
+            feedback_edges_: feedback_edges,
         },
-        "edge_betweenness": edge_betweenness_values,
-        "entry_exit_flows": entry_flow_values,
-        "entry_exit_ability_candidates": entry_ability_values,
-        "cochange": {
-            "commits": cochange_commits_.len(),
-            "pairs": cochange_pairs,
+        edge_betweenness_: edge_betweenness_values,
+        entry_exit_flows_: entry_flow_values,
+        entry_exit_ability_candidates_: entry_ability_values,
+        cochange_: CochangeReport_ {
+            commits_: cochange_commits_.len() as u64,
+            pairs_: cochange_pairs,
         },
-        "cluster_drift": cluster_drift,
-        "suggested_domain": suggested_domain,
-        "dsm": {
-            "unit": "type",
-            "nodes": sorted_paths,
-            "edges": dsm_edge_values,
+        cluster_drift_: cluster_drift,
+        suggested_domain_: suggested_domain,
+        dsm_: DsmReport_ {
+            unit_: "type".to_string(),
+            nodes_: sorted_paths,
+            edges_: dsm_edge_values,
         },
-        "dsm_clusters": {
-            "unit": "cluster",
-            "nodes": cluster_ids,
-            "matrix": matrix,
-            "edges": cluster_edge_values,
+        dsm_clusters_: DsmClustersReport_ {
+            unit_: "cluster".to_string(),
+            nodes_: cluster_ids.clone(),
+            matrix_: matrix,
+            edges_: cluster_edge_values,
         },
-        "fan_in_out": fan_in_out_values,
-        "external_dependencies": external_dependency_values,
-        "layer_directions": {
-            "edges": layer_direction_edges,
-            "inferred": inferred_directions,
+        fan_in_out_: fan_in_out_values,
+        external_dependencies_: external_dependency_values,
+        layer_directions_: LayerDirectionsReport_ {
+            edges_: layer_direction_edges,
+            inferred_: inferred_directions,
         },
-        "vertical_flows": vertical_flows,
-        "ability_candidates": ability_candidates,
-        "label_conflicts": label_conflicts,
-        "violations": violation_values,
-    });
+        vertical_flows_: vertical_flows,
+        ability_candidates_: ability_candidates,
+        label_conflicts_: label_conflicts,
+        violations_: violation_values,
+    };
     Analysis_ {
         report_: report,
         violations_: violations,

@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
 use crate::{
     algorithms::{connected_components_, strongly_connected_},
     community::{
@@ -11,6 +9,7 @@ use crate::{
     },
     contract::is_analysis_kind_,
     params::{AnalysisParams_, ClusterBy_},
+    report::{CochangePair_, SccItem_, SimilarityItem_},
 };
 
 use super::{
@@ -26,7 +25,7 @@ struct Clustering_ {
     cluster_ids_: Vec<String>,
     modularity_: f64,
     scc_of_: Vec<usize>,
-    scc_values_: Vec<Value>,
+    scc_values_: Vec<SccItem_>,
 }
 
 /// 分析前的图准备结果。
@@ -35,15 +34,15 @@ pub(super) struct Prepared_ {
     pub(super) undirected_: Vec<Vec<usize>>,
     pub(super) weighted_pair_count_: usize,
     pub(super) weighted_adj_: Vec<BTreeMap<usize, f64>>,
-    pub(super) cochange_pairs_: Vec<Value>,
-    pub(super) similarity_values_: Vec<Value>,
+    pub(super) cochange_pairs_: Vec<CochangePair_>,
+    pub(super) similarity_values_: Vec<SimilarityItem_>,
     pub(super) sccs_: Vec<Vec<usize>>,
     pub(super) clusters_: Vec<Vec<usize>>,
     pub(super) cluster_of_: Vec<usize>,
     pub(super) cluster_ids_: Vec<String>,
     pub(super) modularity_: f64,
     pub(super) scc_of_: Vec<usize>,
-    pub(super) scc_values_: Vec<Value>,
+    pub(super) scc_values_: Vec<SccItem_>,
 }
 
 /// 执行分析前的图准备。
@@ -233,12 +232,15 @@ fn clustering_(
     for (scc_index, scc) in sccs.iter().enumerate() {
         let cyclic = scc.len() > 1usize
             || scc.iter().any(|&member| directed[member].contains(&member));
-        scc_values.push(json!({
-            "id": format!("scc-{}", scc_index + 1usize),
-            "size": scc.len(),
-            "cyclic": cyclic,
-            "members": scc.iter().map(|&member| node_path(member)).collect::<Vec<_>>(),
-        }));
+        scc_values.push(SccItem_ {
+            id_: format!("scc-{}", scc_index + 1usize),
+            size_: scc.len() as u64,
+            cyclic_: cyclic,
+            members_: scc
+                .iter()
+                .map(|&member| node_path(member))
+                .collect::<Vec<_>>(),
+        });
     }
     Clustering_ {
         sccs_: sccs,

@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
-use crate::contract::is_analysis_kind_;
+use crate::{
+    contract::is_analysis_kind_,
+    report::{ClusterItem_, DomainCandidate_},
+};
 
 use super::{context::GraphView_, prepare::Prepared_};
 
@@ -12,7 +13,7 @@ use super::{context::GraphView_, prepare::Prepared_};
 pub(super) fn build_cluster_values_(
     view_: &GraphView_,
     prepared_: &Prepared_,
-) -> (Vec<Value>, Vec<Value>) {
+) -> (Vec<ClusterItem_>, Vec<DomainCandidate_>) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
     let dense_of = view_.dense_of_.as_slice();
@@ -24,7 +25,7 @@ pub(super) fn build_cluster_values_(
     let mut cluster_values = Vec::new();
     let mut domain_candidates = Vec::new();
     for (cluster_index, cluster) in clusters.iter().enumerate() {
-        let members: Vec<String> = cluster.iter().map(|&member| node_path(member)).collect();
+        let members_: Vec<String> = cluster.iter().map(|&member| node_path(member)).collect();
         let mut layers = BTreeSet::new();
         let mut domains = BTreeSet::new();
         let mut abilities = BTreeSet::new();
@@ -40,7 +41,7 @@ pub(super) fn build_cluster_values_(
                 abilities.insert(ability.clone());
             }
         }
-        let mut internal_edges: BTreeMap<String, u64> = BTreeMap::new();
+        let mut internal_edges_: BTreeMap<String, u64> = BTreeMap::new();
         for edge in edges_ {
             if !is_analysis_kind_(edge.kind_) {
                 continue;
@@ -56,30 +57,31 @@ pub(super) fn build_cluster_values_(
                 && cluster_of[src] == cluster_index
                 && cluster_of[dst] == cluster_index
             {
-                *internal_edges.entry(edge.kind_.name().to_string()).or_insert(0u64) +=
-                    edge.count_;
+                *internal_edges_
+                    .entry(edge.kind_.name().to_string())
+                    .or_insert(0u64) += edge.count_;
             }
         }
-        let layers: Vec<String> = layers.into_iter().collect();
-        let domains: Vec<String> = domains.into_iter().collect();
-        let abilities: Vec<String> = abilities.into_iter().collect();
-        cluster_values.push(json!({
-            "id": cluster_ids[cluster_index],
-            "size": cluster.len(),
-            "members": members,
-            "layers": layers,
-            "domains": domains,
-            "abilities": abilities,
-            "internal_edges": internal_edges,
-        }));
-        domain_candidates.push(json!({
-            "id": format!("domain-candidate-{}", cluster_index + 1usize),
-            "cluster": cluster_ids[cluster_index],
-            "size": cluster.len(),
-            "members": members,
-            "layers": layers,
-            "domains": domains,
-        }));
+        let layers_: Vec<String> = layers.into_iter().collect();
+        let domains_: Vec<String> = domains.into_iter().collect();
+        let abilities_: Vec<String> = abilities.into_iter().collect();
+        cluster_values.push(ClusterItem_ {
+            id_: cluster_ids[cluster_index].clone(),
+            size_: cluster.len() as u64,
+            members_: members_.clone(),
+            layers_: layers_.clone(),
+            domains_: domains_.clone(),
+            abilities_,
+            internal_edges_,
+        });
+        domain_candidates.push(DomainCandidate_ {
+            id_: format!("domain-candidate-{}", cluster_index + 1usize),
+            cluster_: cluster_ids[cluster_index].clone(),
+            size_: cluster.len() as u64,
+            members_,
+            layers_,
+            domains_,
+        });
     }
     (cluster_values, domain_candidates)
 }

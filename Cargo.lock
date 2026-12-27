@@ -1073,6 +1073,7 @@ dependencies = [
  "cqb_core",
  "cqb_http",
  "cqb_query",
+ "denco_macro",
  "dirs",
  "env_logger",
  "ignore",

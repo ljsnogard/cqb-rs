@@ -1,73 +1,86 @@
 //! cqb_graph 的 SARIF 报告生成。
 
-use serde_json::{Value, json};
-
-use crate::contract::Violation_;
+use crate::{
+    contract::Violation_,
+    report::{
+        SarifArtifactLocation_, SarifDriver_, SarifLocation_, SarifMessage_,
+        SarifPhysicalLocation_, SarifProperties_, SarifRegion_, SarifReport_, SarifResult_,
+        SarifRule_, SarifRun_, SarifTool_,
+    },
+};
 
 /// 把契约违规转换为 SARIF 2.1.0 报告。
-pub(crate) fn sarif_report_(violations_: &[Violation_]) -> Value {
+pub(crate) fn sarif_report_(violations_: &[Violation_]) -> SarifReport_ {
     let rules = vec![
-        json!({
-            "id": "layer-direction",
-            "name": "LayerDirection",
-            "shortDescription": {"text": "依赖边必须遵守契约声明的层依赖方向"},
-            "helpUri": "https://github.com/ljsnogard/cqb-rs/issues/1",
-        }),
-        json!({
-            "id": "domain-direction",
-            "name": "DomainDirection",
-            "shortDescription": {"text": "依赖边必须遵守契约声明的领域依赖方向"},
-            "helpUri": "https://github.com/ljsnogard/cqb-rs/issues/1",
-        }),
-        json!({
-            "id": "layer-cycle",
-            "name": "LayerCycle",
-            "shortDescription": {"text": "层依赖图不得存在环"},
-            "helpUri": "https://github.com/ljsnogard/cqb-rs/issues/1",
-        }),
+        SarifRule_ {
+            id_: "layer-direction".to_string(),
+            name_: "LayerDirection".to_string(),
+            short_description_: SarifMessage_ {
+                text_: "依赖边必须遵守契约声明的层依赖方向".to_string(),
+            },
+            help_uri_: "https://github.com/ljsnogard/cqb-rs/issues/1".to_string(),
+        },
+        SarifRule_ {
+            id_: "domain-direction".to_string(),
+            name_: "DomainDirection".to_string(),
+            short_description_: SarifMessage_ {
+                text_: "依赖边必须遵守契约声明的领域依赖方向".to_string(),
+            },
+            help_uri_: "https://github.com/ljsnogard/cqb-rs/issues/1".to_string(),
+        },
+        SarifRule_ {
+            id_: "layer-cycle".to_string(),
+            name_: "LayerCycle".to_string(),
+            short_description_: SarifMessage_ {
+                text_: "层依赖图不得存在环".to_string(),
+            },
+            help_uri_: "https://github.com/ljsnogard/cqb-rs/issues/1".to_string(),
+        },
     ];
-    let results: Vec<Value> = violations_
+    let results: Vec<SarifResult_> = violations_
         .iter()
         .map(|violation| {
-            let mut result = json!({
-                "ruleId": violation.rule_id_,
-                "level": violation.level_,
-                "message": {"text": violation.message_},
-                "properties": {
-                    "source": violation.source_,
-                    "target": violation.target_,
-                    "kind": violation.kind_,
-                },
-            });
+            let mut locations_ = Vec::new();
             if let Some(file) = &violation.file_ {
-                let mut region = json!({
-                    "startLine": violation.line_.unwrap_or(1u32),
+                locations_.push(SarifLocation_ {
+                    physical_location_: SarifPhysicalLocation_ {
+                        artifact_location_: SarifArtifactLocation_ {
+                            uri_: file.clone(),
+                        },
+                        region_: SarifRegion_ {
+                            start_line_: violation.line_.unwrap_or(1u32),
+                            start_column_: violation.column_.unwrap_or(1u32),
+                        },
+                    },
                 });
-                if let Some(column) = violation.column_ {
-                    region["startColumn"] = json!(column);
-                }
-                result["locations"] = json!([{
-                    "physicalLocation": {
-                        "artifactLocation": {"uri": file},
-                        "region": region,
-                    }
-                }]);
             }
-            result
+            SarifResult_ {
+                rule_id_: violation.rule_id_.clone(),
+                level_: violation.level_.clone(),
+                message_: SarifMessage_ {
+                    text_: violation.message_.clone(),
+                },
+                properties_: SarifProperties_ {
+                    source_: violation.source_.clone(),
+                    target_: violation.target_.clone(),
+                    kind_: violation.kind_.clone(),
+                },
+                locations_,
+            }
         })
         .collect();
-    json!({
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [{
-            "tool": {
-                "driver": {
-                    "name": "cqb_graph",
-                    "informationUri": "https://github.com/ljsnogard/cqb-rs",
-                    "rules": rules,
-                }
+    SarifReport_ {
+        schema_: "https://json.schemastore.org/sarif-2.1.0.json".to_string(),
+        version_: "2.1.0".to_string(),
+        runs_: vec![SarifRun_ {
+            tool_: SarifTool_ {
+                driver_: SarifDriver_ {
+                    name_: "cqb_graph".to_string(),
+                    information_uri_: "https://github.com/ljsnogard/cqb-rs".to_string(),
+                    rules_: rules,
+                },
             },
-            "results": results,
+            results_: results,
         }],
-    })
+    }
 }

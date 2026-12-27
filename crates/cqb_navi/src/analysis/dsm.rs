@@ -2,20 +2,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
-
-use crate::contract::{ExternalDepsAgg_, is_analysis_kind_};
+use crate::{
+    contract::{ExternalDepsAgg_, is_analysis_kind_},
+    report::{DsmEdge_, ExternalDependency_, FanInOut_},
+};
 
 use super::{context::GraphView_, prepare::Prepared_};
 
 /// DSM 与外部依赖分析结果。
 pub(super) struct DsmSection_ {
-    pub(super) dsm_edge_values_: Vec<Value>,
+    pub(super) dsm_edge_values_: Vec<DsmEdge_>,
     pub(super) sorted_paths_: Vec<String>,
     pub(super) matrix_: Vec<Vec<u64>>,
-    pub(super) cluster_edge_values_: Vec<Value>,
-    pub(super) fan_in_out_values_: Vec<Value>,
-    pub(super) external_dependency_values_: Vec<Value>,
+    pub(super) cluster_edge_values_: Vec<DsmEdge_>,
+    pub(super) fan_in_out_values_: Vec<FanInOut_>,
+    pub(super) external_dependency_values_: Vec<ExternalDependency_>,
 }
 
 /// 生成类型级/簇级 DSM、fan-in/out 与外部依赖聚合。
@@ -80,16 +81,16 @@ pub(super) fn build_dsm_(view_: &GraphView_, prepared_: &Prepared_) -> DsmSectio
     let project_paths: Vec<String> = (0..dense_count).map(node_path).collect();
     let mut sorted_paths = project_paths.clone();
     sorted_paths.sort();
-    let dsm_edge_values: Vec<Value> = dsm_edges
+    let dsm_edge_values: Vec<DsmEdge_> = dsm_edges
         .into_iter()
         .map(|((source, target), counts)| {
             let total: u64 = counts.values().copied().sum();
-            json!({
-                "source": source,
-                "target": target,
-                "total": total,
-                "counts": counts,
-            })
+            DsmEdge_ {
+                source_: source,
+                target_: target,
+                total_: total,
+                counts_: counts,
+            }
         })
         .collect();
     let cluster_count = clusters.len();
@@ -98,36 +99,36 @@ pub(super) fn build_dsm_(view_: &GraphView_, prepared_: &Prepared_) -> DsmSectio
     for ((from, to), counts) in &cluster_matrix_counts {
         let total: u64 = counts.values().copied().sum();
         matrix[*from][*to] = total;
-        cluster_edge_values.push(json!({
-            "source": cluster_ids[*from],
-            "target": cluster_ids[*to],
-            "total": total,
-            "counts": counts,
-        }));
+        cluster_edge_values.push(DsmEdge_ {
+            source_: cluster_ids[*from].clone(),
+            target_: cluster_ids[*to].clone(),
+            total_: total,
+            counts_: counts.clone(),
+        });
     }
-    let fan_in_out_values: Vec<Value> = (0..dense_count)
+    let fan_in_out_values: Vec<FanInOut_> = (0..dense_count)
         .map(|dense| {
             let node = &nodes_[project_nodes[dense]];
-            json!({
-                "type": node.full_path_,
-                "layer": node.layer_,
-                "domain": node.domain_,
-                "ability": node.ability_,
-                "fan_in": fan_in[dense],
-                "fan_out": fan_out[dense],
-                "external_out": external_out[dense],
-            })
+            FanInOut_ {
+                type_: node.full_path_.clone(),
+                layer_: node.layer_.clone(),
+                domain_: node.domain_.clone(),
+                ability_: node.ability_.clone(),
+                fan_in_: fan_in[dense],
+                fan_out_: fan_out[dense],
+                external_out_: external_out[dense].clone(),
+            }
         })
         .collect();
-    let external_dependency_values: Vec<Value> = external_dependencies
+    let external_dependency_values: Vec<ExternalDependency_> = external_dependencies
         .into_iter()
         .map(|(crate_name, (count, sources, kinds))| {
-            json!({
-                "crate": crate_name,
-                "count": count,
-                "sources": sources.into_iter().collect::<Vec<_>>(),
-                "kinds": kinds,
-            })
+            ExternalDependency_ {
+                crate_: crate_name,
+                count_: count,
+                sources_: sources.into_iter().collect::<Vec<_>>(),
+                kinds_: kinds,
+            }
         })
         .collect();
     DsmSection_ {

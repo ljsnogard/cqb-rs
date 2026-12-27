@@ -5,7 +5,7 @@
 //! `std::thread` 仍由 `Global` 承接，属于已记录的边界。任务响应 JSON 已改为静态
 //! `Encode` 类型；分析请求的动态 JSON 信封仍在 `analysis_create` 边界保留。
 
-use core::alloc::AllocatorClone;
+use core::alloc::{Allocator, AllocatorClone};
 use std::{
     alloc::Global,
     collections::BTreeMap,
@@ -175,36 +175,37 @@ pub(super) fn update_job_<A>(
 }
 
 /// 任务状态的 JSON 响应结构。
+///
+/// 这是 denco 编码的 wire 类型：嵌套容器机器只转发 `A: Allocator`，因此这里沿用
+/// wire 类型约定；字段字符串复制进调用方 allocator，避免借用 `JobState_` 的生命周期。
 #[derive(Encode)]
-pub(super) struct JobValue_<'a> {
-    pub(super) job_id: &'a str,
-    pub(super) status: &'a str,
+pub(super) struct JobValue_<A: Allocator = Global> {
+    pub(super) job_id: abs_str::String<A>,
+    pub(super) status: abs_str::String<A>,
     pub(super) progress: u8,
-    pub(super) revision: Option<&'a str>,
+    pub(super) revision: Option<abs_str::String<A>>,
     pub(super) version_id: u64,
-    pub(super) params_hash: &'a str,
-    pub(super) algorithm_version: &'a str,
+    pub(super) params_hash: abs_str::String<A>,
+    pub(super) algorithm_version: abs_str::String<A>,
     pub(super) cached: bool,
-    pub(super) error: Option<&'a str>,
+    pub(super) error: Option<abs_str::String<A>>,
     pub(super) created_at: u64,
     pub(super) started_at: Option<u64>,
     pub(super) finished_at: Option<u64>,
 }
 
-/// 把任务状态转换为可编码的 JSON 视图。
-pub(super) fn job_value_<'a, A: AllocatorClone>(
-    state_: &'a JobState_<A>,
-) -> JobValue_<'a> {
+/// 把任务状态转换为可编码的 JSON 视图；字段随 `JobState_` 的 allocator 克隆。
+pub(super) fn job_value_<A: AllocatorClone>(state_: &JobState_<A>) -> JobValue_<A> {
     JobValue_ {
-        job_id: state_.job_id_.as_str(),
-        status: state_.status_.as_str(),
+        job_id: state_.job_id_.clone(),
+        status: state_.status_.clone(),
         progress: state_.progress_,
-        revision: state_.revision_.as_ref().map(|value| value.as_str()),
+        revision: state_.revision_.clone(),
         version_id: state_.version_id_,
-        params_hash: state_.params_hash_.as_str(),
-        algorithm_version: state_.algorithm_version_.as_str(),
+        params_hash: state_.params_hash_.clone(),
+        algorithm_version: state_.algorithm_version_.clone(),
         cached: state_.cached_,
-        error: state_.error_.as_ref().map(|value| value.as_str()),
+        error: state_.error_.clone(),
         created_at: state_.created_at_,
         started_at: state_.started_at_,
         finished_at: state_.finished_at_,
@@ -279,9 +280,9 @@ mod tests_ {
     fn job_value_and_response_encode_state_() {
         let state = sample_job_();
         let value = job_value_(&state);
-        assert_eq!(value.job_id, "job-1");
-        assert_eq!(value.status, "succeeded");
-        assert_eq!(value.revision, Some("v1"));
+        assert_eq!(value.job_id.as_str(), "job-1");
+        assert_eq!(value.status.as_str(), "succeeded");
+        assert_eq!(value.revision.as_deref(), Some("v1"));
         assert_eq!(value.version_id, 3);
         assert!(value.cached);
         assert_eq!(value.error, None);
@@ -293,6 +294,49 @@ mod tests_ {
         let response = job_response_(StatusCode::OK, &state);
         assert_eq!(response.status(), StatusCode::OK);
         assert!(response.headers().get(CONTENT_TYPE).is_some());
+    }
+
+    /// 测试目标：任务响应视图可在带 `BumpListAlloc` 的任务状态上构造并编码。
+    /// Test goal: the job response view can be built and encoded from job state using
+    /// `BumpListAlloc`.
+    ///
+    /// - 手段：用 `BumpListAlloc::new(PageSize::P64K)` 构造 `JobState_`，调用 `job_value_`
+    ///   与 `encode_job_json_` 编码 JSON。
+    /// - 判定：字段值与状态一致，JSON 中 `job_id` 正确且缺失的 `error` 为 `null`。
+    /// - Method: construct `JobState_` with `BumpListAlloc::new(PageSize::P64K)`, then call
+    ///   `job_value_` and `encode_job_json_`.
+    /// - Verdict: the field values match the state, `job_id` is correct and a missing
+    ///   `error` is null in the JSON.
+    #[test]
+    fn job_response_uses_custom_allocator_() {
+        use bumplist_alloc::{BumpListAlloc, PageSize};
+
+        let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+        let state = JobState_ {
+            job_id_: AbsString::from_str_in("job-2", alloc.clone()),
+            status_: AbsString::from_str_in("queued", alloc.clone()),
+            progress_: 0u8,
+            revision_: None,
+            version_id_: 4u64,
+            params_hash_: AbsString::from_str_in("hash-2", alloc.clone()),
+            algorithm_version_: AbsString::from_str_in("cqb-analysis/2", alloc.clone()),
+            cached_: false,
+            error_: None,
+            created_at_: 4u64,
+            started_at_: None,
+            finished_at_: None,
+            json_path_: AbsString::from_str_in("/tmp/report.json", alloc.clone()),
+            sarif_path_: AbsString::from_str_in("/tmp/report.sarif", alloc.clone()),
+            cancel_: Arc::new_in(AtomicBool::new(false), alloc),
+        };
+        let value = job_value_(&state);
+        assert_eq!(value.job_id.as_str(), "job-2");
+        assert_eq!(value.revision, None);
+        let bytes = encode_job_json_(&value).expect("任务响应应可编码");
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("任务响应应为合法 JSON");
+        assert_eq!(json["job_id"], "job-2");
+        assert!(json["error"].is_null());
     }
 
     /// 测试目标：任务管理器可通过薄包装构造并共享空任务表。

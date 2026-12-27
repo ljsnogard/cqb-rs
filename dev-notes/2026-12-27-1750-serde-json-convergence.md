@@ -6,7 +6,7 @@
 ## Issue 索引
 
 - **#13**：静态类型化查询 schema/分析报告/任务响应，逐步收敛 serde_json 边界
-  - 状态：阶段 1 部分实现，阶段 2/3 待继续
+  - 状态：阶段 1/2/3 已实施；仅保留明确记录的开放边界与可选 GUI 迁移
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/13
 - **#6**：共享 HTTP/UDS crate 与 allocator 边界（本记录承接其 serde_json 边界讨论）
   - 链接：https://github.com/ljsnogard/cqb-rs/issues/6
@@ -29,8 +29,8 @@
   - 移除 `serde`/`serde_json` 正常依赖，`serde_json` 仅留在 dev-dependencies 供测试解析；
   - 新增紧凑/格式化 schema 语义一致的测试。
 - `cqb_svr`：
-  - `jobs.rs` 的任务状态响应改为静态 `JobValue_<'a>` + `cqb_http::wire::encode_json`；
-    响应 JSON 字段保持不变，测试改为直接检查静态字段；
+  - `jobs.rs` 的任务状态响应改为静态 `JobValue_<'a>` + `OptionRepr::Null` 编码；
+    响应 JSON 字段与可空 `null` 字段保持不变，测试改为直接检查静态字段；
   - `analysis_create.rs` 的开放 `params`/`contract` 请求信封仍保留 `serde_json::Value`，
     属于阶段 3；`cqb_svr` 仍依赖 `serde_json`。
 - `rs_scan`：
@@ -44,7 +44,7 @@
 ## 验证
 
 - `cargo test --workspace`：通过。
-- `cargo test -p cqb_navi --features gui`：46 个单元/GUI 测试 + 2 个 CLI 测试通过。
+- `cargo test -p cqb_navi --features gui`：47 个单元/GUI 测试 + 2 个 CLI 测试通过。
 - `cargo clippy --workspace --all-targets`、`cargo clippy -p cqb_navi --features gui
   --all-targets`：通过（仅既有 workspace manifest license 警告）。
 - `python3 ../format_use_imports.py --check .`：通过。
@@ -64,9 +64,30 @@
 - `serde_json` 现在在 `cqb_navi` 仅用于报告/SARIF 的 pretty-print 边界、仍待阶段 3 的
   `params`/`contract`/`async_report` 解析，以及 GUI settings/history。
 
-## 剩余阶段
+## 阶段 3 已完成（本轮）
 
-- **阶段 3**：分析请求 `params`/`contract` 边界、`params_hash` 算法版本升级与缓存失效、
-  `cqb_navi` async_report/params/contract 类型化；`cqb_navi` GUI settings/history 的
-  serde derive 迁移视收益再评估。
-- `cqb` CLI 任意 JSON pretty-print 按决策继续保留 `serde_json`。
+- `cqb_navi`：
+  - `params.rs` 参数文件改为 denco `Decode` + 未知字段跳过；`params_report_` 提供静态
+    报告/请求参数结构；
+  - `contract.rs` 契约文件改为静态 `ContractFile_` 解码，支持规范键与 `layers`/`domains`
+    别名；`report_contract_` 提供请求/报告用契约结构；
+  - `async_report.rs` 的提交请求、任务状态响应和错误响应改为静态类型；状态解码跳过未知
+    字段，契约先类型化再发送规范 JSON；
+  - 额外覆盖异步请求/状态静态形状的单元测试。
+- `params_hash`：`K_ALGORITHM_VERSION` 与报告 `algorithm_version` 升级为
+  `cqb-analysis/2`，接受旧分析缓存失效；同步更新服务端测试断言。
+- `cqb_svr`：
+  - 任务响应以 `OptionRepr::Null` 编码（提交 1abf74b），保持可空字段 `null` 形状；
+  - `analysis_create.rs` 的开放 `params`/`contract` 顶层信封仍保留 `serde_json::Value`
+    边界（没有 raw JSON 字段支持前，不在服务端重复解析用户 JSON），这是当前明确的剩余
+    生产边界。
+- `cqb_navi` 的 `serde_json` 剩余用途：报告/SARIF pretty-print 边界、GUI settings/history
+  的 serde derive；`cqb` CLI 任意 JSON pretty-print 按决策保留。
+
+## 剩余/接受边界
+
+- `cqb_svr` 分析请求的 `params`/`contract` 开放信封继续使用 `serde_json::Value`；若未来
+  需要静态请求信封 + raw JSON 透传，应单独评估 raw JSON 类型与服务端哈希/缓存语义。
+- `cqb_navi` 报告/SARIF 的 pretty-print 边界和 GUI settings/history 仍保留 `serde_json`；
+  `cqb` CLI 任意 JSON pretty-print 按已确认决策保留。
+- `rs_scan` 的 `serde` 仍用于 Cargo.toml/TOML 解码，不属于 `serde_json` 收敛范围。

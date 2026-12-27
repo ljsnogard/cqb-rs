@@ -30,6 +30,7 @@ abs_denco = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v
 abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
     "str_alloc",
 ] }
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }
 cqb_core = { path = "../cqb_core" }
 denco_macro = { git = "https://github.com/ljsnogard/denco.rs.git", branch = "dev/v0.2.0" }
 dirs = { version = "6", optional = true }

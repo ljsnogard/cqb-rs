@@ -1,9 +1,15 @@
 //! cqb_graph 架构分析的凝聚 DAG、层级提示与边介数。
 
-use std::collections::{BTreeMap, BTreeSet};
+use core::alloc::AllocatorClone;
+use std::{
+    alloc::Global,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use abs_str::String as AbsString;
 
 use crate::{
-    algorithms::{edge_betweenness_, edge_evidence_},
+    algorithms::edge_betweenness_,
     contract::is_analysis_kind_,
     report::{
         BetweennessItem_, CondensationEdge_, CondensationRank_, EdgeEvidence_, LayerHint_,
@@ -13,19 +19,18 @@ use crate::{
 use super::{context::GraphView_, prepare::Prepared_};
 
 /// 凝聚 DAG 与反馈边结果。
-pub(super) struct CondensationSection_ {
-    pub(super) condensation_edge_values_: Vec<CondensationEdge_>,
-    pub(super) condensation_ranks_: Vec<CondensationRank_>,
-    pub(super) layer_hints_: Vec<LayerHint_>,
-    pub(super) feedback_edges_: Vec<EdgeEvidence_>,
+pub(super) struct CondensationSection_<A: AllocatorClone = Global> {
+    pub(super) condensation_edge_values_: Vec<CondensationEdge_<A>, A>,
+    pub(super) condensation_ranks_: Vec<CondensationRank_<A>, A>,
+    pub(super) layer_hints_: Vec<LayerHint_<A>, A>,
+    pub(super) feedback_edges_: Vec<EdgeEvidence_<A>, A>,
 }
 
 /// 生成凝聚 DAG、拓扑层级与环内回边证据。
-pub(super) fn build_condensation_(
-    view_: &GraphView_,
-    prepared_: &Prepared_,
-) -> CondensationSection_ {
-    let nodes_ = view_.nodes_;
+pub(super) fn build_condensation_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    prepared_: &Prepared_<A>,
+) -> CondensationSection_<A> {
     let edges_ = view_.edges_;
     let dense_of = view_.dense_of_.as_slice();
     let dense_count = view_.dense_count_();
@@ -34,7 +39,8 @@ pub(super) fn build_condensation_(
     let scc_of = prepared_.scc_of_.as_slice();
     // 凝聚 DAG、拓扑/最长路径层级与环内回边证据。
     let mut condensation_edges: BTreeMap<(usize, usize), u64> = BTreeMap::new();
-    let mut feedback_edges: Vec<EdgeEvidence_> = Vec::new();
+    let mut feedback_edges: Vec<EdgeEvidence_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
     for edge in edges_ {
         if !is_analysis_kind_(edge.kind_) {
             continue;
@@ -50,7 +56,7 @@ pub(super) fn build_condensation_(
             if (sccs[src_scc].len() > 1usize || src_dense == dst_dense)
                 && feedback_edges.len() < 100usize
             {
-                feedback_edges.push(edge_evidence_(edge, nodes_));
+                feedback_edges.push(view_.edge_evidence_(edge));
             }
             continue;
         }
@@ -95,30 +101,37 @@ pub(super) fn build_condensation_(
             }
         }
     }
-    let condensation_edge_values: Vec<CondensationEdge_> = condensation_edges
-        .iter()
-        .map(|(&(src_scc, dst_scc), &count)| CondensationEdge_ {
-            from_scc_: format!("scc-{}", src_scc + 1usize),
-            to_scc_: format!("scc-{}", dst_scc + 1usize),
+    let mut condensation_edge_values: Vec<CondensationEdge_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for (&(src_scc, dst_scc), &count) in &condensation_edges {
+        condensation_edge_values.push(CondensationEdge_ {
+            from_scc_: format_in_!(&view_.alloc_, "scc-{}", src_scc + 1usize),
+            to_scc_: format_in_!(&view_.alloc_, "scc-{}", dst_scc + 1usize),
             count_: count,
-        })
-        .collect();
-    let condensation_ranks: Vec<CondensationRank_> = (0..sccs.len())
-        .map(|scc| CondensationRank_ {
-            scc_: format!("scc-{}", scc + 1usize),
+        });
+    }
+    let mut condensation_ranks: Vec<CondensationRank_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for scc in 0..sccs.len() {
+        let mut members_: Vec<AbsString<A>, A> =
+            Vec::new_in(A::clone(&view_.alloc_));
+        for &member in &sccs[scc] {
+            members_.push(node_path(member));
+        }
+        condensation_ranks.push(CondensationRank_ {
+            scc_: format_in_!(&view_.alloc_, "scc-{}", scc + 1usize),
             rank_: condensation_rank[scc] as u64,
-            members_: sccs[scc]
-                .iter()
-                .map(|&member| node_path(member))
-                .collect::<Vec<_>>(),
-        })
-        .collect();
-    let layer_hints: Vec<LayerHint_> = (0..dense_count)
-        .map(|dense| LayerHint_ {
+            members_,
+        });
+    }
+    let mut layer_hints: Vec<LayerHint_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for dense in 0..dense_count {
+        layer_hints.push(LayerHint_ {
             type_: node_path(dense),
             rank_: condensation_rank[scc_of[dense]] as u64,
-        })
-        .collect();
+        });
+    }
     CondensationSection_ {
         condensation_edge_values_: condensation_edge_values,
         condensation_ranks_: condensation_ranks,
@@ -128,10 +141,10 @@ pub(super) fn build_condensation_(
 }
 
 /// 计算有向图的边介数 Top-30。
-pub(super) fn build_betweenness_(
-    view_: &GraphView_,
-    prepared_: &Prepared_,
-) -> Vec<BetweennessItem_> {
+pub(super) fn build_betweenness_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    prepared_: &Prepared_<A>,
+) -> Vec<BetweennessItem_<A>, A> {
     let directed = prepared_.directed_.as_slice();
     let node_path = |dense: usize| view_.node_path_(dense);
     // 边介数。
@@ -146,14 +159,14 @@ pub(super) fn build_betweenness_(
             .then_with(|| node_path(left.0.0).cmp(&node_path(right.0.0)))
             .then_with(|| node_path(left.0.1).cmp(&node_path(right.0.1)))
     });
-    let edge_betweenness_values: Vec<BetweennessItem_> = betweenness_entries
-        .iter()
-        .take(30usize)
-        .map(|((src, dst), score)| BetweennessItem_ {
+    let mut edge_betweenness_values: Vec<BetweennessItem_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for ((src, dst), score) in betweenness_entries.iter().take(30usize) {
+        edge_betweenness_values.push(BetweennessItem_ {
             source_: node_path(*src),
             target_: node_path(*dst),
             score_: *score,
-        })
-        .collect();
+        });
+    }
     edge_betweenness_values
 }

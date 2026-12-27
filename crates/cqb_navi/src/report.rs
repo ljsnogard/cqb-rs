@@ -6,6 +6,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+use core::alloc::{Allocator, AllocatorClone};
 use std::{
     alloc::Global,
     collections::{BTreeMap, BTreeSet},
@@ -26,15 +27,15 @@ use crate::contract::Violation_;
 
 /// 一条关系边的证据。
 #[derive(Clone, Encode)]
-pub(crate) struct EdgeEvidence_ {
+pub(crate) struct EdgeEvidence_<A: Allocator = Global> {
     #[denco(rename = "source")]
-    pub(crate) source_: String,
+    pub(crate) source_: abs_str::String<A>,
     #[denco(rename = "target")]
-    pub(crate) target_: String,
+    pub(crate) target_: abs_str::String<A>,
     #[denco(rename = "kind")]
-    pub(crate) kind_: String,
+    pub(crate) kind_: abs_str::String<A>,
     #[denco(rename = "file")]
-    pub(crate) file_: String,
+    pub(crate) file_: abs_str::String<A>,
     #[denco(rename = "line")]
     pub(crate) line_: u32,
     #[denco(rename = "column")]
@@ -43,77 +44,77 @@ pub(crate) struct EdgeEvidence_ {
 
 /// 标签冲突条目。
 #[derive(Clone, Encode)]
-pub(crate) struct LabelConflict_ {
+pub(crate) struct LabelConflict_<A: Allocator = Global> {
     #[denco(rename = "kind")]
-    pub(crate) kind_: String,
+    pub(crate) kind_: abs_str::String<A>,
     #[denco(rename = "message")]
-    pub(crate) message_: String,
+    pub(crate) message_: abs_str::String<A>,
     #[denco(rename = "types")]
-    pub(crate) types_: Vec<String>,
+    pub(crate) types_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "domains")]
-    pub(crate) domains_: Vec<String>,
+    pub(crate) domains_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "clusters")]
-    pub(crate) clusters_: Vec<String>,
+    pub(crate) clusters_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "evidence")]
-    pub(crate) evidence_: Vec<EdgeEvidence_>,
+    pub(crate) evidence_: Vec<EdgeEvidence_<A>, A>,
 }
 
 /// 一个簇的视图。
 #[derive(Clone, Encode)]
-pub(crate) struct ClusterItem_ {
+pub(crate) struct ClusterItem_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "size")]
     pub(crate) size_: u64,
     #[denco(rename = "members")]
-    pub(crate) members_: Vec<String>,
+    pub(crate) members_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "domains")]
-    pub(crate) domains_: Vec<String>,
+    pub(crate) domains_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "abilities")]
-    pub(crate) abilities_: Vec<String>,
+    pub(crate) abilities_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "internal_edges")]
-    pub(crate) internal_edges_: BTreeMap<String, u64>,
+    pub(crate) internal_edges_: BTreeMap<abs_str::String<A>, u64, Global>,
 }
 
 /// domain 候选。
 #[derive(Clone, Encode)]
-pub(crate) struct DomainCandidate_ {
+pub(crate) struct DomainCandidate_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "cluster")]
-    pub(crate) cluster_: String,
+    pub(crate) cluster_: abs_str::String<A>,
     #[denco(rename = "size")]
     pub(crate) size_: u64,
     #[denco(rename = "members")]
-    pub(crate) members_: Vec<String>,
+    pub(crate) members_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "domains")]
-    pub(crate) domains_: Vec<String>,
+    pub(crate) domains_: Vec<abs_str::String<A>, A>,
 }
 
 /// 强连通分量条目。
 #[derive(Clone, Encode)]
-pub(crate) struct SccItem_ {
+pub(crate) struct SccItem_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "size")]
     pub(crate) size_: u64,
     #[denco(rename = "cyclic")]
     pub(crate) cyclic_: bool,
     #[denco(rename = "members")]
-    pub(crate) members_: Vec<String>,
+    pub(crate) members_: Vec<abs_str::String<A>, A>,
 }
 
 /// 社区发现 section。
 #[derive(Clone, Encode)]
-pub(crate) struct CommunityReport_ {
+pub(crate) struct CommunityReport_<A: Allocator = Global> {
     #[denco(rename = "algorithm")]
-    pub(crate) algorithm_: String,
+    pub(crate) algorithm_: abs_str::String<A>,
     #[denco(rename = "modularity")]
     pub(crate) modularity_: f64,
     #[denco(rename = "seed")]
@@ -125,18 +126,18 @@ pub(crate) struct CommunityReport_ {
     #[denco(rename = "hub_threshold")]
     pub(crate) hub_threshold_: f64,
     #[denco(rename = "weights")]
-    pub(crate) weights_: BTreeMap<String, f64>,
+    pub(crate) weights_: BTreeMap<abs_str::String<A>, f64, Global>,
     #[denco(rename = "weighted_edges")]
     pub(crate) weighted_edges_: u64,
 }
 
 /// 相似度条目。
 #[derive(Clone, Encode)]
-pub(crate) struct SimilarityItem_ {
+pub(crate) struct SimilarityItem_<A: Allocator = Global> {
     #[denco(rename = "left")]
-    pub(crate) left_: String,
+    pub(crate) left_: abs_str::String<A>,
     #[denco(rename = "right")]
-    pub(crate) right_: String,
+    pub(crate) right_: abs_str::String<A>,
     #[denco(rename = "jaccard")]
     pub(crate) jaccard_: f64,
     #[denco(rename = "adamic_adar")]
@@ -145,20 +146,20 @@ pub(crate) struct SimilarityItem_ {
 
 /// 相似度 section。
 #[derive(Clone, Encode)]
-pub(crate) struct SimilarityReport_ {
+pub(crate) struct SimilarityReport_<A: Allocator = Global> {
     #[denco(rename = "metric")]
-    pub(crate) metric_: String,
+    pub(crate) metric_: abs_str::String<A>,
     #[denco(rename = "top")]
-    pub(crate) top_: Vec<SimilarityItem_>,
+    pub(crate) top_: Vec<SimilarityItem_<A>, A>,
 }
 
 /// 共变对。
 #[derive(Clone, Encode)]
-pub(crate) struct CochangePair_ {
+pub(crate) struct CochangePair_<A: Allocator = Global> {
     #[denco(rename = "left")]
-    pub(crate) left_: String,
+    pub(crate) left_: abs_str::String<A>,
     #[denco(rename = "right")]
-    pub(crate) right_: String,
+    pub(crate) right_: abs_str::String<A>,
     #[denco(rename = "count")]
     pub(crate) count_: u64,
     #[denco(rename = "jaccard")]
@@ -167,246 +168,246 @@ pub(crate) struct CochangePair_ {
 
 /// 共变 section。
 #[derive(Clone, Encode)]
-pub(crate) struct CochangeReport_ {
+pub(crate) struct CochangeReport_<A: Allocator = Global> {
     #[denco(rename = "commits")]
     pub(crate) commits_: u64,
     #[denco(rename = "pairs")]
-    pub(crate) pairs_: Vec<CochangePair_>,
+    pub(crate) pairs_: Vec<CochangePair_<A>, A>,
 }
 
 /// 凝聚 DAG 的边。
 #[derive(Clone, Encode)]
-pub(crate) struct CondensationEdge_ {
+pub(crate) struct CondensationEdge_<A: Allocator = Global> {
     #[denco(rename = "from_scc")]
-    pub(crate) from_scc_: String,
+    pub(crate) from_scc_: abs_str::String<A>,
     #[denco(rename = "to_scc")]
-    pub(crate) to_scc_: String,
+    pub(crate) to_scc_: abs_str::String<A>,
     #[denco(rename = "count")]
     pub(crate) count_: u64,
 }
 
 /// 凝聚 DAG 的层级。
 #[derive(Clone, Encode)]
-pub(crate) struct CondensationRank_ {
+pub(crate) struct CondensationRank_<A: Allocator = Global> {
     #[denco(rename = "scc")]
-    pub(crate) scc_: String,
+    pub(crate) scc_: abs_str::String<A>,
     #[denco(rename = "rank")]
     pub(crate) rank_: u64,
     #[denco(rename = "members")]
-    pub(crate) members_: Vec<String>,
+    pub(crate) members_: Vec<abs_str::String<A>, A>,
 }
 
 /// 节点层级提示。
 #[derive(Clone, Encode)]
-pub(crate) struct LayerHint_ {
+pub(crate) struct LayerHint_<A: Allocator = Global> {
     #[denco(rename = "type")]
-    pub(crate) type_: String,
+    pub(crate) type_: abs_str::String<A>,
     #[denco(rename = "rank")]
     pub(crate) rank_: u64,
 }
 
 /// 凝聚 section。
 #[derive(Clone, Encode)]
-pub(crate) struct CondensationReport_ {
+pub(crate) struct CondensationReport_<A: Allocator = Global> {
     #[denco(rename = "scc_count")]
     pub(crate) scc_count_: u64,
     #[denco(rename = "edges")]
-    pub(crate) edges_: Vec<CondensationEdge_>,
+    pub(crate) edges_: Vec<CondensationEdge_<A>, A>,
     #[denco(rename = "ranks")]
-    pub(crate) ranks_: Vec<CondensationRank_>,
+    pub(crate) ranks_: Vec<CondensationRank_<A>, A>,
     #[denco(rename = "layer_hints")]
-    pub(crate) layer_hints_: Vec<LayerHint_>,
+    pub(crate) layer_hints_: Vec<LayerHint_<A>, A>,
     #[denco(rename = "feedback_edges")]
-    pub(crate) feedback_edges_: Vec<EdgeEvidence_>,
+    pub(crate) feedback_edges_: Vec<EdgeEvidence_<A>, A>,
 }
 
 /// 边介数条目。
 #[derive(Clone, Encode)]
-pub(crate) struct BetweennessItem_ {
+pub(crate) struct BetweennessItem_<A: Allocator = Global> {
     #[denco(rename = "source")]
-    pub(crate) source_: String,
+    pub(crate) source_: abs_str::String<A>,
     #[denco(rename = "target")]
-    pub(crate) target_: String,
+    pub(crate) target_: abs_str::String<A>,
     #[denco(rename = "score")]
     pub(crate) score_: f64,
 }
 
 /// 入口到出口路径。
 #[derive(Clone, Encode)]
-pub(crate) struct EntryFlow_ {
+pub(crate) struct EntryFlow_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "entry")]
-    pub(crate) entry_: String,
+    pub(crate) entry_: abs_str::String<A>,
     #[denco(rename = "exit")]
-    pub(crate) exit_: String,
+    pub(crate) exit_: abs_str::String<A>,
     #[denco(rename = "length")]
     pub(crate) length_: u64,
     #[denco(rename = "weight")]
     pub(crate) weight_: u64,
     #[denco(rename = "path")]
-    pub(crate) path_: Vec<String>,
+    pub(crate) path_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
 }
 
 /// 入口/出口 ability 候选。
 #[derive(Clone, Encode)]
-pub(crate) struct EntryAbility_ {
+pub(crate) struct EntryAbility_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "entry")]
-    pub(crate) entry_: String,
+    pub(crate) entry_: abs_str::String<A>,
     #[denco(rename = "exit")]
-    pub(crate) exit_: String,
+    pub(crate) exit_: abs_str::String<A>,
     #[denco(rename = "path_count")]
     pub(crate) path_count_: u64,
     #[denco(rename = "weight")]
     pub(crate) weight_: u64,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "paths")]
-    pub(crate) paths_: Vec<Vec<String>>,
+    pub(crate) paths_: Vec<Vec<abs_str::String<A>, A>, A>,
 }
 
 /// 聚类漂移的邻居条目。
 #[derive(Clone, Encode)]
-pub(crate) struct NeighborItem_ {
+pub(crate) struct NeighborItem_<A: Allocator = Global> {
     #[denco(rename = "type")]
-    pub(crate) type_: String,
+    pub(crate) type_: abs_str::String<A>,
     #[denco(rename = "weight")]
     pub(crate) weight_: f64,
     #[denco(rename = "cluster")]
-    pub(crate) cluster_: String,
+    pub(crate) cluster_: abs_str::String<A>,
 }
 
 /// 聚类标签漂移条目。
 #[derive(Clone, Encode)]
-pub(crate) struct ClusterDrift_ {
+pub(crate) struct ClusterDrift_<A: Allocator = Global> {
     #[denco(rename = "type")]
-    pub(crate) type_: String,
+    pub(crate) type_: abs_str::String<A>,
     #[denco(rename = "declared_domain")]
-    pub(crate) declared_domain_: String,
+    pub(crate) declared_domain_: abs_str::String<A>,
     #[denco(rename = "declared_layer")]
-    pub(crate) declared_layer_: Option<String>,
+    pub(crate) declared_layer_: Option<abs_str::String<A>>,
     #[denco(rename = "own_cluster")]
-    pub(crate) own_cluster_: String,
+    pub(crate) own_cluster_: abs_str::String<A>,
     #[denco(rename = "cluster_domain")]
-    pub(crate) cluster_domain_: Option<String>,
+    pub(crate) cluster_domain_: Option<abs_str::String<A>>,
     #[denco(rename = "cluster_layer")]
-    pub(crate) cluster_layer_: Option<String>,
+    pub(crate) cluster_layer_: Option<abs_str::String<A>>,
     #[denco(rename = "neighbor_cluster")]
-    pub(crate) neighbor_cluster_: Option<String>,
+    pub(crate) neighbor_cluster_: Option<abs_str::String<A>>,
     #[denco(rename = "reasons")]
-    pub(crate) reasons_: Vec<String>,
+    pub(crate) reasons_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "top_neighbors")]
-    pub(crate) top_neighbors_: Vec<NeighborItem_>,
+    pub(crate) top_neighbors_: Vec<NeighborItem_<A>, A>,
 }
 
 /// 无 domain 类型的只读建议。
 #[derive(Clone, Encode)]
-pub(crate) struct SuggestedDomain_ {
+pub(crate) struct SuggestedDomain_<A: Allocator = Global> {
     #[denco(rename = "type")]
-    pub(crate) type_: String,
+    pub(crate) type_: abs_str::String<A>,
     #[denco(rename = "suggested_cluster")]
-    pub(crate) suggested_cluster_: String,
+    pub(crate) suggested_cluster_: abs_str::String<A>,
     #[denco(rename = "cluster_domain")]
-    pub(crate) cluster_domain_: Option<String>,
+    pub(crate) cluster_domain_: Option<abs_str::String<A>>,
     #[denco(rename = "cluster_layer")]
-    pub(crate) cluster_layer_: Option<String>,
+    pub(crate) cluster_layer_: Option<abs_str::String<A>>,
     #[denco(rename = "top_neighbors")]
-    pub(crate) top_neighbors_: Vec<NeighborItem_>,
+    pub(crate) top_neighbors_: Vec<NeighborItem_<A>, A>,
 }
 
 /// 类型级 DSM 边。
 #[derive(Clone, Encode)]
-pub(crate) struct DsmEdge_ {
+pub(crate) struct DsmEdge_<A: Allocator = Global> {
     #[denco(rename = "source")]
-    pub(crate) source_: String,
+    pub(crate) source_: abs_str::String<A>,
     #[denco(rename = "target")]
-    pub(crate) target_: String,
+    pub(crate) target_: abs_str::String<A>,
     #[denco(rename = "total")]
     pub(crate) total_: u64,
     #[denco(rename = "counts")]
-    pub(crate) counts_: BTreeMap<String, u64>,
+    pub(crate) counts_: BTreeMap<abs_str::String<A>, u64, Global>,
 }
 
 /// 类型级 DSM section。
 #[derive(Clone, Encode)]
-pub(crate) struct DsmReport_ {
+pub(crate) struct DsmReport_<A: Allocator = Global> {
     #[denco(rename = "unit")]
-    pub(crate) unit_: String,
+    pub(crate) unit_: abs_str::String<A>,
     #[denco(rename = "nodes")]
-    pub(crate) nodes_: Vec<String>,
+    pub(crate) nodes_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "edges")]
-    pub(crate) edges_: Vec<DsmEdge_>,
+    pub(crate) edges_: Vec<DsmEdge_<A>, A>,
 }
 
 /// 簇级 DSM section。
 #[derive(Clone, Encode)]
-pub(crate) struct DsmClustersReport_ {
+pub(crate) struct DsmClustersReport_<A: Allocator = Global> {
     #[denco(rename = "unit")]
-    pub(crate) unit_: String,
+    pub(crate) unit_: abs_str::String<A>,
     #[denco(rename = "nodes")]
-    pub(crate) nodes_: Vec<String>,
+    pub(crate) nodes_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "matrix")]
-    pub(crate) matrix_: Vec<Vec<u64>>,
+    pub(crate) matrix_: Vec<Vec<u64, A>, A>,
     #[denco(rename = "edges")]
-    pub(crate) edges_: Vec<DsmEdge_>,
+    pub(crate) edges_: Vec<DsmEdge_<A>, A>,
 }
 
 /// fan-in/fan-out 条目。
 #[derive(Clone, Encode)]
-pub(crate) struct FanInOut_ {
+pub(crate) struct FanInOut_<A: Allocator = Global> {
     #[denco(rename = "type")]
-    pub(crate) type_: String,
+    pub(crate) type_: abs_str::String<A>,
     #[denco(rename = "layer")]
-    pub(crate) layer_: Option<String>,
+    pub(crate) layer_: Option<abs_str::String<A>>,
     #[denco(rename = "domain")]
-    pub(crate) domain_: Option<String>,
+    pub(crate) domain_: Option<abs_str::String<A>>,
     #[denco(rename = "ability")]
-    pub(crate) ability_: Option<String>,
+    pub(crate) ability_: Option<abs_str::String<A>>,
     #[denco(rename = "fan_in")]
     pub(crate) fan_in_: u64,
     #[denco(rename = "fan_out")]
     pub(crate) fan_out_: u64,
     #[denco(rename = "external_out")]
-    pub(crate) external_out_: BTreeMap<String, u64>,
+    pub(crate) external_out_: BTreeMap<abs_str::String<A>, u64, Global>,
 }
 
 /// 外部依赖聚合条目。
 #[derive(Clone, Encode)]
-pub(crate) struct ExternalDependency_ {
+pub(crate) struct ExternalDependency_<A: Allocator = Global> {
     #[denco(rename = "crate")]
-    pub(crate) crate_: String,
+    pub(crate) crate_: abs_str::String<A>,
     #[denco(rename = "count")]
     pub(crate) count_: u64,
     #[denco(rename = "sources")]
-    pub(crate) sources_: Vec<String>,
+    pub(crate) sources_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "kinds")]
-    pub(crate) kinds_: BTreeMap<String, u64>,
+    pub(crate) kinds_: BTreeMap<abs_str::String<A>, u64, Global>,
 }
 
 /// 层方向边。
 #[derive(Clone, Encode)]
-pub(crate) struct LayerEdge_ {
+pub(crate) struct LayerEdge_<A: Allocator = Global> {
     #[denco(rename = "from")]
-    pub(crate) from_: String,
+    pub(crate) from_: abs_str::String<A>,
     #[denco(rename = "to")]
-    pub(crate) to_: String,
+    pub(crate) to_: abs_str::String<A>,
     #[denco(rename = "count")]
     pub(crate) count_: u64,
     #[denco(rename = "kinds")]
-    pub(crate) kinds_: BTreeMap<String, u64>,
+    pub(crate) kinds_: BTreeMap<abs_str::String<A>, u64, Global>,
 }
 
 /// 推断的层方向。
 #[derive(Clone, Encode)]
-pub(crate) struct InferredDirection_ {
+pub(crate) struct InferredDirection_<A: Allocator = Global> {
     #[denco(rename = "from")]
-    pub(crate) from_: String,
+    pub(crate) from_: abs_str::String<A>,
     #[denco(rename = "to")]
-    pub(crate) to_: String,
+    pub(crate) to_: abs_str::String<A>,
     #[denco(rename = "count")]
     pub(crate) count_: u64,
     #[denco(rename = "reverse")]
@@ -417,48 +418,48 @@ pub(crate) struct InferredDirection_ {
 
 /// 层方向 section。
 #[derive(Clone, Encode)]
-pub(crate) struct LayerDirectionsReport_ {
+pub(crate) struct LayerDirectionsReport_<A: Allocator = Global> {
     #[denco(rename = "edges")]
-    pub(crate) edges_: Vec<LayerEdge_>,
+    pub(crate) edges_: Vec<LayerEdge_<A>, A>,
     #[denco(rename = "inferred")]
-    pub(crate) inferred_: Vec<InferredDirection_>,
+    pub(crate) inferred_: Vec<InferredDirection_<A>, A>,
 }
 
 /// 垂直流的单步。
 #[derive(Clone, Encode)]
-pub(crate) struct FlowStep_ {
+pub(crate) struct FlowStep_<A: Allocator = Global> {
     #[denco(rename = "from_layer")]
-    pub(crate) from_layer_: String,
+    pub(crate) from_layer_: abs_str::String<A>,
     #[denco(rename = "to_layer")]
-    pub(crate) to_layer_: String,
+    pub(crate) to_layer_: abs_str::String<A>,
     #[denco(rename = "count")]
     pub(crate) count_: u64,
     #[denco(rename = "evidence")]
-    pub(crate) evidence_: Option<EdgeEvidence_>,
+    pub(crate) evidence_: Option<EdgeEvidence_<A>>,
 }
 
 /// 垂直流条目。
 #[derive(Clone, Encode)]
-pub(crate) struct VerticalFlow_ {
+pub(crate) struct VerticalFlow_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "length")]
     pub(crate) length_: u64,
     #[denco(rename = "weight")]
     pub(crate) weight_: u64,
     #[denco(rename = "steps")]
-    pub(crate) steps_: Vec<FlowStep_>,
+    pub(crate) steps_: Vec<FlowStep_<A>, A>,
 }
 
 /// ability 候选。
 #[derive(Clone, Encode)]
-pub(crate) struct AbilityCandidate_ {
+pub(crate) struct AbilityCandidate_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "layers")]
-    pub(crate) layers_: Vec<String>,
+    pub(crate) layers_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "length")]
     pub(crate) length_: u64,
     #[denco(rename = "weight")]
@@ -467,21 +468,21 @@ pub(crate) struct AbilityCandidate_ {
 
 /// 契约违规的 JSON 条目。
 #[derive(Clone, Encode)]
-pub(crate) struct ViolationItem_ {
+pub(crate) struct ViolationItem_<A: Allocator = Global> {
     #[denco(rename = "rule")]
-    pub(crate) rule_: String,
+    pub(crate) rule_: abs_str::String<A>,
     #[denco(rename = "level")]
-    pub(crate) level_: String,
+    pub(crate) level_: abs_str::String<A>,
     #[denco(rename = "message")]
-    pub(crate) message_: String,
+    pub(crate) message_: abs_str::String<A>,
     #[denco(rename = "source")]
-    pub(crate) source_: Option<String>,
+    pub(crate) source_: Option<abs_str::String<A>>,
     #[denco(rename = "target")]
-    pub(crate) target_: Option<String>,
+    pub(crate) target_: Option<abs_str::String<A>>,
     #[denco(rename = "kind")]
-    pub(crate) kind_: Option<String>,
+    pub(crate) kind_: Option<abs_str::String<A>>,
     #[denco(rename = "file")]
-    pub(crate) file_: Option<String>,
+    pub(crate) file_: Option<abs_str::String<A>>,
     #[denco(rename = "line")]
     pub(crate) line_: Option<u32>,
     #[denco(rename = "column")]
@@ -490,9 +491,9 @@ pub(crate) struct ViolationItem_ {
 
 /// 报告中的分析参数。
 #[derive(Clone, Encode)]
-pub(crate) struct ReportParams_ {
+pub(crate) struct ReportParams_<A: Allocator = Global> {
     #[denco(rename = "cluster")]
-    pub(crate) cluster_: String,
+    pub(crate) cluster_: abs_str::String<A>,
     #[denco(rename = "seed")]
     pub(crate) seed_: u64,
     #[denco(rename = "resolution")]
@@ -502,11 +503,11 @@ pub(crate) struct ReportParams_ {
     #[denco(rename = "hub_threshold")]
     pub(crate) hub_threshold_: f64,
     #[denco(rename = "weights")]
-    pub(crate) weights_: BTreeMap<String, f64>,
+    pub(crate) weights_: BTreeMap<abs_str::String<A>, f64, Global>,
     #[denco(rename = "similarity_top_n")]
     pub(crate) similarity_top_n_: u64,
     #[denco(rename = "entry_symbols")]
-    pub(crate) entry_symbols_: Vec<String>,
+    pub(crate) entry_symbols_: Vec<abs_str::String<A>, A>,
     #[denco(rename = "max_paths")]
     pub(crate) max_paths_: u64,
     #[denco(rename = "max_path_length")]
@@ -536,192 +537,192 @@ pub(crate) struct ReportSummary_ {
 
 /// 报告中的契约快照。
 #[derive(Clone, Encode)]
-pub(crate) struct ReportContract_ {
+pub(crate) struct ReportContract_<A: Allocator = Global> {
     #[denco(rename = "layer_dependencies")]
-    pub(crate) layer_dependencies_: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) layer_dependencies_: BTreeMap<abs_str::String<A>, BTreeSet<abs_str::String<A>, Global>, Global>,
     #[denco(rename = "domain_dependencies")]
-    pub(crate) domain_dependencies_: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) domain_dependencies_: BTreeMap<abs_str::String<A>, BTreeSet<abs_str::String<A>, Global>, Global>,
 }
 
 /// 分析流程产出的 section 集合（不含顶层元数据）。
 #[allow(clippy::too_many_arguments)]
 #[derive(Clone, Encode)]
-pub(crate) struct AnalysisSections_ {
+pub(crate) struct AnalysisSections_<A: Allocator = Global> {
     #[denco(rename = "clusters")]
-    pub(crate) clusters_: Vec<ClusterItem_>,
+    pub(crate) clusters_: Vec<ClusterItem_<A>, A>,
     #[denco(rename = "domain_candidates")]
-    pub(crate) domain_candidates_: Vec<DomainCandidate_>,
+    pub(crate) domain_candidates_: Vec<DomainCandidate_<A>, A>,
     #[denco(rename = "sccs")]
-    pub(crate) sccs_: Vec<SccItem_>,
+    pub(crate) sccs_: Vec<SccItem_<A>, A>,
     #[denco(rename = "community")]
-    pub(crate) community_: CommunityReport_,
+    pub(crate) community_: CommunityReport_<A>,
     #[denco(rename = "similarity")]
-    pub(crate) similarity_: SimilarityReport_,
+    pub(crate) similarity_: SimilarityReport_<A>,
     #[denco(rename = "condensation")]
-    pub(crate) condensation_: CondensationReport_,
+    pub(crate) condensation_: CondensationReport_<A>,
     #[denco(rename = "edge_betweenness")]
-    pub(crate) edge_betweenness_: Vec<BetweennessItem_>,
+    pub(crate) edge_betweenness_: Vec<BetweennessItem_<A>, A>,
     #[denco(rename = "entry_exit_flows")]
-    pub(crate) entry_exit_flows_: Vec<EntryFlow_>,
+    pub(crate) entry_exit_flows_: Vec<EntryFlow_<A>, A>,
     #[denco(rename = "entry_exit_ability_candidates")]
-    pub(crate) entry_exit_ability_candidates_: Vec<EntryAbility_>,
+    pub(crate) entry_exit_ability_candidates_: Vec<EntryAbility_<A>, A>,
     #[denco(rename = "cochange")]
-    pub(crate) cochange_: CochangeReport_,
+    pub(crate) cochange_: CochangeReport_<A>,
     #[denco(rename = "cluster_drift")]
-    pub(crate) cluster_drift_: Vec<ClusterDrift_>,
+    pub(crate) cluster_drift_: Vec<ClusterDrift_<A>, A>,
     #[denco(rename = "suggested_domain")]
-    pub(crate) suggested_domain_: Vec<SuggestedDomain_>,
+    pub(crate) suggested_domain_: Vec<SuggestedDomain_<A>, A>,
     #[denco(rename = "dsm")]
-    pub(crate) dsm_: DsmReport_,
+    pub(crate) dsm_: DsmReport_<A>,
     #[denco(rename = "dsm_clusters")]
-    pub(crate) dsm_clusters_: DsmClustersReport_,
+    pub(crate) dsm_clusters_: DsmClustersReport_<A>,
     #[denco(rename = "fan_in_out")]
-    pub(crate) fan_in_out_: Vec<FanInOut_>,
+    pub(crate) fan_in_out_: Vec<FanInOut_<A>, A>,
     #[denco(rename = "external_dependencies")]
-    pub(crate) external_dependencies_: Vec<ExternalDependency_>,
+    pub(crate) external_dependencies_: Vec<ExternalDependency_<A>, A>,
     #[denco(rename = "layer_directions")]
-    pub(crate) layer_directions_: LayerDirectionsReport_,
+    pub(crate) layer_directions_: LayerDirectionsReport_<A>,
     #[denco(rename = "vertical_flows")]
-    pub(crate) vertical_flows_: Vec<VerticalFlow_>,
+    pub(crate) vertical_flows_: Vec<VerticalFlow_<A>, A>,
     #[denco(rename = "ability_candidates")]
-    pub(crate) ability_candidates_: Vec<AbilityCandidate_>,
+    pub(crate) ability_candidates_: Vec<AbilityCandidate_<A>, A>,
     #[denco(rename = "label_conflicts")]
-    pub(crate) label_conflicts_: Vec<LabelConflict_>,
+    pub(crate) label_conflicts_: Vec<LabelConflict_<A>, A>,
     #[denco(rename = "violations")]
-    pub(crate) violations_: Vec<ViolationItem_>,
+    pub(crate) violations_: Vec<ViolationItem_<A>, A>,
 }
 
 /// `cqb-architecture-report/v2` 顶层报告。
 #[allow(clippy::too_many_arguments)]
 #[derive(Clone, Encode)]
-pub(crate) struct ArchitectureReport_ {
+pub(crate) struct ArchitectureReport_<A: Allocator = Global> {
     #[denco(rename = "schema")]
-    pub(crate) schema_: String,
+    pub(crate) schema_: abs_str::String<A>,
     #[denco(rename = "algorithm_version")]
-    pub(crate) algorithm_version_: String,
+    pub(crate) algorithm_version_: abs_str::String<A>,
     #[denco(rename = "cluster_algorithm")]
-    pub(crate) cluster_algorithm_: String,
+    pub(crate) cluster_algorithm_: abs_str::String<A>,
     #[denco(rename = "revision")]
-    pub(crate) revision_: Option<String>,
+    pub(crate) revision_: Option<abs_str::String<A>>,
     #[denco(rename = "seed")]
     pub(crate) seed_: u64,
     #[denco(rename = "params")]
-    pub(crate) params_: ReportParams_,
+    pub(crate) params_: ReportParams_<A>,
     #[denco(rename = "generated_at")]
     pub(crate) generated_at_: u64,
     #[denco(rename = "cochange_error")]
-    pub(crate) cochange_error_: Option<String>,
+    pub(crate) cochange_error_: Option<abs_str::String<A>>,
     #[denco(rename = "summary")]
     pub(crate) summary_: ReportSummary_,
     #[denco(rename = "contract")]
-    pub(crate) contract_: ReportContract_,
+    pub(crate) contract_: ReportContract_<A>,
     #[denco(rename = "clusters")]
-    pub(crate) clusters_: Vec<ClusterItem_>,
+    pub(crate) clusters_: Vec<ClusterItem_<A>, A>,
     #[denco(rename = "domain_candidates")]
-    pub(crate) domain_candidates_: Vec<DomainCandidate_>,
+    pub(crate) domain_candidates_: Vec<DomainCandidate_<A>, A>,
     #[denco(rename = "sccs")]
-    pub(crate) sccs_: Vec<SccItem_>,
+    pub(crate) sccs_: Vec<SccItem_<A>, A>,
     #[denco(rename = "community")]
-    pub(crate) community_: CommunityReport_,
+    pub(crate) community_: CommunityReport_<A>,
     #[denco(rename = "similarity")]
-    pub(crate) similarity_: SimilarityReport_,
+    pub(crate) similarity_: SimilarityReport_<A>,
     #[denco(rename = "condensation")]
-    pub(crate) condensation_: CondensationReport_,
+    pub(crate) condensation_: CondensationReport_<A>,
     #[denco(rename = "edge_betweenness")]
-    pub(crate) edge_betweenness_: Vec<BetweennessItem_>,
+    pub(crate) edge_betweenness_: Vec<BetweennessItem_<A>, A>,
     #[denco(rename = "entry_exit_flows")]
-    pub(crate) entry_exit_flows_: Vec<EntryFlow_>,
+    pub(crate) entry_exit_flows_: Vec<EntryFlow_<A>, A>,
     #[denco(rename = "entry_exit_ability_candidates")]
-    pub(crate) entry_exit_ability_candidates_: Vec<EntryAbility_>,
+    pub(crate) entry_exit_ability_candidates_: Vec<EntryAbility_<A>, A>,
     #[denco(rename = "cochange")]
-    pub(crate) cochange_: CochangeReport_,
+    pub(crate) cochange_: CochangeReport_<A>,
     #[denco(rename = "cluster_drift")]
-    pub(crate) cluster_drift_: Vec<ClusterDrift_>,
+    pub(crate) cluster_drift_: Vec<ClusterDrift_<A>, A>,
     #[denco(rename = "suggested_domain")]
-    pub(crate) suggested_domain_: Vec<SuggestedDomain_>,
+    pub(crate) suggested_domain_: Vec<SuggestedDomain_<A>, A>,
     #[denco(rename = "dsm")]
-    pub(crate) dsm_: DsmReport_,
+    pub(crate) dsm_: DsmReport_<A>,
     #[denco(rename = "dsm_clusters")]
-    pub(crate) dsm_clusters_: DsmClustersReport_,
+    pub(crate) dsm_clusters_: DsmClustersReport_<A>,
     #[denco(rename = "fan_in_out")]
-    pub(crate) fan_in_out_: Vec<FanInOut_>,
+    pub(crate) fan_in_out_: Vec<FanInOut_<A>, A>,
     #[denco(rename = "external_dependencies")]
-    pub(crate) external_dependencies_: Vec<ExternalDependency_>,
+    pub(crate) external_dependencies_: Vec<ExternalDependency_<A>, A>,
     #[denco(rename = "layer_directions")]
-    pub(crate) layer_directions_: LayerDirectionsReport_,
+    pub(crate) layer_directions_: LayerDirectionsReport_<A>,
     #[denco(rename = "vertical_flows")]
-    pub(crate) vertical_flows_: Vec<VerticalFlow_>,
+    pub(crate) vertical_flows_: Vec<VerticalFlow_<A>, A>,
     #[denco(rename = "ability_candidates")]
-    pub(crate) ability_candidates_: Vec<AbilityCandidate_>,
+    pub(crate) ability_candidates_: Vec<AbilityCandidate_<A>, A>,
     #[denco(rename = "label_conflicts")]
-    pub(crate) label_conflicts_: Vec<LabelConflict_>,
+    pub(crate) label_conflicts_: Vec<LabelConflict_<A>, A>,
     #[denco(rename = "violations")]
-    pub(crate) violations_: Vec<ViolationItem_>,
+    pub(crate) violations_: Vec<ViolationItem_<A>, A>,
 }
 
 /// SARIF 规则元数据。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifRule_ {
+pub(crate) struct SarifRule_<A: Allocator = Global> {
     #[denco(rename = "id")]
-    pub(crate) id_: String,
+    pub(crate) id_: abs_str::String<A>,
     #[denco(rename = "name")]
-    pub(crate) name_: String,
+    pub(crate) name_: abs_str::String<A>,
     #[denco(rename = "shortDescription")]
-    pub(crate) short_description_: SarifMessage_,
+    pub(crate) short_description_: SarifMessage_<A>,
     #[denco(rename = "helpUri")]
-    pub(crate) help_uri_: String,
+    pub(crate) help_uri_: abs_str::String<A>,
 }
 
 /// SARIF 消息。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifMessage_ {
+pub(crate) struct SarifMessage_<A: Allocator = Global> {
     #[denco(rename = "text")]
-    pub(crate) text_: String,
+    pub(crate) text_: abs_str::String<A>,
 }
 
 /// SARIF tool driver。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifDriver_ {
+pub(crate) struct SarifDriver_<A: Allocator = Global> {
     #[denco(rename = "name")]
-    pub(crate) name_: String,
+    pub(crate) name_: abs_str::String<A>,
     #[denco(rename = "informationUri")]
-    pub(crate) information_uri_: String,
+    pub(crate) information_uri_: abs_str::String<A>,
     #[denco(rename = "rules")]
-    pub(crate) rules_: Vec<SarifRule_>,
+    pub(crate) rules_: Vec<SarifRule_<A>, A>,
 }
 
 /// SARIF tool。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifTool_ {
+pub(crate) struct SarifTool_<A: Allocator = Global> {
     #[denco(rename = "driver")]
-    pub(crate) driver_: SarifDriver_,
+    pub(crate) driver_: SarifDriver_<A>,
 }
 
 /// SARIF 属性集合。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifProperties_ {
+pub(crate) struct SarifProperties_<A: Allocator = Global> {
     #[denco(rename = "source")]
-    pub(crate) source_: Option<String>,
+    pub(crate) source_: Option<abs_str::String<A>>,
     #[denco(rename = "target")]
-    pub(crate) target_: Option<String>,
+    pub(crate) target_: Option<abs_str::String<A>>,
     #[denco(rename = "kind")]
-    pub(crate) kind_: Option<String>,
+    pub(crate) kind_: Option<abs_str::String<A>>,
 }
 
 /// SARIF 物理位置。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifPhysicalLocation_ {
+pub(crate) struct SarifPhysicalLocation_<A: Allocator = Global> {
     #[denco(rename = "artifactLocation")]
-    pub(crate) artifact_location_: SarifArtifactLocation_,
+    pub(crate) artifact_location_: SarifArtifactLocation_<A>,
     #[denco(rename = "region")]
     pub(crate) region_: SarifRegion_,
 }
 
 /// SARIF 文件位置。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifArtifactLocation_ {
+pub(crate) struct SarifArtifactLocation_<A: Allocator = Global> {
     #[denco(rename = "uri")]
-    pub(crate) uri_: String,
+    pub(crate) uri_: abs_str::String<A>,
 }
 
 /// SARIF 区域。
@@ -735,48 +736,50 @@ pub(crate) struct SarifRegion_ {
 
 /// SARIF 位置。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifLocation_ {
+pub(crate) struct SarifLocation_<A: Allocator = Global> {
     #[denco(rename = "physicalLocation")]
-    pub(crate) physical_location_: SarifPhysicalLocation_,
+    pub(crate) physical_location_: SarifPhysicalLocation_<A>,
 }
 
 /// SARIF 结果。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifResult_ {
+pub(crate) struct SarifResult_<A: Allocator = Global> {
     #[denco(rename = "ruleId")]
-    pub(crate) rule_id_: String,
+    pub(crate) rule_id_: abs_str::String<A>,
     #[denco(rename = "level")]
-    pub(crate) level_: String,
+    pub(crate) level_: abs_str::String<A>,
     #[denco(rename = "message")]
-    pub(crate) message_: SarifMessage_,
+    pub(crate) message_: SarifMessage_<A>,
     #[denco(rename = "properties")]
-    pub(crate) properties_: SarifProperties_,
+    pub(crate) properties_: SarifProperties_<A>,
     #[denco(rename = "locations")]
-    pub(crate) locations_: Vec<SarifLocation_>,
+    pub(crate) locations_: Vec<SarifLocation_<A>, A>,
 }
 
 /// SARIF run。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifRun_ {
+pub(crate) struct SarifRun_<A: Allocator = Global> {
     #[denco(rename = "tool")]
-    pub(crate) tool_: SarifTool_,
+    pub(crate) tool_: SarifTool_<A>,
     #[denco(rename = "results")]
-    pub(crate) results_: Vec<SarifResult_>,
+    pub(crate) results_: Vec<SarifResult_<A>, A>,
 }
 
 /// SARIF 2.1.0 顶层报告。
 #[derive(Clone, Encode)]
-pub(crate) struct SarifReport_ {
+pub(crate) struct SarifReport_<A: Allocator = Global> {
     #[denco(rename = "$schema")]
-    pub(crate) schema_: String,
+    pub(crate) schema_: abs_str::String<A>,
     #[denco(rename = "version")]
-    pub(crate) version_: String,
+    pub(crate) version_: abs_str::String<A>,
     #[denco(rename = "runs")]
-    pub(crate) runs_: Vec<SarifRun_>,
+    pub(crate) runs_: Vec<SarifRun_<A>, A>,
 }
 
 /// 把契约违规转换为报告条目。
-pub(crate) fn violation_item_(violation_: &Violation_) -> ViolationItem_ {
+pub(crate) fn violation_item_<A: AllocatorClone>(
+    violation_: &Violation_<A>,
+) -> ViolationItem_<A> {
     ViolationItem_ {
         rule_: violation_.rule_id_.clone(),
         level_: violation_.level_.clone(),
@@ -801,6 +804,9 @@ fn json_config_(option_repr_: OptionRepr, unknown_: UnknownPolicy) -> JsonFormat
 }
 
 /// 把静态类型值编码为紧凑 JSON 字节。
+///
+/// 编码缓冲使用 `json_denco` 的 `Vec<u8>` 汇聚边界（标准 `Global` 分配）；字节随后
+/// 立即交给 `serde_json` pretty-print 或写文件，不进入泛型分析结果。
 pub(crate) fn encode_json_<T: TrEncode>(
     value_: &T,
     option_repr_: OptionRepr,
@@ -816,16 +822,18 @@ pub(crate) fn encode_json_<T: TrEncode>(
 }
 
 /// 把 JSON 字节解码为静态类型；调用方可选未知字段与 `Option` 表示策略。
-pub(crate) fn decode_json_<T>(
+pub(crate) fn decode_json_<T, A>(
     bytes_: &[u8],
     option_repr_: OptionRepr,
     unknown_: UnknownPolicy,
+    alloc_: A,
 ) -> Result<T, String>
 where
-    T: TrDecode<Alloc = Global>,
+    T: TrDecode<Alloc = A>,
+    A: AllocatorClone,
 {
     let config = json_config_(option_repr_, unknown_);
-    let parser = T::decoder_with_ctx(DecodeCtx::value(config.message, Global));
+    let parser = T::decoder_with_ctx(DecodeCtx::value(config.message, alloc_));
     let decoder = JsonDecoder::new(parser, config);
     let mut cursor = bytes_;
     let mut window = [0u8; 8192usize];
@@ -848,7 +856,11 @@ pub(crate) fn value_<T: TrEncode>(
 }
 
 /// 把静态报告编码为 pretty JSON 文本。
-pub(crate) fn report_pretty_(report_: &ArchitectureReport_) -> Result<String, String> {
+///
+/// `serde_json` 的 pretty-print 是文档化的标准 `String` 输出边界。
+pub(crate) fn report_pretty_<A: AllocatorClone>(
+    report_: &ArchitectureReport_<A>,
+) -> Result<String, String> {
     let value = value_(report_, OptionRepr::Null)?;
     serde_json::to_string_pretty(&value)
         .map_err(|error| format!("格式化报告 JSON 失败：{error}"))
@@ -856,19 +868,25 @@ pub(crate) fn report_pretty_(report_: &ArchitectureReport_) -> Result<String, St
 
 /// 把分析 section 编码为 `serde_json::Value`；仅用于测试检查。
 #[cfg(test)]
-pub(crate) fn sections_value_(
-    sections_: &AnalysisSections_,
+pub(crate) fn sections_value_<A: AllocatorClone>(
+    sections_: &AnalysisSections_<A>,
 ) -> Result<Value, String> {
     value_(sections_, OptionRepr::Null)
 }
 
 /// 把 SARIF 报告编码为 `serde_json::Value`；仅用于测试检查。
-pub(crate) fn sarif_value_(sarif_: &SarifReport_) -> Result<Value, String> {
+pub(crate) fn sarif_value_<A: AllocatorClone>(
+    sarif_: &SarifReport_<A>,
+) -> Result<Value, String> {
     value_(sarif_, OptionRepr::Null)
 }
 
 /// 把 SARIF 报告编码为 pretty JSON 文本。
-pub(crate) fn sarif_pretty_(sarif_: &SarifReport_) -> Result<String, String> {
+///
+/// `serde_json` 的 pretty-print 是文档化的标准 `String` 输出边界。
+pub(crate) fn sarif_pretty_<A: AllocatorClone>(
+    sarif_: &SarifReport_<A>,
+) -> Result<String, String> {
     let value = sarif_value_(sarif_)?;
     serde_json::to_string_pretty(&value)
         .map_err(|error| format!("格式化 SARIF JSON 失败：{error}"))

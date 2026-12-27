@@ -1,6 +1,12 @@
 //! cqb_graph 的命令行选项解析。
 
-use std::path::PathBuf;
+use core::alloc::AllocatorClone;
+use std::{
+    alloc::Global,
+    path::PathBuf,
+};
+
+use abs_str::String as AbsString;
 
 use crate::params::{ClusterBy_, cluster_by_name_};
 
@@ -43,10 +49,13 @@ pub(super) enum ReportFormat_ {
 
 /// 命令行选项。
 ///
+/// 路径字段保留 `PathBuf`（文件系统边界），`rev_` 使用 `abs_str::String<A>`；
+/// 解析错误的文本仍为标准 `String`（命令行错误边界）。
+///
 /// @ability analyze
 /// @domain analysis
 /// @layer analysis_layer
-pub(super) struct Options_ {
+pub(super) struct Options_<A: AllocatorClone = Global> {
     pub(super) socket_: Option<PathBuf>,
     pub(super) output_: PathBuf,
     pub(super) layout_: LayoutMode_,
@@ -56,15 +65,20 @@ pub(super) struct Options_ {
     pub(super) cluster_: Option<ClusterBy_>,
     pub(super) contract_: Option<PathBuf>,
     pub(super) params_: Option<PathBuf>,
-    pub(super) rev_: Option<String>,
+    pub(super) rev_: Option<AbsString<A>>,
     pub(super) no_svg_: bool,
     pub(super) async_: bool,
 }
 
 /// 解析命令行选项。
-pub(super) fn parse_options_<I: Iterator<Item = String>>(
+pub(super) fn parse_options_<I, A>(
     mut args: I,
-) -> std::result::Result<Options_, String> {
+    alloc_: &A,
+) -> std::result::Result<Options_<A>, String>
+where
+    I: Iterator<Item = String>,
+    A: AllocatorClone,
+{
     let mut socket = None;
     let mut output = PathBuf::from("type-graph.svg");
     let mut layout = LayoutMode_::Architecture;
@@ -146,7 +160,8 @@ pub(super) fn parse_options_<I: Iterator<Item = String>>(
                 ));
             }
             "--rev" => {
-                rev = Some(args.next().ok_or_else(|| "--rev 缺少数值".to_string())?);
+                let value = args.next().ok_or_else(|| "--rev 缺少数值".to_string())?;
+                rev = Some(AbsString::from_str_in(&value, A::clone(alloc_)));
             }
             "--no-svg" => no_svg = true,
             "--async" => async_run = true,
@@ -189,7 +204,8 @@ mod tests_ {
     ///   the full argument list yields the expected options.
     #[test]
     fn parse_options_reads_defaults_and_all_flags_() {
-        let defaults = parse_options_(std::iter::empty()).expect("默认选项应解析成功");
+        let defaults = parse_options_(std::iter::empty(), &Global)
+            .expect("默认选项应解析成功");
         assert!(defaults.socket_.is_none());
         assert_eq!(defaults.output_, PathBuf::from("type-graph.svg"));
         assert_eq!(defaults.layout_, LayoutMode_::Architecture);
@@ -221,6 +237,7 @@ mod tests_ {
             ]
             .into_iter()
             .map(str::to_string),
+            &Global,
         )
         .expect("完整选项应解析成功");
         assert_eq!(options.socket_, Some(PathBuf::from("/tmp/cqb.uds")));
@@ -251,10 +268,11 @@ mod tests_ {
             vec!["--socket"],
             vec!["--unknown"],
         ] {
-            let result = parse_options_(args.iter().copied().map(str::to_string));
+            let result =
+                parse_options_(args.iter().copied().map(str::to_string), &Global);
             assert!(result.is_err(), "参数 {args:?} 应失败");
         }
-        let help = parse_options_(["--help"].into_iter().map(str::to_string))
+        let help = parse_options_(["--help"].into_iter().map(str::to_string), &Global)
             .err()
             .expect("help 应返回用法");
         assert!(help.starts_with("用法:"));

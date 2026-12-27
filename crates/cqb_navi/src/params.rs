@@ -1,8 +1,13 @@
 //! cqb_graph 的架构分析参数与聚类算法选项。
 
-use std::collections::BTreeMap;
+use core::alloc::AllocatorClone;
+use std::{
+    alloc::Global,
+    collections::BTreeMap,
+};
 
 use abs_denco::message::{OptionRepr, UnknownPolicy};
+use abs_str::String as AbsString;
 use cqb_core::indexing::RelationKind;
 use denco_macro::Decode;
 
@@ -27,7 +32,7 @@ pub(super) enum ClusterBy_ {
 /// @domain analysis
 /// @layer analysis_layer
 #[derive(Clone, Debug)]
-pub(super) struct AnalysisParams_ {
+pub(super) struct AnalysisParams_<A: AllocatorClone = Global> {
     /// 聚类算法。
     pub(super) cluster_: ClusterBy_,
     /// 随机顺序/确定性 seed。
@@ -39,11 +44,11 @@ pub(super) struct AnalysisParams_ {
     /// hub 加权度阈值；0 表示不降权。
     pub(super) hub_threshold_: f64,
     /// 关系种类线上名 -> 权重。
-    pub(super) weights_: BTreeMap<String, f64>,
+    pub(super) weights_: BTreeMap<AbsString<A>, f64, A>,
     /// 相似度输出对数。
     pub(super) similarity_top_n_: usize,
     /// ability 入口符号过滤（空表示入度为 0 的节点）。
-    pub(super) entry_symbols_: Vec<String>,
+    pub(super) entry_symbols_: Vec<AbsString<A>, A>,
     /// 入口路径最大条数与最大长度。
     pub(super) max_paths_: usize,
     pub(super) max_path_length_: usize,
@@ -53,9 +58,10 @@ pub(super) struct AnalysisParams_ {
     pub(super) cochange_weight_: f64,
 }
 
-impl Default for AnalysisParams_ {
-    fn default() -> Self {
-        let mut weights_ = BTreeMap::new();
+impl<A: AllocatorClone> AnalysisParams_<A> {
+    /// 使用给定 allocator 构造默认分析参数。
+    pub(super) fn new_in_(alloc_: A) -> Self {
+        let mut weights_ = BTreeMap::new_in(A::clone(&alloc_));
         for (name, weight) in [
             ("contains", 0.5),
             ("impl", 2.0),
@@ -68,7 +74,7 @@ impl Default for AnalysisParams_ {
             ("type_depends", 3.0),
             ("external_depends", 0.0),
         ] {
-            weights_.insert(name.to_string(), weight);
+            weights_.insert(AbsString::from_str_in(name, A::clone(&alloc_)), weight);
         }
         Self {
             cluster_: ClusterBy_::Scc,
@@ -78,12 +84,18 @@ impl Default for AnalysisParams_ {
             hub_threshold_: 20.0,
             weights_,
             similarity_top_n_: 20usize,
-            entry_symbols_: Vec::new(),
+            entry_symbols_: Vec::new_in(alloc_),
             max_paths_: 200usize,
             max_path_length_: 8usize,
             cochange_commits_: 100usize,
             cochange_weight_: 0.5,
         }
+    }
+}
+
+impl Default for AnalysisParams_<Global> {
+    fn default() -> Self {
+        Self::new_in_(Global)
     }
 }
 
@@ -101,14 +113,24 @@ pub(super) fn cluster_by_name_(name_: &str) -> std::result::Result<ClusterBy_, S
 }
 
 /// 把分析参数转换为静态报告结构。
-pub(super) fn params_report_(params_: &AnalysisParams_) -> ReportParams_ {
+pub(super) fn params_report_<A: AllocatorClone>(
+    params_: &AnalysisParams_<A>,
+    alloc_: &A,
+) -> ReportParams_<A> {
+    let mut weights_ = BTreeMap::new();
+    for (name, weight) in &params_.weights_ {
+        weights_.insert(name.clone(), *weight);
+    }
     ReportParams_ {
-        cluster_: cluster_name_(params_.cluster_).to_string(),
+        cluster_: AbsString::from_str_in(
+            cluster_name_(params_.cluster_),
+            A::clone(alloc_),
+        ),
         seed_: params_.seed_,
         resolution_: params_.resolution_,
         min_cluster_size_: params_.min_cluster_size_ as u64,
         hub_threshold_: params_.hub_threshold_,
-        weights_: params_.weights_.clone(),
+        weights_,
         similarity_top_n_: params_.similarity_top_n_ as u64,
         entry_symbols_: params_.entry_symbols_.clone(),
         max_paths_: params_.max_paths_ as u64,
@@ -130,9 +152,9 @@ pub(super) fn cluster_name_(cluster_: ClusterBy_) -> &'static str {
 
 /// JSON 参数文件中的可选字段；未提供的字段保留默认值。
 #[derive(Decode)]
-struct ParamsFile_ {
+struct ParamsFile_<A: core::alloc::Allocator = Global> {
     #[denco(rename = "cluster")]
-    cluster_: Option<String>,
+    cluster_: Option<abs_str::String<A>>,
     #[denco(rename = "seed")]
     seed_: Option<u64>,
     #[denco(rename = "resolution")]
@@ -142,11 +164,11 @@ struct ParamsFile_ {
     #[denco(rename = "hub_threshold")]
     hub_threshold_: Option<f64>,
     #[denco(rename = "weights")]
-    weights_: Option<BTreeMap<String, f64>>,
+    weights_: Option<BTreeMap<abs_str::String<A>, f64, Global>>,
     #[denco(rename = "similarity_top_n")]
     similarity_top_n_: Option<u64>,
     #[denco(rename = "entry_symbols")]
-    entry_symbols_: Option<Vec<String>>,
+    entry_symbols_: Option<Vec<abs_str::String<A>, A>>,
     #[denco(rename = "max_paths")]
     max_paths_: Option<u64>,
     #[denco(rename = "max_path_length")]
@@ -158,15 +180,21 @@ struct ParamsFile_ {
 }
 
 /// 解析分析参数 JSON 字节；未知字段跳过。
-pub(super) fn parse_params_bytes_(bytes_: &[u8]) -> Result<AnalysisParams_, String> {
-    let file: ParamsFile_ =
-        decode_json_(bytes_, OptionRepr::Absent, UnknownPolicy::Skip)?;
-    parse_params_file_(file)
+pub(super) fn parse_params_bytes_<A: AllocatorClone>(
+    bytes_: &[u8],
+    alloc_: A,
+) -> Result<AnalysisParams_<A>, String> {
+    let file: ParamsFile_<A> =
+        decode_json_(bytes_, OptionRepr::Absent, UnknownPolicy::Skip, A::clone(&alloc_))?;
+    parse_params_file_(file, alloc_)
 }
 
 /// 把参数文件字段应用到默认参数并校验取值。
-fn parse_params_file_(file_: ParamsFile_) -> Result<AnalysisParams_, String> {
-    let mut params = AnalysisParams_::default();
+fn parse_params_file_<A: AllocatorClone>(
+    file_: ParamsFile_<A>,
+    alloc_: A,
+) -> Result<AnalysisParams_<A>, String> {
+    let mut params = AnalysisParams_::new_in_(A::clone(&alloc_));
     if let Some(name) = file_.cluster_ {
         params.cluster_ = cluster_by_name_(&name)?;
     }
@@ -249,14 +277,18 @@ mod tests_ {
             seed_: 7u64,
             ..AnalysisParams_::default()
         };
-        params.weights_.insert("type_contains".to_string(), 9.0);
-        let value = params_report_(&params);
-        assert_eq!(value.cluster_, "leiden");
+        params.weights_.insert(
+            AbsString::from_str_in("type_contains", Global),
+            9.0,
+        );
+        let value = params_report_(&params, &Global);
+        assert_eq!(value.cluster_.as_str(), "leiden");
         assert_eq!(value.seed_, 7);
         assert_eq!(value.hub_threshold_, 20.0);
         assert_eq!(value.weights_["type_contains"], 9.0);
         let parsed = parse_params_bytes_(
             br#"{"cluster":"leiden","seed":9,"unknown_field":true}"#,
+            Global,
         )
         .expect("未知字段应被跳过");
         assert_eq!(parsed.cluster_, ClusterBy_::Leiden);

@@ -1,6 +1,12 @@
 //! cqb_graph 架构分析的图投影、加权、共变、相似度与聚类准备。
 
-use std::collections::{BTreeMap, BTreeSet};
+use core::alloc::AllocatorClone;
+use std::{
+    alloc::Global,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use abs_str::String as AbsString;
 
 use crate::{
     algorithms::{connected_components_, strongly_connected_},
@@ -18,39 +24,39 @@ use super::{
 };
 
 /// 聚类与强连通分量结果。
-struct Clustering_ {
+struct Clustering_<A: AllocatorClone = Global> {
     sccs_: Vec<Vec<usize>>,
     clusters_: Vec<Vec<usize>>,
     cluster_of_: Vec<usize>,
-    cluster_ids_: Vec<String>,
+    cluster_ids_: Vec<AbsString<A>, A>,
     modularity_: f64,
     scc_of_: Vec<usize>,
-    scc_values_: Vec<SccItem_>,
+    scc_values_: Vec<SccItem_<A>, A>,
 }
 
 /// 分析前的图准备结果。
-pub(super) struct Prepared_ {
+pub(super) struct Prepared_<A: AllocatorClone = Global> {
     pub(super) directed_: Vec<Vec<usize>>,
     pub(super) undirected_: Vec<Vec<usize>>,
     pub(super) weighted_pair_count_: usize,
     pub(super) weighted_adj_: Vec<BTreeMap<usize, f64>>,
-    pub(super) cochange_pairs_: Vec<CochangePair_>,
-    pub(super) similarity_values_: Vec<SimilarityItem_>,
+    pub(super) cochange_pairs_: Vec<CochangePair_<A>, A>,
+    pub(super) similarity_values_: Vec<SimilarityItem_<A>, A>,
     pub(super) sccs_: Vec<Vec<usize>>,
     pub(super) clusters_: Vec<Vec<usize>>,
     pub(super) cluster_of_: Vec<usize>,
-    pub(super) cluster_ids_: Vec<String>,
+    pub(super) cluster_ids_: Vec<AbsString<A>, A>,
     pub(super) modularity_: f64,
     pub(super) scc_of_: Vec<usize>,
-    pub(super) scc_values_: Vec<SccItem_>,
+    pub(super) scc_values_: Vec<SccItem_<A>, A>,
 }
 
 /// 执行分析前的图准备。
-pub(super) fn prepare_graph_(
-    view_: &GraphView_,
-    params_: &AnalysisParams_,
-    cochange_commits_: &[BTreeSet<String>],
-) -> Prepared_ {
+pub(super) fn prepare_graph_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    params_: &AnalysisParams_<A>,
+    cochange_commits_: &[BTreeSet<AbsString<A>, A>],
+) -> Prepared_<A> {
     let (directed_, undirected_) = project_graph_(view_);
     let (weighted_pair_count_, mut weighted_adj_) = weighted_adjacency_(view_, params_);
     let cochange_pairs_ = apply_cochange_(view_, params_, cochange_commits_, &mut weighted_adj_);
@@ -74,7 +80,9 @@ pub(super) fn prepare_graph_(
 }
 
 /// 项目内类型的有向/无向邻接表。
-fn project_graph_(view_: &GraphView_) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+fn project_graph_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let dense_count = view_.dense_count_();
     let edges_ = view_.edges_;
     let dense_of = view_.dense_of_.as_slice();
@@ -109,9 +117,9 @@ fn project_graph_(view_: &GraphView_) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
 }
 
 /// 异构边加权与 hub 降权后的无向加权邻接表。
-fn weighted_adjacency_(
-    view_: &GraphView_,
-    params_: &AnalysisParams_,
+fn weighted_adjacency_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    params_: &AnalysisParams_<A>,
 ) -> (usize, Vec<BTreeMap<usize, f64>>) {
     let dense_count = view_.dense_count_();
     let edges_ = view_.edges_;
@@ -169,13 +177,13 @@ fn weighted_adjacency_(
 }
 
 /// 计算 SCC 与聚类结果。
-fn clustering_(
-    view_: &GraphView_,
-    params_: &AnalysisParams_,
+fn clustering_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    params_: &AnalysisParams_<A>,
     directed_: &[Vec<usize>],
     undirected_: &[Vec<usize>],
     weighted_adj_: &[BTreeMap<usize, f64>],
-) -> Clustering_ {
+) -> Clustering_<A> {
     let dense_count = view_.dense_count_();
     let node_path = |dense: usize| view_.node_path_(dense);
     let directed = directed_;
@@ -205,9 +213,10 @@ fn clustering_(
         )),
     };
     clusters.sort_by(|left, right| node_path(left[0]).cmp(&node_path(right[0])));
-    let cluster_ids: Vec<String> = (0..clusters.len())
-        .map(|index| format!("cluster-{}", index + 1usize))
-        .collect();
+    let mut cluster_ids: Vec<AbsString<A>, A> = Vec::new_in(A::clone(&view_.alloc_));
+    for index in 0..clusters.len() {
+        cluster_ids.push(format_in_!(&view_.alloc_, "cluster-{}", index + 1usize));
+    }
     let mut cluster_of = vec![0usize; dense_count];
     for (cluster_index, cluster) in clusters.iter().enumerate() {
         for &member in cluster {
@@ -228,18 +237,19 @@ fn clustering_(
             scc_of[member] = scc_index;
         }
     }
-    let mut scc_values = Vec::new();
+    let mut scc_values: Vec<SccItem_<A>, A> = Vec::new_in(A::clone(&view_.alloc_));
     for (scc_index, scc) in sccs.iter().enumerate() {
         let cyclic = scc.len() > 1usize
             || scc.iter().any(|&member| directed[member].contains(&member));
+        let mut members_: Vec<AbsString<A>, A> = Vec::new_in(A::clone(&view_.alloc_));
+        for &member in scc {
+            members_.push(node_path(member));
+        }
         scc_values.push(SccItem_ {
-            id_: format!("scc-{}", scc_index + 1usize),
+            id_: format_in_!(&view_.alloc_, "scc-{}", scc_index + 1usize),
             size_: scc.len() as u64,
             cyclic_: cyclic,
-            members_: scc
-                .iter()
-                .map(|&member| node_path(member))
-                .collect::<Vec<_>>(),
+            members_,
         });
     }
     Clustering_ {

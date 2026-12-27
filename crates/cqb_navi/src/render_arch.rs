@@ -1,10 +1,14 @@
 //! cqb_graph 的声明架构单图渲染。
 
+use core::alloc::AllocatorClone;
 use std::{
+    alloc::Global,
     collections::{BTreeMap, BTreeSet},
     f64::consts::PI,
     fmt::Write as _,
 };
+
+use abs_str::String as AbsString;
 
 use crate::{
     architecture_layout::ArchitectureLayout_,
@@ -13,10 +17,10 @@ use crate::{
 };
 
 /// 架构渲染几何与图例参数。
-struct ArchFrame_ {
-    domain_colors_: BTreeMap<String, String>,
-    ring_lines_: Vec<String>,
-    notes_: Vec<String>,
+struct ArchFrame_<A: AllocatorClone = Global> {
+    domain_colors_: BTreeMap<AbsString<A>, AbsString<A>, A>,
+    ring_lines_: Vec<AbsString<A>, A>,
+    notes_: Vec<AbsString<A>, A>,
     legend_height_: f64,
     width_: f64,
     height_: f64,
@@ -26,45 +30,70 @@ struct ArchFrame_ {
 }
 
 /// 图例中的说明行。
-fn arch_notes_(layout_: &ArchitectureLayout_) -> Vec<String> {
-    let mut notes: Vec<String> = vec![
-        "扇区：ability（按所在 domain 的类型/函数多数 ability 取主扇区）".to_string(),
-        "颜色：domain；灰色=未标注测试/关联类型；深灰方块=外部 crate（最外环）".to_string(),
-        "边：灰色细线，悬停显示关系种类与次数；外部 crate 边为虚线".to_string(),
-    ];
+fn arch_notes_<A: AllocatorClone>(
+    layout_: &ArchitectureLayout_<A>,
+    alloc_: &A,
+) -> Vec<AbsString<A>, A> {
+    let mut notes: Vec<AbsString<A>, A> = Vec::new_in(A::clone(alloc_));
+    notes.push(AbsString::from_str_in(
+        "扇区：ability（按所在 domain 的类型/函数多数 ability 取主扇区）",
+        A::clone(alloc_),
+    ));
+    notes.push(AbsString::from_str_in(
+        "颜色：domain；灰色=未标注测试/关联类型；深灰方块=外部 crate（最外环）",
+        A::clone(alloc_),
+    ));
+    notes.push(AbsString::from_str_in(
+        "边：灰色细线，悬停显示关系种类与次数；外部 crate 边为虚线",
+        A::clone(alloc_),
+    ));
     if layout_.unclassified_radius_.is_some() {
-        notes.push("外环：unclassified（未标注测试/关联类型）".to_string());
+        notes.push(AbsString::from_str_in(
+            "外环：unclassified（未标注测试/关联类型）",
+            A::clone(alloc_),
+        ));
     }
     if layout_.external_radius_.is_some() {
-        notes.push("最外环：external crates".to_string());
+        notes.push(AbsString::from_str_in(
+            "最外环：external crates",
+            A::clone(alloc_),
+        ));
     }
     notes
 }
 
 /// 计算架构单图的画布、图例与颜色映射。
-fn build_arch_frame_(nodes_: &[TypeNode_], layout_: &ArchitectureLayout_) -> ArchFrame_ {
-    let domains: BTreeSet<String> = nodes_
-        .iter()
-        .filter(|node| !node.external_)
-        .filter_map(|node| node.domain_.clone())
-        .collect();
-    let domain_colors_ = domains
-        .iter()
-        .enumerate()
-        .map(|(index, domain)| {
-            (
-                domain.clone(),
-                PALETTE_[index % PALETTE_.len()].to_string(),
-            )
-        })
-        .collect();
-    let ring_lines_: Vec<String> = layout_
-        .rings_
-        .iter()
-        .map(|ring| ring.label_.clone())
-        .collect();
-    let notes_ = arch_notes_(layout_);
-    let domain_rows = domains.len().div_ceil(4usize);
+fn build_arch_frame_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    layout_: &ArchitectureLayout_<A>,
+    alloc_: &A,
+) -> ArchFrame_<A> {
+    let mut domains: BTreeSet<AbsString<A>, A> = BTreeSet::new_in(A::clone(alloc_));
+    for node in nodes_ {
+        if node.external_ {
+            continue;
+        }
+        if let Some(domain) = node.domain_.clone() {
+            domains.insert(domain);
+        }
+    }
+    let mut domain_colors_: BTreeMap<AbsString<A>, AbsString<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    for (index, domain) in domains.into_iter().enumerate() {
+        domain_colors_.insert(
+            domain,
+            AbsString::from_str_in(
+                PALETTE_[index % PALETTE_.len()],
+                A::clone(alloc_),
+            ),
+        );
+    }
+    let mut ring_lines_: Vec<AbsString<A>, A> = Vec::new_in(A::clone(alloc_));
+    for ring in &layout_.rings_ {
+        ring_lines_.push(ring.label_.clone());
+    }
+    let notes_ = arch_notes_(layout_, alloc_);
+    let domain_rows = domain_colors_.len().div_ceil(4usize);
     let legend_lines = 1usize + ring_lines_.len() + domain_rows + notes_.len();
     let legend_height_ = 18.0_f64 + 22.0_f64 * legend_lines as f64 + 8.0_f64;
     let chart_radius = (layout_.max_radius_ + 260.0_f64).max(360.0_f64);
@@ -86,7 +115,7 @@ fn build_arch_frame_(nodes_: &[TypeNode_], layout_: &ArchitectureLayout_) -> Arc
 }
 
 /// 写入 SVG 头、样式、箭头定义、背景与标题。
-fn write_arch_open_(svg_: &mut String, frame_: &ArchFrame_) {
+fn write_arch_open_<A: AllocatorClone>(svg_: &mut AbsString<A>, frame_: &ArchFrame_<A>) {
     let width = frame_.width_;
     let height = frame_.height_;
     let center_x = frame_.center_x_;
@@ -121,10 +150,11 @@ fn write_arch_open_(svg_: &mut String, frame_: &ArchFrame_) {
 }
 
 /// 写入图例标题、统计与层环说明，返回下一个 y 坐标。
-fn write_arch_legend_head_(
-    svg_: &mut String,
-    frame_: &ArchFrame_,
-    stats_: &GraphStats_,
+fn write_arch_legend_head_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    frame_: &ArchFrame_<A>,
+    stats_: &GraphStats_<A>,
+    alloc_: &A,
 ) -> f64 {
     let legend_w = (frame_.width_ - 40.0_f64).min(1200.0_f64);
     let _ = writeln!(
@@ -150,7 +180,7 @@ fn write_arch_legend_head_(
         let _ = writeln!(
             svg_,
             r##"<text x="32" y="{ly:.1}" class="legend">环：{}</text>"##,
-            xml_escape_(line)
+            xml_escape_(line, alloc_)
         );
         ly += 22.0_f64;
     }
@@ -158,26 +188,27 @@ fn write_arch_legend_head_(
 }
 
 /// 写入 domain 颜色图例行，返回下一个 y 坐标。
-fn write_arch_domain_rows_(
-    svg_: &mut String,
-    frame_: &ArchFrame_,
+fn write_arch_domain_rows_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    frame_: &ArchFrame_<A>,
     mut ly_: f64,
+    alloc_: &A,
 ) -> f64 {
-    let domain_labels: Vec<&String> = frame_.domain_colors_.keys().collect();
+    let domain_labels: Vec<&AbsString<A>> = frame_.domain_colors_.keys().collect();
     for row in domain_labels.chunks(4usize) {
         let mut lx = 32.0_f64;
         for domain in row {
             let color = frame_
                 .domain_colors_
                 .get(*domain)
-                .map(String::as_str)
+                .map(|color| color.as_str())
                 .unwrap_or("#94a3b8");
             let _ = writeln!(
                 svg_,
                 r##"<circle cx="{lx:.1}" cy="{:.1}" r="5" fill="{color}"/><text x="{:.1}" y="{ly_:.1}" class="legend">{}</text>"##,
                 ly_ - 4.0_f64,
                 lx + 10.0_f64,
-                xml_escape_(domain)
+                xml_escape_(domain.as_str(), alloc_)
             );
             lx += 210.0_f64;
         }
@@ -187,30 +218,41 @@ fn write_arch_domain_rows_(
 }
 
 /// 写入图例说明行。
-fn write_arch_notes_(svg_: &mut String, frame_: &ArchFrame_, mut ly_: f64) {
+fn write_arch_notes_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    frame_: &ArchFrame_<A>,
+    mut ly_: f64,
+    alloc_: &A,
+) {
     for note in &frame_.notes_ {
         let _ = writeln!(
             svg_,
             r##"<text x="32" y="{ly_:.1}" class="legend">{}</text>"##,
-            xml_escape_(note)
+            xml_escape_(note, alloc_)
         );
         ly_ += 22.0_f64;
     }
 }
 
 /// 写入图例整体。
-fn write_arch_legend_(
-    svg_: &mut String,
-    frame_: &ArchFrame_,
-    stats_: &GraphStats_,
+fn write_arch_legend_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    frame_: &ArchFrame_<A>,
+    stats_: &GraphStats_<A>,
+    alloc_: &A,
 ) {
-    let ly = write_arch_legend_head_(svg_, frame_, stats_);
-    let ly = write_arch_domain_rows_(svg_, frame_, ly);
-    write_arch_notes_(svg_, frame_, ly);
+    let ly = write_arch_legend_head_(svg_, frame_, stats_, alloc_);
+    let ly = write_arch_domain_rows_(svg_, frame_, ly, alloc_);
+    write_arch_notes_(svg_, frame_, ly, alloc_);
 }
 
 /// 写入平移组、ability 扇区路径。
-fn write_arch_sectors_(svg_: &mut String, layout_: &ArchitectureLayout_, frame_: &ArchFrame_) {
+fn write_arch_sectors_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    layout_: &ArchitectureLayout_<A>,
+    frame_: &ArchFrame_<A>,
+    alloc_: &A,
+) {
     let _ = writeln!(
         svg_,
         r##"<g transform="translate({:.1},{:.1})">"##,
@@ -239,22 +281,32 @@ fn write_arch_sectors_(svg_: &mut String, layout_: &ArchitectureLayout_, frame_:
         } else {
             "#f1f5f9"
         };
+        let title = format_in_!(
+            alloc_,
+            "ability 扇区：{}（{} 个类型）",
+            sector.label_,
+            sector.count_
+        );
         let _ = writeln!(
             svg_,
             r##"<path d="M 0 0 L {x1:.1} {y1:.1} A {radius:.1} {radius:.1} 0 {large_arc} 1 {x2:.1} {y2:.1} Z" fill="{fill}" stroke="#e2e8f0" stroke-width="1"><title>{}</title></path>"##,
-            xml_escape_(&format!("ability 扇区：{}（{} 个类型）", sector.label_, sector.count_))
+            xml_escape_(&title, alloc_)
         );
     }
 }
 
 /// 写入层环、未分类环与外部 crate 环。
-fn write_arch_rings_(svg_: &mut String, layout_: &ArchitectureLayout_) {
+fn write_arch_rings_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    layout_: &ArchitectureLayout_<A>,
+    alloc_: &A,
+) {
     for ring in &layout_.rings_ {
         let _ = writeln!(
             svg_,
             r##"<circle cx="0" cy="0" r="{:.1}" fill="none" stroke="#cbd5e1" stroke-width="1.1"><title>{}</title></circle>"##,
             ring.radius_,
-            xml_escape_(&ring.label_)
+            xml_escape_(&ring.label_, alloc_)
         );
     }
     if let Some(radius) = layout_.unclassified_radius_ {
@@ -272,12 +324,13 @@ fn write_arch_rings_(svg_: &mut String, layout_: &ArchitectureLayout_) {
 }
 
 /// 写入架构图的全部边。
-fn write_arch_edges_(
-    svg_: &mut String,
-    nodes_: &[TypeNode_],
-    edges_: &[EdgeData_],
-    layout_: &ArchitectureLayout_,
-    frame_: &ArchFrame_,
+fn write_arch_edges_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
+    layout_: &ArchitectureLayout_<A>,
+    frame_: &ArchFrame_<A>,
+    alloc_: &A,
 ) {
     let node_r = frame_.node_r_;
     let _ = writeln!(svg_, r##"<g class="edges">"##);
@@ -311,7 +364,8 @@ fn write_arch_edges_(
             ""
         };
         let stroke_width = 0.5_f64 + (edge.count_ as f64).log2().min(3.0_f64) * 0.35_f64;
-        let title = format!(
+        let title = format_in_!(
+            alloc_,
             "{} --{} x{}--> {}",
             nodes_[edge.src_].full_path_,
             edge.kind_.name(),
@@ -321,36 +375,50 @@ fn write_arch_edges_(
         let _ = writeln!(
             svg_,
             r##"<line x1="{start_x:.1}" y1="{start_y:.1}" x2="{end_x:.1}" y2="{end_y:.1}" stroke="{stroke}" stroke-opacity="0.25" stroke-width="{stroke_width:.2}"{dash} marker-end="url(#arch-arrow)" class="edge"><title>{}</title></line>"##,
-            xml_escape_(&title)
+            xml_escape_(&title, alloc_)
         );
     }
     let _ = writeln!(svg_, r##"</g>"##);
 }
 
 /// 架构图节点填充色。
-fn arch_node_fill_(node_: &TypeNode_, frame_: &ArchFrame_) -> String {
+fn arch_node_fill_<A: AllocatorClone>(
+    node_: &TypeNode_<A>,
+    frame_: &ArchFrame_<A>,
+    alloc_: &A,
+) -> AbsString<A> {
     if node_.external_ {
-        return "#334155".to_string();
+        return AbsString::from_str_in("#334155", A::clone(alloc_));
     }
     node_
         .domain_
         .as_ref()
         .and_then(|domain| frame_.domain_colors_.get(domain))
         .cloned()
-        .unwrap_or_else(|| "#94a3b8".to_string())
+        .unwrap_or_else(|| AbsString::from_str_in("#94a3b8", A::clone(alloc_)))
 }
 
 /// 架构图节点显示标签（过长时截断）。
-fn arch_node_label_(node_: &TypeNode_) -> String {
+fn arch_node_label_<A: AllocatorClone>(node_: &TypeNode_<A>, alloc_: &A) -> AbsString<A> {
     let mut label = node_.name_.clone();
     if label.chars().count() > 20usize {
-        label = label.chars().take(19usize).collect::<String>() + "…";
+        let mut truncated = AbsString::new_in(A::clone(alloc_));
+        for ch in label.chars().take(19usize) {
+            truncated.push(ch);
+        }
+        truncated.push('…');
+        label = truncated;
     }
     label
 }
 
 /// 架构图节点标签相对位置。
-fn arch_label_anchor_(node_: &TypeNode_, x_: f64, y_: f64, node_r_: f64) -> (f64, f64, &'static str) {
+fn arch_label_anchor_<A: AllocatorClone>(
+    node_: &TypeNode_<A>,
+    x_: f64,
+    y_: f64,
+    node_r_: f64,
+) -> (f64, f64, &'static str) {
     let norm = (x_ * x_ + y_ * y_).sqrt();
     if node_.external_ || norm < 1e-6_f64 {
         (x_ + node_r_ + 4.0_f64, y_ + 3.5_f64, "start")
@@ -364,16 +432,31 @@ fn arch_label_anchor_(node_: &TypeNode_, x_: f64, y_: f64, node_r_: f64) -> (f64
 }
 
 /// 架构图节点 title 文本。
-fn arch_node_title_(node_: &TypeNode_) -> String {
+fn arch_node_title_<A: AllocatorClone>(node_: &TypeNode_<A>, alloc_: &A) -> AbsString<A> {
     if node_.external_ {
-        return format!("{}\n外部 crate（最外环，遍历终点）", node_.full_path_);
+        return format_in_!(
+            alloc_,
+            "{}\n外部 crate（最外环，遍历终点）",
+            node_.full_path_
+        );
     }
     let abilities = if node_.abilities_.is_empty() {
-        node_.ability_.clone().unwrap_or_default()
+        node_
+            .ability_
+            .clone()
+            .unwrap_or_else(|| AbsString::new_in(A::clone(alloc_)))
     } else {
-        node_.abilities_.join(", ")
+        let mut joined = AbsString::new_in(A::clone(alloc_));
+        for (index, ability) in node_.abilities_.iter().enumerate() {
+            if index > 0usize {
+                joined.push_str(", ");
+            }
+            joined.push_str(ability.as_str());
+        }
+        joined
     };
-    format!(
+    format_in_!(
+        alloc_,
         "{}\nkind={:?}\nlayer={}\ndomain={}\nabilities={}\n主扇区 ability={}\n{}",
         node_.full_path_,
         node_.kind_,
@@ -382,7 +465,7 @@ fn arch_node_title_(node_: &TypeNode_) -> String {
         if abilities.is_empty() {
             "（无）"
         } else {
-            &abilities
+            abilities.as_str()
         },
         node_.sector_ability_.as_deref().unwrap_or("（无）"),
         if node_.layer_.is_none() {
@@ -394,21 +477,22 @@ fn arch_node_title_(node_: &TypeNode_) -> String {
 }
 
 /// 写入架构图节点。
-fn write_arch_nodes_(
-    svg_: &mut String,
-    nodes_: &[TypeNode_],
-    layout_: &ArchitectureLayout_,
-    frame_: &ArchFrame_,
+fn write_arch_nodes_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    nodes_: &[TypeNode_<A>],
+    layout_: &ArchitectureLayout_<A>,
+    frame_: &ArchFrame_<A>,
+    alloc_: &A,
 ) {
     let node_r = frame_.node_r_;
     for (index, node_) in nodes_.iter().enumerate() {
         let Some(&(x, y)) = layout_.positions_.get(index) else {
             continue;
         };
-        let fill = arch_node_fill_(node_, frame_);
-        let label = arch_node_label_(node_);
+        let fill = arch_node_fill_(node_, frame_, alloc_);
+        let label = arch_node_label_(node_, alloc_);
         let (lx, ly, anchor) = arch_label_anchor_(node_, x, y, node_r);
-        let title = arch_node_title_(node_);
+        let title = arch_node_title_(node_, alloc_);
         if node_.external_ {
             let _ = writeln!(
                 svg_,
@@ -417,55 +501,63 @@ fn write_arch_nodes_(
                 y - node_r,
                 node_r * 2.0_f64,
                 node_r * 2.0_f64,
-                xml_escape_(&title),
-                xml_escape_(&label)
+                xml_escape_(&title, alloc_),
+                xml_escape_(&label, alloc_)
             );
         } else {
             let _ = writeln!(
                 svg_,
                 r##"<g class="node"><circle cx="{x:.1}" cy="{y:.1}" r="{node_r:.1}" fill="{fill}" stroke="#ffffff" stroke-width="1.2"><title>{}</title></circle><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
-                xml_escape_(&title),
-                xml_escape_(&label)
+                xml_escape_(&title, alloc_),
+                xml_escape_(&label, alloc_)
             );
         }
     }
 }
 
 /// 写入扇区标签并闭合平移组。
-fn write_arch_sector_labels_(
-    svg_: &mut String,
-    layout_: &ArchitectureLayout_,
+fn write_arch_sector_labels_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    layout_: &ArchitectureLayout_<A>,
+    alloc_: &A,
 ) {
     let label_radius = layout_.max_radius_ + 28.0_f64;
     for sector in &layout_.sectors_ {
         let middle = (sector.start_ + sector.end_) / 2.0_f64;
         let x = label_radius * middle.cos();
         let y = label_radius * middle.sin();
+        let label = format_in_!(
+            alloc_,
+            "{}（{}）",
+            sector.label_,
+            sector.count_
+        );
         let _ = writeln!(
             svg_,
             r##"<text x="{x:.1}" y="{y:.1}" text-anchor="middle" class="sector-label">{}</text>"##,
-            xml_escape_(&format!("{}（{}）", sector.label_, sector.count_))
+            xml_escape_(&label, alloc_)
         );
     }
 }
 
 /// 主流程。
 /// 渲染声明架构单图：层环 × ability 扇区 × domain 着色，外部 crate 位于最外环。
-pub(super) fn render_architecture_svg_(
-    nodes_: &[TypeNode_],
-    edges_: &[EdgeData_],
-    stats_: &GraphStats_,
-    layout_: &ArchitectureLayout_,
-) -> String {
-    let frame_ = build_arch_frame_(nodes_, layout_);
-    let mut svg = String::new();
+pub(super) fn render_architecture_svg_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
+    stats_: &GraphStats_<A>,
+    layout_: &ArchitectureLayout_<A>,
+    alloc_: &A,
+) -> AbsString<A> {
+    let frame_ = build_arch_frame_(nodes_, layout_, alloc_);
+    let mut svg = AbsString::new_in(A::clone(alloc_));
     write_arch_open_(&mut svg, &frame_);
-    write_arch_legend_(&mut svg, &frame_, stats_);
-    write_arch_sectors_(&mut svg, layout_, &frame_);
-    write_arch_rings_(&mut svg, layout_);
-    write_arch_edges_(&mut svg, nodes_, edges_, layout_, &frame_);
-    write_arch_nodes_(&mut svg, nodes_, layout_, &frame_);
-    write_arch_sector_labels_(&mut svg, layout_);
+    write_arch_legend_(&mut svg, &frame_, stats_, alloc_);
+    write_arch_sectors_(&mut svg, layout_, &frame_, alloc_);
+    write_arch_rings_(&mut svg, layout_, alloc_);
+    write_arch_edges_(&mut svg, nodes_, edges_, layout_, &frame_, alloc_);
+    write_arch_nodes_(&mut svg, nodes_, layout_, &frame_, alloc_);
+    write_arch_sector_labels_(&mut svg, layout_, alloc_);
     let _ = writeln!(svg, r##"</g>"##);
     svg.push_str("</svg>\n");
     svg

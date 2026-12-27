@@ -1,19 +1,28 @@
 //! cqb_graph 架构分析的簇视图与 domain 候选。
 
-use std::collections::{BTreeMap, BTreeSet};
+use core::alloc::AllocatorClone;
+use std::{
+    alloc::Global,
+    collections::{BTreeMap, BTreeSet},
+};
+
+use abs_str::String as AbsString;
 
 use crate::{
     contract::is_analysis_kind_,
     report::{ClusterItem_, DomainCandidate_},
 };
 
-use super::{context::GraphView_, prepare::Prepared_};
+use super::{
+    context::{GraphView_, collect_in_},
+    prepare::Prepared_,
+};
 
 /// 生成簇视图与 domain 候选。
-pub(super) fn build_cluster_values_(
-    view_: &GraphView_,
-    prepared_: &Prepared_,
-) -> (Vec<ClusterItem_>, Vec<DomainCandidate_>) {
+pub(super) fn build_cluster_values_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    prepared_: &Prepared_<A>,
+) -> (Vec<ClusterItem_<A>, A>, Vec<DomainCandidate_<A>, A>) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
     let dense_of = view_.dense_of_.as_slice();
@@ -22,13 +31,22 @@ pub(super) fn build_cluster_values_(
     let clusters = &prepared_.clusters_;
     let cluster_of = &prepared_.cluster_of_;
     let cluster_ids = &prepared_.cluster_ids_;
-    let mut cluster_values = Vec::new();
-    let mut domain_candidates = Vec::new();
+    let mut cluster_values: Vec<ClusterItem_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    let mut domain_candidates: Vec<DomainCandidate_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
     for (cluster_index, cluster) in clusters.iter().enumerate() {
-        let members_: Vec<String> = cluster.iter().map(|&member| node_path(member)).collect();
-        let mut layers = BTreeSet::new();
-        let mut domains = BTreeSet::new();
-        let mut abilities = BTreeSet::new();
+        let mut members_: Vec<AbsString<A>, A> =
+            Vec::new_in(A::clone(&view_.alloc_));
+        for &member in cluster {
+            members_.push(node_path(member));
+        }
+        let mut layers: BTreeSet<AbsString<A>, A> =
+            BTreeSet::new_in(A::clone(&view_.alloc_));
+        let mut domains: BTreeSet<AbsString<A>, A> =
+            BTreeSet::new_in(A::clone(&view_.alloc_));
+        let mut abilities: BTreeSet<AbsString<A>, A> =
+            BTreeSet::new_in(A::clone(&view_.alloc_));
         for &member in cluster {
             let node = &nodes_[project_nodes[member]];
             if let Some(layer) = &node.layer_ {
@@ -41,7 +59,8 @@ pub(super) fn build_cluster_values_(
                 abilities.insert(ability.clone());
             }
         }
-        let mut internal_edges_: BTreeMap<String, u64> = BTreeMap::new();
+        let mut internal_edges_: BTreeMap<AbsString<A>, u64, Global> =
+            BTreeMap::new();
         for edge in edges_ {
             if !is_analysis_kind_(edge.kind_) {
                 continue;
@@ -58,13 +77,13 @@ pub(super) fn build_cluster_values_(
                 && cluster_of[dst] == cluster_index
             {
                 *internal_edges_
-                    .entry(edge.kind_.name().to_string())
+                    .entry(view_.text_(edge.kind_.name()))
                     .or_insert(0u64) += edge.count_;
             }
         }
-        let layers_: Vec<String> = layers.into_iter().collect();
-        let domains_: Vec<String> = domains.into_iter().collect();
-        let abilities_: Vec<String> = abilities.into_iter().collect();
+        let layers_: Vec<AbsString<A>, A> = collect_in_(&view_.alloc_, layers);
+        let domains_: Vec<AbsString<A>, A> = collect_in_(&view_.alloc_, domains);
+        let abilities_: Vec<AbsString<A>, A> = collect_in_(&view_.alloc_, abilities);
         cluster_values.push(ClusterItem_ {
             id_: cluster_ids[cluster_index].clone(),
             size_: cluster.len() as u64,
@@ -75,7 +94,11 @@ pub(super) fn build_cluster_values_(
             internal_edges_,
         });
         domain_candidates.push(DomainCandidate_ {
-            id_: format!("domain-candidate-{}", cluster_index + 1usize),
+            id_: format_in_!(
+                &view_.alloc_,
+                "domain-candidate-{}",
+                cluster_index + 1usize
+            ),
             cluster_: cluster_ids[cluster_index].clone(),
             size_: cluster.len() as u64,
             members_,

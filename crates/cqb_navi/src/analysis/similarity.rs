@@ -1,6 +1,9 @@
 //! cqb_graph 架构分析的共变弱修正与相似度 Top-N。
 
+use core::alloc::AllocatorClone;
 use std::collections::{BTreeMap, BTreeSet};
+
+use abs_str::String as AbsString;
 
 use crate::{
     params::AnalysisParams_,
@@ -10,23 +13,25 @@ use crate::{
 use super::context::GraphView_;
 
 /// 计算共变并把它作为弱权重叠加到加权邻接表；返回共变对列表。
-pub(super) fn apply_cochange_(
-    view_: &GraphView_,
-    params_: &AnalysisParams_,
-    cochange_commits_: &[BTreeSet<String>],
+pub(super) fn apply_cochange_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    params_: &AnalysisParams_<A>,
+    cochange_commits_: &[BTreeSet<AbsString<A>, A>],
     weighted_adj: &mut [BTreeMap<usize, f64>],
-) -> Vec<CochangePair_> {
+) -> Vec<CochangePair_<A>, A> {
     let dense_count = view_.dense_count_();
     let node_path = |dense: usize| view_.node_path_(dense);
-    let path_to_dense: BTreeMap<String, usize> = (0..dense_count)
-        .map(|dense| (node_path(dense), dense))
-        .collect();
+    let mut path_to_dense: BTreeMap<AbsString<A>, usize, A> =
+        BTreeMap::new_in(A::clone(&view_.alloc_));
+    for dense in 0..dense_count {
+        path_to_dense.insert(node_path(dense), dense);
+    }
     let mut node_commit_counts = vec![0usize; dense_count];
     let mut pair_commit_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for commit in cochange_commits_ {
         let changed: Vec<usize> = commit
             .iter()
-            .filter_map(|path| path_to_dense.get(path).copied())
+            .filter_map(|path| path_to_dense.get(path.as_str()).copied())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -64,25 +69,25 @@ pub(super) fn apply_cochange_(
             .then_with(|| node_path(left.2).cmp(&node_path(right.2)))
             .then_with(|| node_path(left.3).cmp(&node_path(right.3)))
     });
-    let cochange_pairs: Vec<CochangePair_> = cochange_entries
-        .iter()
-        .take(50usize)
-        .map(|(jaccard, count, left, right)| CochangePair_ {
+    let mut cochange_pairs: Vec<CochangePair_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for (jaccard, count, left, right) in cochange_entries.iter().take(50usize) {
+        cochange_pairs.push(CochangePair_ {
             left_: node_path(*left),
             right_: node_path(*right),
             count_: *count as u64,
             jaccard_: *jaccard,
-        })
-        .collect();
+        });
+    }
     cochange_pairs
 }
 
 /// 计算 Jaccard 与 Adamic-Adar 相似度 Top-N。
-pub(super) fn similarity_top_(
-    view_: &GraphView_,
-    params_: &AnalysisParams_,
+pub(super) fn similarity_top_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    params_: &AnalysisParams_<A>,
     weighted_adj: &[BTreeMap<usize, f64>],
-) -> Vec<SimilarityItem_> {
+) -> Vec<SimilarityItem_<A>, A> {
     let dense_count = view_.dense_count_();
     let node_path = |dense: usize| view_.node_path_(dense);
     let mut similarity_entries: Vec<(f64, f64, usize, usize)> = Vec::new();
@@ -144,14 +149,15 @@ pub(super) fn similarity_top_(
         });
         similarity_entries.truncate(params_.similarity_top_n_);
     }
-    let similarity_values: Vec<SimilarityItem_> = similarity_entries
-        .iter()
-        .map(|(jaccard, adamic_adar, left, right)| SimilarityItem_ {
+    let mut similarity_values: Vec<SimilarityItem_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for (jaccard, adamic_adar, left, right) in &similarity_entries {
+        similarity_values.push(SimilarityItem_ {
             left_: node_path(*left),
             right_: node_path(*right),
             jaccard_: *jaccard,
             adamic_adar_: *adamic_adar,
-        })
-        .collect();
+        });
+    }
     similarity_values
 }

@@ -1,16 +1,19 @@
 //! cqb_graph 架构分析的标签漂移与只读建议。
 
+use core::alloc::AllocatorClone;
 use std::collections::BTreeMap;
+
+use abs_str::String as AbsString;
 
 use crate::report::{ClusterDrift_, NeighborItem_, SuggestedDomain_};
 
 use super::{context::GraphView_, prepare::Prepared_};
 
 /// 生成簇/层漂移与未标注类型的 domain 建议。
-pub(super) fn build_cluster_drift_(
-    view_: &GraphView_,
-    prepared_: &Prepared_,
-) -> (Vec<ClusterDrift_>, Vec<SuggestedDomain_>) {
+pub(super) fn build_cluster_drift_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    prepared_: &Prepared_<A>,
+) -> (Vec<ClusterDrift_<A>, A>, Vec<SuggestedDomain_<A>, A>) {
     let nodes_ = view_.nodes_;
     let dense_count = view_.dense_count_();
     let project_nodes = view_.project_nodes_.as_slice();
@@ -20,10 +23,14 @@ pub(super) fn build_cluster_drift_(
     let cluster_of = prepared_.cluster_of_.as_slice();
     let cluster_ids = &prepared_.cluster_ids_;
     // 标签漂移与只读建议。
-    let mut cluster_domain_counts: Vec<BTreeMap<String, usize>> =
-        vec![BTreeMap::new(); clusters.len()];
-    let mut cluster_layer_counts: Vec<BTreeMap<String, usize>> =
-        vec![BTreeMap::new(); clusters.len()];
+    let mut cluster_domain_counts: Vec<BTreeMap<AbsString<A>, usize, A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    let mut cluster_layer_counts: Vec<BTreeMap<AbsString<A>, usize, A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for _ in 0..clusters.len() {
+        cluster_domain_counts.push(BTreeMap::new_in(A::clone(&view_.alloc_)));
+        cluster_layer_counts.push(BTreeMap::new_in(A::clone(&view_.alloc_)));
+    }
     for dense in 0..dense_count {
         let node = &nodes_[project_nodes[dense]];
         if let Some(domain) = &node.domain_ {
@@ -37,9 +44,10 @@ pub(super) fn build_cluster_drift_(
                 .or_insert(0usize) += 1usize;
         }
     }
-    let majority_domain: Vec<Option<String>> = cluster_domain_counts
-        .iter()
-        .map(|counts| {
+    let mut majority_domain: Vec<Option<AbsString<A>>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for counts in &cluster_domain_counts {
+        majority_domain.push(
             counts
                 .iter()
                 .max_by(|left, right| {
@@ -47,12 +55,13 @@ pub(super) fn build_cluster_drift_(
                         .cmp(right.1)
                         .then_with(|| right.0.cmp(left.0))
                 })
-                .map(|(domain, _)| domain.clone())
-        })
-        .collect();
-    let majority_layer: Vec<Option<String>> = cluster_layer_counts
-        .iter()
-        .map(|counts| {
+                .map(|(domain, _)| domain.clone()),
+        );
+    }
+    let mut majority_layer: Vec<Option<AbsString<A>>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for counts in &cluster_layer_counts {
+        majority_layer.push(
             counts
                 .iter()
                 .max_by(|left, right| {
@@ -60,11 +69,13 @@ pub(super) fn build_cluster_drift_(
                         .cmp(right.1)
                         .then_with(|| right.0.cmp(left.0))
                 })
-                .map(|(layer, _)| layer.clone())
-        })
-        .collect();
-    let mut cluster_drift = Vec::new();
-    let mut suggested_domain = Vec::new();
+                .map(|(layer, _)| layer.clone()),
+        );
+    }
+    let mut cluster_drift: Vec<ClusterDrift_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    let mut suggested_domain: Vec<SuggestedDomain_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
     for dense in 0..dense_count {
         let node = &nodes_[project_nodes[dense]];
         let own_cluster = cluster_of[dense];
@@ -86,14 +97,15 @@ pub(super) fn build_cluster_drift_(
                 .then_with(|| node_path(left.1).cmp(&node_path(right.1)))
         });
         top_neighbors.truncate(3usize);
-        let top_neighbor_values: Vec<NeighborItem_> = top_neighbors
-            .iter()
-            .map(|(weight, neighbor)| NeighborItem_ {
+        let mut top_neighbor_values: Vec<NeighborItem_<A>, A> =
+            Vec::new_in(A::clone(&view_.alloc_));
+        for (weight, neighbor) in &top_neighbors {
+            top_neighbor_values.push(NeighborItem_ {
                 type_: node_path(*neighbor),
                 weight_: *weight,
                 cluster_: cluster_ids[cluster_of[*neighbor]].clone(),
-            })
-            .collect();
+            });
+        }
         let best_neighbor = neighbor_cluster_weights
             .iter()
             .max_by(|left, right| {
@@ -127,6 +139,11 @@ pub(super) fn build_cluster_drift_(
                 reasons.push("neighbor_cluster_drift");
             }
             if !reasons.is_empty() {
+                let mut reasons_: Vec<AbsString<A>, A> =
+                    Vec::new_in(A::clone(&view_.alloc_));
+                for reason in reasons {
+                    reasons_.push(view_.text_(reason));
+                }
                 cluster_drift.push(ClusterDrift_ {
                     type_: node.full_path_.clone(),
                     declared_domain_: domain.clone(),
@@ -136,7 +153,7 @@ pub(super) fn build_cluster_drift_(
                     cluster_layer_: majority_layer[own_cluster].clone(),
                     neighbor_cluster_: best_neighbor
                         .map(|(cluster, _)| cluster_ids[cluster].clone()),
-                    reasons_: reasons.into_iter().map(str::to_string).collect(),
+                    reasons_,
                     top_neighbors_: top_neighbor_values,
                 });
             }

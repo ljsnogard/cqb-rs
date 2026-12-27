@@ -1,5 +1,6 @@
 //! cqb_graph 的社区发现算法：权重、Louvain、Leiden 与模块度。
 
+use core::alloc::AllocatorClone;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cqb_core::indexing::RelationKind;
@@ -7,7 +8,10 @@ use cqb_core::indexing::RelationKind;
 use crate::params::AnalysisParams_;
 
 /// 返回关系种类的分析权重。
-pub(super) fn kind_weight_(params_: &AnalysisParams_, kind_: RelationKind) -> f64 {
+pub(super) fn kind_weight_<A: AllocatorClone>(
+    params_: &AnalysisParams_<A>,
+    kind_: RelationKind,
+) -> f64 {
     params_
         .weights_
         .get(kind_.name())

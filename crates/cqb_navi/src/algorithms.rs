@@ -1,14 +1,12 @@
 //! cqb_graph 的图算法：SCC、社区发现、模块度、边介数、路径与共变收集。
 
+use core::alloc::AllocatorClone;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
 };
 
-use crate::{
-    graph::{EdgeData_, TypeNode_},
-    report::{EdgeEvidence_, LabelConflict_},
-};
+use abs_str::String as AbsString;
 
 /// 第一遍 DFS 后序列。
 pub(super) fn dfs_postorder_(
@@ -125,45 +123,12 @@ pub(super) fn induced_components_(
     components
 }
 
-/// 边证据。
-pub(super) fn edge_evidence_(edge_: &EdgeData_, nodes_: &[TypeNode_]) -> EdgeEvidence_ {
-    EdgeEvidence_ {
-        source_: nodes_[edge_.src_].full_path_.clone(),
-        target_: nodes_[edge_.dst_].full_path_.clone(),
-        kind_: edge_.kind_.name().to_string(),
-        file_: edge_.sample_file_.clone(),
-        line_: edge_.sample_line_,
-        column_: edge_.sample_column_,
-    }
-}
-
-/// 构造标签冲突条目。
-pub(super) fn conflict_value_(
-    kind_: &str,
-    message_: String,
-    types_: Vec<String>,
-    layers_: Vec<String>,
-    domains_: Vec<String>,
-    clusters_: Vec<String>,
-    evidence_: Vec<EdgeEvidence_>,
-) -> LabelConflict_ {
-    LabelConflict_ {
-        kind_: kind_.to_string(),
-        message_,
-        types_,
-        layers_,
-        domains_,
-        clusters_,
-        evidence_,
-    }
-}
-
 /// 枚举层图中的简单路径。
-pub(super) fn dfs_layer_paths_(
+pub(super) fn dfs_layer_paths_<A: AllocatorClone>(
     current_: &str,
-    adjacency_: &BTreeMap<String, BTreeSet<String>>,
-    path_: &mut Vec<String>,
-    out_: &mut Vec<Vec<String>>,
+    adjacency_: &BTreeMap<AbsString<A>, BTreeSet<AbsString<A>, A>, A>,
+    path_: &mut Vec<AbsString<A>, A>,
+    out_: &mut Vec<Vec<AbsString<A>, A>, A>,
 ) {
     if out_.len() >= 512usize {
         return;
@@ -182,7 +147,7 @@ pub(super) fn dfs_layer_paths_(
             continue;
         }
         path_.push(next.clone());
-        dfs_layer_paths_(next, adjacency_, path_, out_);
+        dfs_layer_paths_(next.as_str(), adjacency_, path_, out_);
         path_.pop();
         if out_.len() >= 512usize {
             return;
@@ -278,6 +243,9 @@ pub(super) fn dfs_entry_paths_(
 }
 
 /// 从当前仓库 Git 历史收集最近若干提交的改动文件集合。
+///
+/// 返回标准 `String` 集合：这是 `git` 子进程输出边界，调用方在构建共变集合时
+/// 再转换为泛型结果使用的 `abs_str::String<A>`。
 pub(super) fn collect_git_cochange_commits_(
     root_: &Path,
     max_commits_: usize,

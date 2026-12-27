@@ -1,6 +1,9 @@
 //! cqb_graph 架构契约检查与违规列表。
 
+use core::alloc::AllocatorClone;
 use std::collections::{BTreeMap, BTreeSet};
+
+use abs_str::String as AbsString;
 
 use crate::{
     algorithms::strongly_connected_,
@@ -9,18 +12,19 @@ use crate::{
     report::{ViolationItem_, violation_item_},
 };
 
-use super::context::GraphView_;
+use super::context::{GraphView_, collect_in_};
 
 /// 按显式契约检查层方向与领域方向，并检测层依赖环。
-pub(super) fn check_contract_(
-    view_: &GraphView_,
-    contract_: &ArchContract_,
-) -> (Vec<Violation_>, Vec<ViolationItem_>) {
+pub(super) fn check_contract_<A: AllocatorClone>(
+    view_: &GraphView_<A>,
+    contract_: &ArchContract_<A>,
+) -> (Vec<Violation_<A>, A>, Vec<ViolationItem_<A>, A>) {
     let nodes_ = view_.nodes_;
     let edges_ = view_.edges_;
     // 显式契约检查。
-    let mut violations: Vec<Violation_> = Vec::new();
-    let mut push_violation_ = |violation: Violation_| {
+    let mut violations: Vec<Violation_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    let mut push_violation_ = |violation: Violation_<A>| {
         violations.push(violation);
     };
     for edge in edges_ {
@@ -42,9 +46,10 @@ pub(super) fn check_contract_(
                 .is_some_and(|allowed| allowed.contains(dst_layer))
         {
             push_violation_(Violation_ {
-                rule_id_: "layer-direction".to_string(),
-                level_: "error".to_string(),
-                message_: format!(
+                rule_id_: view_.text_("layer-direction"),
+                level_: view_.text_("error"),
+                message_: format_in_!(
+                    &view_.alloc_,
                     "层依赖违规：{} 不允许依赖 {}（{} --{}--> {}）",
                     src_layer,
                     dst_layer,
@@ -54,7 +59,7 @@ pub(super) fn check_contract_(
                 ),
                 source_: Some(nodes_[edge.src_].full_path_.clone()),
                 target_: Some(nodes_[edge.dst_].full_path_.clone()),
-                kind_: Some(edge.kind_.name().to_string()),
+                kind_: Some(view_.text_(edge.kind_.name())),
                 file_: Some(edge.sample_file_.clone()),
                 line_: Some(edge.sample_line_),
                 column_: Some(edge.sample_column_),
@@ -72,9 +77,10 @@ pub(super) fn check_contract_(
                     .is_some_and(|allowed| allowed.contains(dst_domain))
             {
                 push_violation_(Violation_ {
-                    rule_id_: "domain-direction".to_string(),
-                    level_: "error".to_string(),
-                    message_: format!(
+                    rule_id_: view_.text_("domain-direction"),
+                    level_: view_.text_("error"),
+                    message_: format_in_!(
+                        &view_.alloc_,
                         "领域依赖违规：{} 不允许依赖 {}（{} --{}--> {}）",
                         src_domain,
                         dst_domain,
@@ -84,7 +90,7 @@ pub(super) fn check_contract_(
                     ),
                     source_: Some(nodes_[edge.src_].full_path_.clone()),
                     target_: Some(nodes_[edge.dst_].full_path_.clone()),
-                    kind_: Some(edge.kind_.name().to_string()),
+                    kind_: Some(view_.text_(edge.kind_.name())),
                     file_: Some(edge.sample_file_.clone()),
                     line_: Some(edge.sample_line_),
                     column_: Some(edge.sample_column_),
@@ -93,8 +99,9 @@ pub(super) fn check_contract_(
         }
     }
     // 层依赖图环检测。
-    let mut layer_names: BTreeSet<String> = BTreeSet::new();
-    let mut layer_edges_all: Vec<(String, String, &EdgeData_)> = Vec::new();
+    let mut layer_names: BTreeSet<AbsString<A>, A> =
+        BTreeSet::new_in(A::clone(&view_.alloc_));
+    let mut layer_edges_all: Vec<(AbsString<A>, AbsString<A>, &EdgeData_<A>)> = Vec::new();
     for edge in edges_ {
         if !is_contract_kind_(edge.kind_)
             || nodes_[edge.src_].external_
@@ -115,17 +122,19 @@ pub(super) fn check_contract_(
         layer_names.insert(dst_layer.clone());
         layer_edges_all.push((src_layer, dst_layer, edge));
     }
-    let layer_names: Vec<String> = layer_names.into_iter().collect();
-    let layer_index: BTreeMap<String, usize> = layer_names
-        .iter()
-        .enumerate()
-        .map(|(index, name)| (name.clone(), index))
-        .collect();
+    let layer_names: Vec<AbsString<A>, A> =
+        collect_in_(&view_.alloc_, layer_names);
+    let mut layer_index: BTreeMap<AbsString<A>, usize, A> =
+        BTreeMap::new_in(A::clone(&view_.alloc_));
+    for (index, name) in layer_names.iter().enumerate() {
+        layer_index.insert(name.clone(), index);
+    }
     let mut layer_directed = vec![Vec::new(); layer_names.len()];
     for (src_layer, dst_layer, _) in &layer_edges_all {
-        if let (Some(&src), Some(&dst)) =
-            (layer_index.get(src_layer), layer_index.get(dst_layer))
-        {
+        if let (Some(&src), Some(&dst)) = (
+            layer_index.get(src_layer.as_str()),
+            layer_index.get(dst_layer.as_str()),
+        ) {
             layer_directed[src].push(dst);
         }
     }
@@ -137,10 +146,11 @@ pub(super) fn check_contract_(
         if scc.len() < 2usize {
             continue;
         }
-        let members: Vec<String> = scc
-            .iter()
-            .map(|&index| layer_names[index].clone())
-            .collect();
+        let mut members: Vec<AbsString<A>, A> =
+            Vec::new_in(A::clone(&view_.alloc_));
+        for &index in &scc {
+            members.push(layer_names[index].clone());
+        }
         let evidence_edge = layer_edges_all
             .iter()
             .find(|(src_layer, dst_layer, _)| {
@@ -148,9 +158,13 @@ pub(super) fn check_contract_(
             })
             .map(|(_, _, edge)| *edge);
         push_violation_(Violation_ {
-            rule_id_: "layer-cycle".to_string(),
-            level_: "error".to_string(),
-            message_: format!("层依赖存在环：{}", members.join(" -> ")),
+            rule_id_: view_.text_("layer-cycle"),
+            level_: view_.text_("error"),
+            message_: format_in_!(
+                &view_.alloc_,
+                "层依赖存在环：{}",
+                members.join(" -> ")
+            ),
             source_: None,
             target_: None,
             kind_: None,
@@ -168,7 +182,10 @@ pub(super) fn check_contract_(
             .then_with(|| left.file_.cmp(&right.file_))
             .then_with(|| left.line_.cmp(&right.line_))
     });
-    let violation_values: Vec<ViolationItem_> =
-        violations.iter().map(violation_item_).collect();
+    let mut violation_values: Vec<ViolationItem_<A>, A> =
+        Vec::new_in(A::clone(&view_.alloc_));
+    for violation in &violations {
+        violation_values.push(violation_item_(violation));
+    }
     (violations, violation_values)
 }

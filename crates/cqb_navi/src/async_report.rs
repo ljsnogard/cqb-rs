@@ -1,6 +1,12 @@
 //! cqb_graph 的异步分析任务客户端：提交、轮询并下载报告。
 
-use std::{alloc::Global, fs, path::Path, time::Duration};
+use core::alloc::{Allocator, AllocatorClone};
+use std::{
+    alloc::Global,
+    fs,
+    path::Path,
+    time::Duration,
+};
 
 use abs_denco::message::{OptionRepr, UnknownPolicy};
 use cqb_core::indexing::ErrorResponse;
@@ -17,27 +23,30 @@ use crate::{
 
 /// 提交分析任务的静态请求体。
 #[derive(Encode)]
-struct AnalysisJobRequest_ {
+struct AnalysisJobRequest_<A: Allocator = Global> {
     #[denco(rename = "revision")]
-    revision_: Option<String>,
+    revision_: Option<abs_str::String<A>>,
     #[denco(rename = "params")]
-    params_: ReportParams_,
+    params_: ReportParams_<A>,
     #[denco(rename = "contract")]
-    contract_: Option<ReportContract_>,
+    contract_: Option<ReportContract_<A>>,
 }
 
 /// 分析任务状态响应的静态视图；未知字段跳过。
 #[derive(Decode)]
-struct JobStatusResponse_ {
+struct JobStatusResponse_<A: Allocator = Global> {
     #[denco(rename = "job_id")]
-    job_id_: String,
+    job_id_: abs_str::String<A>,
     #[denco(rename = "status")]
-    status_: String,
+    status_: abs_str::String<A>,
     #[denco(rename = "error")]
-    error_: Option<String>,
+    error_: Option<abs_str::String<A>>,
 }
 
 /// 从错误响应体提取错误文本。
+///
+/// 错误文本属于网络错误边界，使用 `Global` 解码并返回标准 `String`，不进入泛型
+/// 分析结果。
 pub(super) fn error_message_(body_: &[u8]) -> String {
     cqb_http::wire::decode_json::<ErrorResponse<Global>>(body_, Global)
         .map(|response| response.error.as_str().to_owned())
@@ -65,21 +74,25 @@ async fn fetch_result_(
 }
 
 /// 作为推荐客户端，向 cqb_svr 提交异步分析任务、轮询并下载结果。
-pub(super) async fn run_async_report_(
-    options_: &Options_,
-    params_: &AnalysisParams_,
+pub(super) async fn run_async_report_<A: AllocatorClone>(
+    options_: &Options_<A>,
+    params_: &AnalysisParams_<A>,
     socket_: &Path,
+    alloc_: &A,
 ) -> Result_<()> {
     let Some(report_path) = options_.report_.as_ref() else {
         return Err("--async 需要 --report".into());
     };
     let contract_ = match &options_.contract_ {
-        Some(path) => Some(report_contract_(&load_contract_(Some(path))?)),
+        Some(path) => Some(report_contract_(&load_contract_(
+            Some(path),
+            A::clone(alloc_),
+        )?)),
         None => None,
     };
     let request = AnalysisJobRequest_ {
         revision_: options_.rev_.clone(),
-        params_: params_report_(params_),
+        params_: params_report_(params_, alloc_),
         contract_,
     };
     let body = encode_json_(&request, OptionRepr::Null)?;
@@ -93,10 +106,11 @@ pub(super) async fn run_async_report_(
         )
         .into());
     }
-    let submitted: JobStatusResponse_ = decode_json_(
+    let submitted: JobStatusResponse_<A> = decode_json_(
         &response.body,
         OptionRepr::Null,
         UnknownPolicy::Skip,
+        A::clone(alloc_),
     )
     .map_err(|error| format!("解析分析任务响应失败：{error}"))?;
     if submitted.job_id_.is_empty() {
@@ -131,6 +145,7 @@ pub(super) async fn run_async_report_(
                     &response.body,
                     OptionRepr::Null,
                     UnknownPolicy::Skip,
+                    A::clone(alloc_),
                 )
                 .map_err(|error| format!("解析任务状态失败：{error}"))?;
             }
@@ -193,7 +208,7 @@ mod tests_ {
     fn analysis_request_and_status_are_static_() {
         let request = AnalysisJobRequest_ {
             revision_: None,
-            params_: params_report_(&AnalysisParams_::default()),
+            params_: params_report_(&AnalysisParams_::default(), &Global),
             contract_: None,
         };
         let bytes = encode_json_(&request, OptionRepr::Null)
@@ -207,10 +222,11 @@ mod tests_ {
             br#"{"job_id":"j","status":"running","error":null,"extra":1}"#,
             OptionRepr::Null,
             UnknownPolicy::Skip,
+            Global,
         )
         .expect("状态响应应可解码");
-        assert_eq!(status.job_id_, "j");
-        assert_eq!(status.status_, "running");
+        assert_eq!(status.job_id_.as_str(), "j");
+        assert_eq!(status.status_.as_str(), "running");
         assert_eq!(status.error_, None);
     }
 }

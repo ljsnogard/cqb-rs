@@ -1,10 +1,9 @@
 //! cqb_graph 的符号/关系投影与类型图构建。
 
-use std::{
-    alloc::Global,
-    collections::{BTreeMap, HashMap, HashSet},
-};
+use core::alloc::AllocatorClone;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
         DeclKind, RelationHit, RelationKind, RelationResolution, RelationTarget, SymbolSnapshot,
@@ -24,12 +23,18 @@ pub(super) fn is_type_kind_(kind_: DeclKind) -> bool {
 }
 
 /// 读取符号上的第一个 ArchLabel 用户标签值。
-pub(super) fn arch_tag_(symbol_: &SymbolSnapshot<Global>, label_: ArchLabel) -> Option<String> {
+pub(super) fn arch_tag_<A: AllocatorClone>(
+    symbol_: &SymbolSnapshot<A>,
+    label_: ArchLabel,
+    alloc_: &A,
+) -> Option<AbsString<A>> {
     symbol_.tags.iter().find_map(|tag| {
         if tag.kind == TagKind::User
             && matches!(tag.meta, MetaLabel::Arch(value) if value == label_)
         {
-            tag.label.as_ref().map(|value| value.as_str().to_string())
+            tag.label
+                .as_ref()
+                .map(|value| AbsString::from_str_in(value.as_str(), A::clone(alloc_)))
         } else {
             None
         }
@@ -37,38 +42,43 @@ pub(super) fn arch_tag_(symbol_: &SymbolSnapshot<Global>, label_: ArchLabel) -> 
 }
 
 /// 提取一个标签类别的全部取值（支持 `@ability report, indexing` 这种多值标签）。
-pub(super) fn arch_tags_(symbol_: &SymbolSnapshot<Global>, label_: ArchLabel) -> Vec<String> {
-    symbol_
-        .tags
-        .iter()
-        .filter_map(|tag| {
-            if tag.kind == TagKind::User
-                && matches!(tag.meta, MetaLabel::Arch(value) if value == label_)
-            {
-                tag.label.as_ref().map(|value| value.as_str().to_string())
-            } else {
-                None
-            }
-        })
-        .collect()
+pub(super) fn arch_tags_<A: AllocatorClone>(
+    symbol_: &SymbolSnapshot<A>,
+    label_: ArchLabel,
+    alloc_: &A,
+) -> Vec<AbsString<A>, A> {
+    let mut out = Vec::new_in(A::clone(alloc_));
+    for tag in &symbol_.tags {
+        if tag.kind == TagKind::User
+            && matches!(tag.meta, MetaLabel::Arch(value) if value == label_)
+            && let Some(value) = tag.label.as_ref()
+        {
+            out.push(AbsString::from_str_in(value.as_str(), A::clone(alloc_)));
+        }
+    }
+    out
 }
 
 /// 统计每个 domain 中类型与函数的能力标签出现次数。
-pub(super) fn domain_ability_counts_(
-    symbols_: &[SymbolSnapshot<Global>],
-) -> BTreeMap<String, BTreeMap<String, usize>> {
-    let mut counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+pub(super) fn domain_ability_counts_<A: AllocatorClone>(
+    symbols_: &[SymbolSnapshot<A>],
+    alloc_: &A,
+) -> BTreeMap<AbsString<A>, BTreeMap<AbsString<A>, usize, A>, A> {
+    let mut counts: BTreeMap<AbsString<A>, BTreeMap<AbsString<A>, usize, A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
     for symbol in symbols_ {
         if !(is_type_kind_(symbol.id.kind) || symbol.id.kind == DeclKind::Function) {
             continue;
         }
-        let domains = arch_tags_(symbol, ArchLabel::Domain);
-        let abilities = arch_tags_(symbol, ArchLabel::Ability);
+        let domains = arch_tags_(symbol, ArchLabel::Domain, alloc_);
+        let abilities = arch_tags_(symbol, ArchLabel::Ability, alloc_);
         if domains.is_empty() || abilities.is_empty() {
             continue;
         }
         for domain in domains {
-            let entry = counts.entry(domain).or_default();
+            let entry = counts
+                .entry(domain)
+                .or_insert_with(|| BTreeMap::new_in(A::clone(alloc_)));
             for ability in &abilities {
                 *entry.entry(ability.clone()).or_insert(0usize) += 1usize;
             }
@@ -79,17 +89,17 @@ pub(super) fn domain_ability_counts_(
 
 /// 按“所在 domain 的类型/函数中出现次数最多的 ability”选择主 ability；
 /// 并列时优先类型自身的标签顺序，否则按 ability 名称稳定排序。
-pub(super) fn choose_primary_ability_(
-    counts_: &BTreeMap<String, BTreeMap<String, usize>>,
+pub(super) fn choose_primary_ability_<A: AllocatorClone>(
+    counts_: &BTreeMap<AbsString<A>, BTreeMap<AbsString<A>, usize, A>, A>,
     domain_: Option<&str>,
-    own_: &[String],
-) -> Option<String> {
+    own_: &[AbsString<A>],
+) -> Option<AbsString<A>> {
     if let Some(domain) = domain_
         && let Some(abilities) = counts_.get(domain)
         && !abilities.is_empty()
     {
         let max = abilities.values().copied().max().unwrap_or(0usize);
-        let mut best: Vec<&String> = abilities
+        let mut best: Vec<&AbsString<A>> = abilities
             .iter()
             .filter(|(_, count)| **count == max)
             .map(|(ability, _)| ability)
@@ -105,10 +115,10 @@ pub(super) fn choose_primary_ability_(
 }
 
 /// 通过最长类型全路径前缀把函数/impl/类型映射为所属类型节点。
-pub(super) fn owner_of_(
-    symbol_: &SymbolSnapshot<Global>,
-    type_paths_: &[(String, usize)],
-    type_names_: &HashMap<String, Option<usize>>,
+pub(super) fn owner_of_<A: AllocatorClone>(
+    symbol_: &SymbolSnapshot<A>,
+    type_paths_: &[(AbsString<A>, usize)],
+    type_names_: &BTreeMap<AbsString<A>, Option<usize>, A>,
 ) -> Option<usize> {
     let full = symbol_.full_path.as_str();
     for (path, index) in type_paths_ {
@@ -136,28 +146,32 @@ pub(super) fn owner_of_(
 }
 
 /// 构建类型节点与聚合后的类型级边。
-pub(super) fn build_graph_(
-    symbols_: &[SymbolSnapshot<Global>],
-    relations_: &[RelationHit<Global>],
-) -> (Vec<TypeNode_>, Vec<EdgeData_>, GraphStats_) {
-    let mut nodes = Vec::new();
-    let domain_abilities = domain_ability_counts_(symbols_);
+pub(super) fn build_graph_<A: AllocatorClone>(
+    symbols_: &[SymbolSnapshot<A>],
+    relations_: &[RelationHit<A>],
+    alloc_: &A,
+) -> (Vec<TypeNode_<A>, A>, Vec<EdgeData_<A>, A>, GraphStats_<A>) {
+    let mut nodes: Vec<TypeNode_<A>, A> = Vec::new_in(A::clone(alloc_));
+    let domain_abilities = domain_ability_counts_(symbols_, alloc_);
     for symbol in symbols_
         .iter()
         .filter(|symbol| is_type_kind_(symbol.id.kind))
     {
-        let own_abilities = arch_tags_(symbol, ArchLabel::Ability);
-        let domain = arch_tag_(symbol, ArchLabel::Domain);
+        let own_abilities = arch_tags_(symbol, ArchLabel::Ability, alloc_);
+        let domain = arch_tag_(symbol, ArchLabel::Domain, alloc_);
         let sector_ability =
             choose_primary_ability_(&domain_abilities, domain.as_deref(), &own_abilities);
         nodes.push(TypeNode_ {
-            full_path_: symbol.full_path.as_str().to_string(),
-            name_: symbol.name.as_str().to_string(),
+            full_path_: AbsString::from_str_in(
+                symbol.full_path.as_str(),
+                A::clone(alloc_),
+            ),
+            name_: AbsString::from_str_in(symbol.name.as_str(), A::clone(alloc_)),
             kind_: symbol.id.kind,
             external_: false,
-            file_: symbol.span.file.as_str().to_string(),
+            file_: AbsString::from_str_in(symbol.span.file.as_str(), A::clone(alloc_)),
             public_: matches!(symbol.visibility, Visibility::Public),
-            layer_: arch_tag_(symbol, ArchLabel::Layer),
+            layer_: arch_tag_(symbol, ArchLabel::Layer, alloc_),
             domain_: domain,
             ability_: own_abilities.first().cloned(),
             abilities_: own_abilities,
@@ -167,7 +181,7 @@ pub(super) fn build_graph_(
         });
     }
     nodes.sort_by(|left, right| left.full_path_.cmp(&right.full_path_));
-    let mut type_paths: Vec<(String, usize)> = nodes
+    let mut type_paths: Vec<(AbsString<A>, usize)> = nodes
         .iter()
         .enumerate()
         .map(|(index, node)| (node.full_path_.clone(), index))
@@ -183,7 +197,8 @@ pub(super) fn build_graph_(
     for node in &nodes {
         *name_counts.entry(node.name_.as_str()).or_insert(0usize) += 1;
     }
-    let mut type_names: HashMap<String, Option<usize>> = HashMap::new();
+    let mut type_names: BTreeMap<AbsString<A>, Option<usize>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
     for (index, node) in nodes.iter().enumerate() {
         type_names.insert(
             node.name_.clone(),
@@ -199,22 +214,27 @@ pub(super) fn build_graph_(
             },
         );
     }
-    let mut edge_counts: BTreeMap<(usize, usize, RelationKind), (u64, String, u32)> =
-        BTreeMap::new();
+    let mut edge_counts: BTreeMap<
+        (usize, usize, RelationKind),
+        (u64, AbsString<A>, u32),
+        A,
+    > = BTreeMap::new_in(A::clone(alloc_));
     let mut stats = GraphStats_ {
         total_symbols_: symbols_.len(),
         type_nodes_: nodes.len(),
         relations_fetched_: relations_.len(),
-        ..GraphStats_::default()
+        ..GraphStats_::new_in_(A::clone(alloc_))
     };
-    let mut external_nodes: BTreeMap<String, usize> = BTreeMap::new();
-    let mut seen_external_hits: HashSet<(usize, usize, String, u64, u64)> = HashSet::new();
+    let mut external_nodes: BTreeMap<AbsString<A>, usize, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    let mut seen_external_hits: BTreeSet<(usize, usize, AbsString<A>, u64, u64), A> =
+        BTreeSet::new_in(A::clone(alloc_));
     for hit in relations_ {
         let Some(src) = owner_of_(&hit.source, &type_paths, &type_names) else {
             stats.skipped_source_owner_ += 1;
             *stats
                 .source_skip_kinds_
-                .entry(format!("{:?}", hit.source.id.kind))
+                .entry(format_in_!(alloc_, "{:?}", hit.source.id.kind))
                 .or_insert(0usize) += 1;
             continue;
         };
@@ -222,8 +242,8 @@ pub(super) fn build_graph_(
             RelationTarget::External(crate_name)
                 if hit.relation.resolution == RelationResolution::External =>
             {
-                let name = crate_name.as_str().to_string();
-                let index = if let Some(&index) = external_nodes.get(&name) {
+                let name = AbsString::from_str_in(crate_name.as_str(), A::clone(alloc_));
+                let index = if let Some(&index) = external_nodes.get(name.as_str()) {
                     index
                 } else {
                     let index = nodes.len();
@@ -232,12 +252,12 @@ pub(super) fn build_graph_(
                         name_: name.clone(),
                         kind_: DeclKind::Module,
                         external_: true,
-                        file_: String::new(),
+                        file_: AbsString::new_in(A::clone(alloc_)),
                         public_: false,
                         layer_: None,
                         domain_: None,
                         ability_: None,
-                        abilities_: Vec::new(),
+                        abilities_: Vec::new_in(A::clone(alloc_)),
                         sector_ability_: None,
                         x_: 0.0,
                         y_: 0.0,
@@ -260,7 +280,7 @@ pub(super) fn build_graph_(
                     stats.skipped_target_owner_ += 1;
                     *stats
                         .target_skip_kinds_
-                        .entry(format!("{:?}", target.id.kind))
+                        .entry(format_in_!(alloc_, "{:?}", target.id.kind))
                         .or_insert(0usize) += 1;
                     continue;
                 };
@@ -271,7 +291,10 @@ pub(super) fn build_graph_(
             let key = (
                 src,
                 dst,
-                hit.relation.span.file.as_str().to_string(),
+                AbsString::from_str_in(
+                    hit.relation.span.file.as_str(),
+                    A::clone(alloc_),
+                ),
                 hit.relation.span.range.start,
                 hit.relation.span.range.end,
             );
@@ -284,17 +307,22 @@ pub(super) fn build_graph_(
         }
         let entry = edge_counts
             .entry((src, dst, edge_kind))
-            .or_insert_with(|| (0u64, String::new(), 0u32));
+            .or_insert_with(|| {
+                (0u64, AbsString::new_in(A::clone(alloc_)), 0u32)
+            });
         if entry.0 == 0u64 {
-            entry.1 = hit.relation.span.file.as_str().to_string();
+            entry.1 = AbsString::from_str_in(
+                hit.relation.span.file.as_str(),
+                A::clone(alloc_),
+            );
             entry.2 = hit.relation.span.start.line;
         }
         entry.0 += 1u64;
     }
     stats.external_nodes_ = external_nodes.len();
-    let edges: Vec<EdgeData_> = edge_counts
-        .into_iter()
-        .map(|((src, dst, kind), (count, file, line))| EdgeData_ {
+    let mut edges: Vec<EdgeData_<A>, A> = Vec::new_in(A::clone(alloc_));
+    for ((src, dst, kind), (count, file, line)) in edge_counts {
+        edges.push(EdgeData_ {
             src_: src,
             dst_: dst,
             kind_: kind,
@@ -302,8 +330,8 @@ pub(super) fn build_graph_(
             sample_file_: file,
             sample_line_: line,
             sample_column_: 1u32,
-        })
-        .collect();
+        });
+    }
     stats.edges_aggregated_ = edges.len();
     for edge in &edges {
         stats.mapped_relations_ += edge.count_;

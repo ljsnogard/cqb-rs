@@ -1,9 +1,13 @@
 //! cqb_graph 的声明架构布局：layer 环、ability 扇区与 domain 着色坐标。
 
+use core::alloc::AllocatorClone;
 use std::{
+    alloc::Global,
     collections::BTreeMap,
     f64::consts::PI,
 };
+
+use abs_str::String as AbsString;
 
 use crate::{
     contract::ArchContract_,
@@ -15,11 +19,11 @@ use crate::{
 /// @ability analyze
 /// @domain analysis
 /// @layer analysis_layer
-pub(super) struct ArchRing_ {
+pub(super) struct ArchRing_<A: AllocatorClone = Global> {
     /// 环半径。
     pub(super) radius_: f64,
     /// 该深度包含的 layer 标签列表的可读说明。
-    pub(super) label_: String,
+    pub(super) label_: AbsString<A>,
 }
 
 /// 声明架构布局中的一个 ability 扇区。
@@ -27,9 +31,9 @@ pub(super) struct ArchRing_ {
 /// @ability analyze
 /// @domain analysis
 /// @layer analysis_layer
-pub(super) struct ArchSector_ {
+pub(super) struct ArchSector_<A: AllocatorClone = Global> {
     /// ability 名称。
-    pub(super) label_: String,
+    pub(super) label_: AbsString<A>,
     /// 起始角度（弧度，标准 SVG 坐标系）。
     pub(super) start_: f64,
     /// 结束角度（弧度）。
@@ -43,13 +47,13 @@ pub(super) struct ArchSector_ {
 /// @ability analyze
 /// @domain analysis
 /// @layer analysis_layer
-pub(super) struct ArchitectureLayout_ {
+pub(super) struct ArchitectureLayout_<A: AllocatorClone = Global> {
     /// 每个节点相对图心的坐标。
     pub(super) positions_: Vec<(f64, f64)>,
     /// 由内到外的 layer 环。
-    pub(super) rings_: Vec<ArchRing_>,
+    pub(super) rings_: Vec<ArchRing_<A>, A>,
     /// ability 扇区。
-    pub(super) sectors_: Vec<ArchSector_>,
+    pub(super) sectors_: Vec<ArchSector_<A>, A>,
     /// 无标签/测试/关联类型环半径。
     pub(super) unclassified_radius_: Option<f64>,
     /// 外部 crate 最外环半径。
@@ -59,19 +63,24 @@ pub(super) struct ArchitectureLayout_ {
 }
 
 /// 由契约层依赖 DAG 计算每层的最长路径深度（内层 = 0）。
-pub(super) fn layer_depths_(contract_: &ArchContract_) -> BTreeMap<String, usize> {
-    let mut depths: BTreeMap<String, usize> = contract_
-        .layer_dependencies_
-        .keys()
-        .cloned()
-        .map(|layer| (layer, 0usize))
-        .collect();
+pub(super) fn layer_depths_<A: AllocatorClone>(
+    contract_: &ArchContract_<A>,
+    alloc_: &A,
+) -> BTreeMap<AbsString<A>, usize, A> {
+    let mut depths: BTreeMap<AbsString<A>, usize, A> =
+        BTreeMap::new_in(A::clone(alloc_));
+    for layer in contract_.layer_dependencies_.keys() {
+        depths.insert(layer.clone(), 0usize);
+    }
     let rounds = depths.len().max(1usize);
     for _ in 0..rounds {
         for (layer, dependencies) in &contract_.layer_dependencies_ {
             let mut depth = 0usize;
             for dependency in dependencies {
-                if let Some(dependency_depth) = depths.get(dependency).copied() {
+                if let Some(dependency_depth) = depths
+                    .get(dependency.as_str())
+                    .copied()
+                {
                     depth = depth.max(dependency_depth + 1usize);
                 }
             }
@@ -85,10 +94,11 @@ pub(super) fn layer_depths_(contract_: &ArchContract_) -> BTreeMap<String, usize
 ///
 /// 主 ability 来自 `sector_ability_`（由 domain 内类型/函数多数 ability 计算）；
 /// 无标签测试/关联类型放在独立外环，外部 crate 放在最外环。
-pub(super) fn layout_architecture_(
-    nodes_: &[TypeNode_],
-    contract_: &ArchContract_,
-) -> ArchitectureLayout_ {
+pub(super) fn layout_architecture_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    contract_: &ArchContract_<A>,
+    alloc_: &A,
+) -> ArchitectureLayout_<A> {
     const BASE_RADIUS: f64 = 120.0_f64;
     const RING_STEP: f64 = 160.0_f64;
     const MIN_ARC: f64 = 24.0_f64;
@@ -101,11 +111,12 @@ pub(super) fn layout_architecture_(
         "search",
         "serve",
     ];
-    let layer_depths = layer_depths_(contract_);
+    let layer_depths = layer_depths_(contract_, alloc_);
     let max_depth = layer_depths.values().copied().max().unwrap_or(0usize);
-    let mut sector_of_node: Vec<Option<String>> = vec![None; nodes_.len()];
+    let mut sector_of_node: Vec<Option<AbsString<A>>> = vec![None; nodes_.len()];
     let mut node_depth: Vec<Option<usize>> = vec![None; nodes_.len()];
-    let mut ability_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut ability_counts: BTreeMap<AbsString<A>, usize, A> =
+        BTreeMap::new_in(A::clone(alloc_));
     for (index, node) in nodes_.iter().enumerate() {
         if node.external_ {
             continue;
@@ -113,7 +124,7 @@ pub(super) fn layout_architecture_(
         let Some(layer) = node.layer_.as_ref() else {
             continue;
         };
-        let Some(&depth) = layer_depths.get(layer) else {
+        let Some(&depth) = layer_depths.get(layer.as_str()) else {
             continue;
         };
         let ability = node
@@ -127,11 +138,12 @@ pub(super) fn layout_architecture_(
         sector_of_node[index] = Some(ability.clone());
         *ability_counts.entry(ability).or_insert(0usize) += 1usize;
     }
-    let mut ability_order: Vec<String> = FIXED_ABILITIES
-        .iter()
-        .filter(|ability| ability_counts.contains_key(**ability))
-        .map(|ability| (*ability).to_string())
-        .collect();
+    let mut ability_order: Vec<AbsString<A>, A> = Vec::new_in(A::clone(alloc_));
+    for ability in FIXED_ABILITIES {
+        if ability_counts.contains_key(ability) {
+            ability_order.push(AbsString::from_str_in(ability, A::clone(alloc_)));
+        }
+    }
     for ability in ability_counts.keys() {
         if !ability_order.contains(ability) {
             ability_order.push(ability.clone());
@@ -141,7 +153,7 @@ pub(super) fn layout_architecture_(
         .iter()
         .map(|ability| ability_counts.get(ability).copied().unwrap_or(0usize) as f64 + 2.0)
         .sum();
-    let mut sectors = Vec::new();
+    let mut sectors: Vec<ArchSector_<A>, A> = Vec::new_in(A::clone(alloc_));
     let mut cursor = -std::f64::consts::PI / 2.0;
     if total_weight > 0.0 {
         for ability in &ability_order {
@@ -180,16 +192,24 @@ pub(super) fn layout_architecture_(
         *ring_radius = radius;
         previous = radius;
     }
-    let mut rings = Vec::new();
+    let mut rings: Vec<ArchRing_<A>, A> = Vec::new_in(A::clone(alloc_));
     for (depth, ring_radius) in ring_radii.iter().enumerate() {
-        let layers: Vec<String> = layer_depths
-            .iter()
-            .filter(|(_, value)| **value == depth)
-            .map(|(layer, _)| layer.clone())
-            .collect();
+        let mut layers: Vec<AbsString<A>, A> = Vec::new_in(A::clone(alloc_));
+        for (layer, value) in layer_depths.iter() {
+            if *value == depth {
+                layers.push(layer.clone());
+            }
+        }
+        let mut label_ = format_in_!(alloc_, "L{depth}: ");
+        for (index, layer) in layers.iter().enumerate() {
+            if index > 0usize {
+                label_.push_str(", ");
+            }
+            label_.push_str(layer.as_str());
+        }
         rings.push(ArchRing_ {
             radius_: *ring_radius,
-            label_: format!("L{depth}: {}", layers.join(", ")),
+            label_,
         });
     }
     let mut positions: Vec<(f64, f64)> = vec![(0.0, 0.0); nodes_.len()];

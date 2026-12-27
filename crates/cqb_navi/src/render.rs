@@ -1,10 +1,13 @@
 //! cqb_graph 的 SVG 渲染。
 
+use core::alloc::AllocatorClone;
 use std::{
+    alloc::Global,
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
 };
 
+use abs_str::String as AbsString;
 use cqb_core::indexing::{DeclKind, RelationKind};
 
 use crate::{
@@ -14,13 +17,22 @@ use crate::{
 };
 
 /// XML 文本转义。
-pub(super) fn xml_escape_(text_: &str) -> String {
-    text_
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+pub(super) fn xml_escape_<A: AllocatorClone>(
+    text_: &str,
+    alloc_: &A,
+) -> AbsString<A> {
+    let mut out = AbsString::with_capacity_in(text_.len(), A::clone(alloc_));
+    for ch in text_.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// 关系类型对应的 CSS 类名、显示名与颜色。
@@ -73,21 +85,27 @@ struct Frame_ {
 }
 
 /// 图例数据与颜色映射。
-struct Legend_ {
-    node_rows_: Vec<Vec<(String, String)>>,
-    edge_rows_: Vec<Vec<(String, String)>>,
+struct Legend_<A: AllocatorClone = Global> {
+    node_rows_: Vec<Vec<(AbsString<A>, AbsString<A>), A>, A>,
+    edge_rows_: Vec<Vec<(AbsString<A>, AbsString<A>), A>, A>,
     edge_kinds_: BTreeSet<RelationKind>,
-    tag_colors_: BTreeMap<String, String>,
+    tag_colors_: BTreeMap<AbsString<A>, AbsString<A>, A>,
     height_: f64,
 }
 
 /// 收集节点图例与标签颜色映射。
-fn collect_node_legend_(
-    nodes_: &[TypeNode_],
+fn collect_node_legend_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
     color_by_: ColorBy_,
-) -> (Vec<(String, String)>, BTreeMap<String, String>) {
-    let mut node_legend: Vec<(String, String)> = Vec::new();
-    let mut tag_colors: BTreeMap<String, String> = BTreeMap::new();
+    alloc_: &A,
+) -> (
+    Vec<(AbsString<A>, AbsString<A>), A>,
+    BTreeMap<AbsString<A>, AbsString<A>, A>,
+) {
+    let mut node_legend: Vec<(AbsString<A>, AbsString<A>), A> =
+        Vec::new_in(A::clone(alloc_));
+    let mut tag_colors: BTreeMap<AbsString<A>, AbsString<A>, A> =
+        BTreeMap::new_in(A::clone(alloc_));
     match color_by_ {
         ColorBy_::Kind => {
             for node in nodes_ {
@@ -95,68 +113,96 @@ fn collect_node_legend_(
                     continue;
                 }
                 let (kind, color) = kind_style_(node.kind_);
-                node_legend.push((kind.to_string(), color.to_string()));
+                node_legend.push((
+                    AbsString::from_str_in(kind, A::clone(alloc_)),
+                    AbsString::from_str_in(color, A::clone(alloc_)),
+                ));
             }
             node_legend.sort_by(|left, right| left.0.cmp(&right.0));
             node_legend.dedup_by(|left, right| left.0 == right.0);
         }
         ColorBy_::Layer | ColorBy_::Domain => {
-            let values: BTreeSet<String> = nodes_
-                .iter()
-                .filter_map(|node| match color_by_ {
+            let mut values: BTreeSet<AbsString<A>, A> =
+                BTreeSet::new_in(A::clone(alloc_));
+            for node in nodes_ {
+                let value = match color_by_ {
                     ColorBy_::Layer => node.layer_.clone(),
                     ColorBy_::Domain => node.domain_.clone(),
                     ColorBy_::Kind => None,
-                })
-                .collect();
+                };
+                if let Some(value) = value {
+                    values.insert(value);
+                }
+            }
             for (index, value) in values.into_iter().enumerate() {
-                let color = PALETTE_[index % PALETTE_.len()].to_string();
+                let color = AbsString::from_str_in(
+                    PALETTE_[index % PALETTE_.len()],
+                    A::clone(alloc_),
+                );
                 tag_colors.insert(value.clone(), color.clone());
                 node_legend.push((value, color));
             }
         }
     }
     if nodes_.iter().any(|node| node.external_) {
-        node_legend.push(("external crate".to_string(), "#334155".to_string()));
+        node_legend.push((
+            AbsString::from_str_in("external crate", A::clone(alloc_)),
+            AbsString::from_str_in("#334155", A::clone(alloc_)),
+        ));
     }
     (node_legend, tag_colors)
 }
 
 /// 收集关系边图例与出现的边种类。
-fn collect_edge_legend_(
-    edges_: &[EdgeData_],
-) -> (Vec<(String, String)>, BTreeSet<RelationKind>) {
-    let mut edge_legend: Vec<(String, String)> = Vec::new();
+fn collect_edge_legend_<A: AllocatorClone>(
+    edges_: &[EdgeData_<A>],
+    alloc_: &A,
+) -> (Vec<(AbsString<A>, AbsString<A>), A>, BTreeSet<RelationKind>) {
+    let mut edge_legend: Vec<(AbsString<A>, AbsString<A>), A> =
+        Vec::new_in(A::clone(alloc_));
     let mut edge_kinds: BTreeSet<RelationKind> = BTreeSet::new();
     for edge in edges_ {
         edge_kinds.insert(edge.kind_);
     }
     for kind in &edge_kinds {
         let (_, label, color) = relation_style_(*kind);
-        edge_legend.push((label.to_string(), color.to_string()));
+        edge_legend.push((
+            AbsString::from_str_in(label, A::clone(alloc_)),
+            AbsString::from_str_in(color, A::clone(alloc_)),
+        ));
     }
     (edge_legend, edge_kinds)
 }
 
 /// 把图例项按每行 4 个切分为行。
-fn chunk_rows_(entries_: &[(String, String)]) -> Vec<Vec<(String, String)>> {
-    let mut rows = Vec::new();
+fn chunk_rows_<A: AllocatorClone>(
+    entries_: &[(AbsString<A>, AbsString<A>)],
+    alloc_: &A,
+) -> Vec<Vec<(AbsString<A>, AbsString<A>), A>, A> {
+    let mut rows: Vec<Vec<(AbsString<A>, AbsString<A>), A>, A> =
+        Vec::new_in(A::clone(alloc_));
     for chunk in entries_.chunks(4usize) {
-        rows.push(chunk.to_vec());
+        let mut row: Vec<(AbsString<A>, AbsString<A>), A> =
+            Vec::new_in(A::clone(alloc_));
+        for entry in chunk {
+            row.push(entry.clone());
+        }
+        rows.push(row);
     }
     rows
 }
 
 /// 构造图例数据并计算图例高度。
-fn build_legend_(
-    nodes_: &[TypeNode_],
-    edges_: &[EdgeData_],
+fn build_legend_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
     color_by_: ColorBy_,
-) -> Legend_ {
-    let (node_legend, tag_colors_) = collect_node_legend_(nodes_, color_by_);
-    let (edge_legend, edge_kinds_) = collect_edge_legend_(edges_);
-    let node_rows_ = chunk_rows_(&node_legend);
-    let edge_rows_ = chunk_rows_(&edge_legend);
+    alloc_: &A,
+) -> Legend_<A> {
+    let (node_legend, tag_colors_) = collect_node_legend_(nodes_, color_by_, alloc_);
+    let (edge_legend, edge_kinds_) = collect_edge_legend_(edges_, alloc_);
+    let node_rows_ = chunk_rows_(&node_legend, alloc_);
+    let edge_rows_ = chunk_rows_(&edge_legend, alloc_);
     let mut legend_line_count = 1usize; // title
     legend_line_count += 1 + node_rows_.len();
     legend_line_count += 1 + edge_rows_.len();
@@ -172,7 +218,7 @@ fn build_legend_(
 }
 
 /// 计算画布尺寸与中心点。
-fn build_frame_(layout_: &Layout_, legend_: &Legend_) -> Frame_ {
+fn build_frame_<A: AllocatorClone>(layout_: &Layout_, legend_: &Legend_<A>) -> Frame_ {
     let label_margin = 230.0_f64;
     let chart_radius = (layout_.max_radius_ + label_margin).max(320.0);
     let width_ = (chart_radius * 2.0).max(1050.0);
@@ -191,7 +237,10 @@ fn build_frame_(layout_: &Layout_, legend_: &Legend_) -> Frame_ {
 }
 
 /// 节点在画布坐标系中的位置。
-fn positions_(nodes_: &[TypeNode_], frame_: &Frame_) -> Vec<(f64, f64)> {
+fn positions_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    frame_: &Frame_,
+) -> Vec<(f64, f64)> {
     let mut positions: Vec<(f64, f64)> = Vec::with_capacity(nodes_.len());
     for node in nodes_ {
         positions.push((frame_.center_x_ + node.x_, frame_.center_y_ + node.y_));
@@ -200,7 +249,7 @@ fn positions_(nodes_: &[TypeNode_], frame_: &Frame_) -> Vec<(f64, f64)> {
 }
 
 /// 写入 SVG 开头、样式、背景与标题。
-fn write_svg_open_(svg_: &mut String, frame_: &Frame_) {
+fn write_svg_open_<A: AllocatorClone>(svg_: &mut AbsString<A>, frame_: &Frame_) {
     let width = frame_.width_;
     let height = frame_.height_;
     let center_x = frame_.center_x_;
@@ -231,10 +280,11 @@ fn write_svg_open_(svg_: &mut String, frame_: &Frame_) {
 }
 
 /// 写入节点图例行并返回下一个 y 坐标。
-fn write_legend_node_rows_(
-    svg_: &mut String,
-    rows_: &[Vec<(String, String)>],
+fn write_legend_node_rows_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    rows_: &[Vec<(AbsString<A>, AbsString<A>), A>],
     mut ly_: f64,
+    alloc_: &A,
 ) -> f64 {
     for row in rows_ {
         let mut lx = 32.0_f64;
@@ -248,7 +298,7 @@ fn write_legend_node_rows_(
                 svg_,
                 r##"<text x="{:.1}" y="{ly_:.1}" class="legend">{}</text>"##,
                 lx + 10.0,
-                xml_escape_(label)
+                xml_escape_(label, alloc_)
             );
             lx += 180.0;
         }
@@ -258,10 +308,11 @@ fn write_legend_node_rows_(
 }
 
 /// 写入边图例行并返回下一个 y 坐标。
-fn write_legend_edge_rows_(
-    svg_: &mut String,
-    rows_: &[Vec<(String, String)>],
+fn write_legend_edge_rows_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    rows_: &[Vec<(AbsString<A>, AbsString<A>), A>],
     mut ly_: f64,
+    alloc_: &A,
 ) -> f64 {
     for row in rows_ {
         let mut lx = 32.0_f64;
@@ -278,7 +329,7 @@ fn write_legend_edge_rows_(
                 svg_,
                 r##"<text x="{:.1}" y="{ly_:.1}" class="legend">{}</text>"##,
                 lx + 22.0,
-                xml_escape_(label)
+                xml_escape_(label, alloc_)
             );
             lx += 200.0;
         }
@@ -288,13 +339,14 @@ fn write_legend_edge_rows_(
 }
 
 /// 写入图例背景、统计与颜色说明。
-fn write_legend_(
-    svg_: &mut String,
+fn write_legend_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
     frame_: &Frame_,
-    legend_: &Legend_,
-    stats_: &GraphStats_,
+    legend_: &Legend_<A>,
+    stats_: &GraphStats_<A>,
     layout_: &Layout_,
     color_by_: ColorBy_,
+    alloc_: &A,
 ) {
     let legend_w = (frame_.width_ - 40.0).min(1100.0);
     let _ = writeln!(
@@ -316,8 +368,8 @@ fn write_legend_(
             - stats_.skipped_unresolved_target_,
     );
     ly += 22.0;
-    ly = write_legend_node_rows_(svg_, &legend_.node_rows_, ly);
-    ly = write_legend_edge_rows_(svg_, &legend_.edge_rows_, ly);
+    ly = write_legend_node_rows_(svg_, &legend_.node_rows_, ly, alloc_);
+    ly = write_legend_edge_rows_(svg_, &legend_.edge_rows_, ly, alloc_);
     let _ = writeln!(
         svg_,
         r##"<text x="32" y="{ly:.1}" class="legend">跳过：未解析目标 {u}；无类型归属的源 {s}；无类型归属的目标 {t}；自边 {self_e}；布局根 {root}</text>"##,
@@ -344,7 +396,10 @@ fn write_legend_(
 }
 
 /// 写入关系边箭头 marker 定义。
-fn write_markers_(svg_: &mut String, edge_kinds_: &BTreeSet<RelationKind>) {
+fn write_markers_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    edge_kinds_: &BTreeSet<RelationKind>,
+) {
     let _ = writeln!(svg_, "<defs>");
     for kind in edge_kinds_ {
         let (class, _, color) = relation_style_(*kind);
@@ -357,8 +412,8 @@ fn write_markers_(svg_: &mut String, edge_kinds_: &BTreeSet<RelationKind>) {
 }
 
 /// 写入虚拟 ROOT 到各组件根的连接线。
-fn write_root_links_(
-    svg_: &mut String,
+fn write_root_links_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
     layout_: &Layout_,
     frame_: &Frame_,
     positions_: &[(f64, f64)],
@@ -380,18 +435,20 @@ fn write_root_links_(
 }
 
 /// 写入一条关系边（自环或普通边）。
-fn write_edge_(
-    svg_: &mut String,
-    nodes_: &[TypeNode_],
+fn write_edge_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    nodes_: &[TypeNode_<A>],
     frame_: &Frame_,
     positions_: &[(f64, f64)],
-    edge_: &EdgeData_,
+    edge_: &EdgeData_<A>,
+    alloc_: &A,
 ) {
     let (class, _, color) = relation_style_(edge_.kind_);
     let (x1, y1) = positions_[edge_.src_];
     let (x2, y2) = positions_[edge_.dst_];
     let width = (0.7 + (edge_.count_ as f64).ln_1p() * 0.35).min(2.4);
-    let title = format!(
+    let title = format_in_!(
+        alloc_,
         "{} --{}x{}--> {}",
         nodes_[edge_.src_].full_path_,
         class,
@@ -407,7 +464,7 @@ fn write_edge_(
         let _ = writeln!(
             svg_,
             r##"<g class="edge"><title>{}</title><path d="M {x_a:.1} {y_a:.1} C {:.1} {:.1}, {:.1} {:.1}, {x_b:.1} {y_b:.1}" fill="none" stroke="{color}" stroke-width="{width:.2}" stroke-opacity="0.55" marker-end="url(#arrow-{class})"/></g>"##,
-            xml_escape_(&title),
+            xml_escape_(&title, alloc_),
             x1 + r * 1.8,
             y1 - r * 2.0,
             x1 - r * 1.8,
@@ -430,19 +487,20 @@ fn write_edge_(
     let _ = writeln!(
         svg_,
         r##"<g class="edge"><title>{}</title><path d="M {sx:.1} {sy:.1} L {ex:.1} {ey:.1}" fill="none" stroke="{color}" stroke-width="{width:.2}" stroke-opacity="0.55" marker-end="url(#arrow-{class})"/></g>"##,
-        xml_escape_(&title)
+        xml_escape_(&title, alloc_)
     );
 }
 
 /// 按关系种类与端点排序后写入全部边。
-fn write_edges_(
-    svg_: &mut String,
-    nodes_: &[TypeNode_],
-    edges_: &[EdgeData_],
+fn write_edges_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
     frame_: &Frame_,
     positions_: &[(f64, f64)],
+    alloc_: &A,
 ) {
-    let mut edges_sorted: Vec<&EdgeData_> = edges_.iter().collect();
+    let mut edges_sorted: Vec<&EdgeData_<A>> = edges_.iter().collect();
     edges_sorted.sort_by(|left, right| {
         relation_style_(left.kind_)
             .0
@@ -451,12 +509,12 @@ fn write_edges_(
             .then_with(|| left.dst_.cmp(&right.dst_))
     });
     for edge in edges_sorted {
-        write_edge_(svg_, nodes_, frame_, positions_, edge);
+        write_edge_(svg_, nodes_, frame_, positions_, edge, alloc_);
     }
 }
 
 /// 写入虚拟 ROOT 节点。
-fn write_root_node_(svg_: &mut String, layout_: &Layout_, frame_: &Frame_) {
+fn write_root_node_<A: AllocatorClone>(svg_: &mut AbsString<A>, layout_: &Layout_, frame_: &Frame_) {
     if !layout_.virtual_root_ {
         return;
     }
@@ -471,38 +529,55 @@ fn write_root_node_(svg_: &mut String, layout_: &Layout_, frame_: &Frame_) {
 }
 
 /// 节点填充色。
-fn node_fill_(node_: &TypeNode_, color_by_: ColorBy_, tag_colors_: &BTreeMap<String, String>) -> String {
+fn node_fill_<A: AllocatorClone>(
+    node_: &TypeNode_<A>,
+    color_by_: ColorBy_,
+    tag_colors_: &BTreeMap<AbsString<A>, AbsString<A>, A>,
+    alloc_: &A,
+) -> AbsString<A> {
     if node_.external_ {
-        return "#334155".to_string();
+        return AbsString::from_str_in("#334155", A::clone(alloc_));
     }
     match color_by_ {
-        ColorBy_::Kind => kind_style_(node_.kind_).1.to_string(),
+        ColorBy_::Kind => {
+            AbsString::from_str_in(kind_style_(node_.kind_).1, A::clone(alloc_))
+        }
         ColorBy_::Layer => node_
             .layer_
             .as_ref()
             .and_then(|value| tag_colors_.get(value))
             .cloned()
-            .unwrap_or_else(|| "#94a3b8".to_string()),
+            .unwrap_or_else(|| AbsString::from_str_in("#94a3b8", A::clone(alloc_))),
         ColorBy_::Domain => node_
             .domain_
             .as_ref()
             .and_then(|value| tag_colors_.get(value))
             .cloned()
-            .unwrap_or_else(|| "#94a3b8".to_string()),
+            .unwrap_or_else(|| AbsString::from_str_in("#94a3b8", A::clone(alloc_))),
     }
 }
 
 /// 节点显示标签（过长时截断）。
-fn node_label_(node_: &TypeNode_) -> String {
+fn node_label_<A: AllocatorClone>(node_: &TypeNode_<A>, alloc_: &A) -> AbsString<A> {
     let mut label = node_.name_.clone();
     if label.chars().count() > 28usize {
-        label = label.chars().take(27usize).collect::<String>() + "…";
+        let mut truncated = AbsString::new_in(A::clone(alloc_));
+        for ch in label.chars().take(27usize) {
+            truncated.push(ch);
+        }
+        truncated.push('…');
+        label = truncated;
     }
     label
 }
 
 /// 节点标签相对位置。
-fn node_label_anchor_(node_: &TypeNode_, x_: f64, y_: f64, node_r_: f64) -> (f64, f64, &'static str) {
+fn node_label_anchor_<A: AllocatorClone>(
+    node_: &TypeNode_<A>,
+    x_: f64,
+    y_: f64,
+    node_r_: f64,
+) -> (f64, f64, &'static str) {
     let dx = node_.x_;
     let dy = node_.y_;
     let norm = (dx * dx + dy * dy).sqrt();
@@ -518,8 +593,8 @@ fn node_label_anchor_(node_: &TypeNode_, x_: f64, y_: f64, node_r_: f64) -> (f64
 }
 
 /// 节点 title 文本（路径、种类与 arch 标签）。
-fn node_title_(node_: &TypeNode_) -> String {
-    let mut tags = String::new();
+fn node_title_<A: AllocatorClone>(node_: &TypeNode_<A>, alloc_: &A) -> AbsString<A> {
+    let mut tags = AbsString::new_in(A::clone(alloc_));
     if let Some(layer) = &node_.layer_ {
         let _ = write!(tags, "layer={layer} ");
     }
@@ -530,9 +605,10 @@ fn node_title_(node_: &TypeNode_) -> String {
         let _ = write!(tags, "ability={ability} ");
     }
     if node_.external_ {
-        format!("{}\n外部 crate（遍历终点）", node_.full_path_)
+        format_in_!(alloc_, "{}\n外部 crate（遍历终点）", node_.full_path_)
     } else {
-        format!(
+        format_in_!(
+            alloc_,
             "{}\nkind={:?}\n{}",
             node_.full_path_,
             node_.kind_,
@@ -546,46 +622,47 @@ fn node_title_(node_: &TypeNode_) -> String {
 }
 
 /// 写入全部类型节点与外部 crate 节点。
-fn write_nodes_(
-    svg_: &mut String,
-    nodes_: &[TypeNode_],
+fn write_nodes_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
+    nodes_: &[TypeNode_<A>],
     positions_: &[(f64, f64)],
     frame_: &Frame_,
     color_by_: ColorBy_,
-    tag_colors_: &BTreeMap<String, String>,
+    tag_colors_: &BTreeMap<AbsString<A>, AbsString<A>, A>,
+    alloc_: &A,
 ) {
     let node_r = frame_.node_r_;
     for (index, node_) in nodes_.iter().enumerate() {
         let (x, y) = positions_[index];
-        let fill = node_fill_(node_, color_by_, tag_colors_);
-        let label = node_label_(node_);
+        let fill = node_fill_(node_, color_by_, tag_colors_, alloc_);
+        let label = node_label_(node_, alloc_);
         let (lx, ly, anchor) = node_label_anchor_(node_, x, y, node_r);
-        let title = node_title_(node_);
+        let title = node_title_(node_, alloc_);
         if node_.external_ {
             let _ = writeln!(
                 svg_,
                 r##"<g class="node external-node"><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="2" fill="{fill}" stroke="#ffffff" stroke-width="1.2"/><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
-                xml_escape_(&title),
+                xml_escape_(&title, alloc_),
                 x - node_r,
                 y - node_r,
                 node_r * 2.0,
                 node_r * 2.0,
-                xml_escape_(&label)
+                xml_escape_(&label, alloc_)
             );
             continue;
         }
         let _ = writeln!(
             svg_,
             r##"<g class="node"><title>{}</title><circle cx="{x:.1}" cy="{y:.1}" r="{node_r}" fill="{fill}" stroke="#ffffff" stroke-width="1.2"/><text x="{lx:.1}" y="{ly:.1}" text-anchor="{anchor}" class="label">{}</text></g>"##,
-            xml_escape_(&title),
-            xml_escape_(&label)
+            xml_escape_(&title, alloc_),
+            xml_escape_(&label, alloc_)
         );
     }
 }
 
 /// 写入单组件布局的根类型标记。
-fn write_root_marker_(
-    svg_: &mut String,
+fn write_root_marker_<A: AllocatorClone>(
+    svg_: &mut AbsString<A>,
     layout_: &Layout_,
     frame_: &Frame_,
     positions_: &[(f64, f64)],
@@ -605,26 +682,34 @@ fn write_root_marker_(
 }
 
 /// 构造图并在代码中渲染 SVG。
-pub(super) fn render_svg_(
-    nodes_: &[TypeNode_],
-    edges_: &[EdgeData_],
-    stats_: &GraphStats_,
+pub(super) fn render_svg_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
+    stats_: &GraphStats_<A>,
     layout_: &Layout_,
     color_by_: ColorBy_,
-) -> String {
-    let legend_ = build_legend_(nodes_, edges_, color_by_);
+    alloc_: &A,
+) -> AbsString<A> {
+    let legend_ = build_legend_(nodes_, edges_, color_by_, alloc_);
     let frame_ = build_frame_(layout_, &legend_);
     let positions_ = positions_(nodes_, &frame_);
-    let mut svg = String::new();
+    let mut svg = AbsString::new_in(A::clone(alloc_));
     write_svg_open_(&mut svg, &frame_);
-    write_legend_(&mut svg, &frame_, &legend_, stats_, layout_, color_by_);
+    write_legend_(&mut svg, &frame_, &legend_, stats_, layout_, color_by_, alloc_);
     write_markers_(&mut svg, &legend_.edge_kinds_);
     write_root_links_(&mut svg, layout_, &frame_, &positions_);
-    write_edges_(&mut svg, nodes_, edges_, &frame_, &positions_);
+    write_edges_(&mut svg, nodes_, edges_, &frame_, &positions_, alloc_);
     write_root_node_(&mut svg, layout_, &frame_);
-    write_nodes_(&mut svg, nodes_, &positions_, &frame_, color_by_, &legend_.tag_colors_);
+    write_nodes_(
+        &mut svg,
+        nodes_,
+        &positions_,
+        &frame_,
+        color_by_,
+        &legend_.tag_colors_,
+        alloc_,
+    );
     write_root_marker_(&mut svg, layout_, &frame_, &positions_);
     let _ = writeln!(svg, "</svg>");
     svg
 }
-

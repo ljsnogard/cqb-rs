@@ -1,6 +1,9 @@
 //! cqb_graph 的架构分析主流程。
 
+use core::alloc::AllocatorClone;
 use std::collections::BTreeSet;
+
+use abs_str::String as AbsString;
 
 use crate::{
     contract::{Analysis_, ArchContract_},
@@ -16,7 +19,7 @@ use super::{
     clusters::build_cluster_values_,
     condensation::{CondensationSection_, build_betweenness_, build_condensation_},
     conflicts::build_label_conflicts_,
-    context::GraphView_,
+    context::{GraphView_, map_global_},
     contract_check::check_contract_,
     drift::build_cluster_drift_,
     dsm::{DsmSection_, build_dsm_},
@@ -26,14 +29,15 @@ use super::{
 };
 
 /// 执行架构分析并生成 JSON 报告（不含顶层 schema/summary/contract）。
-pub(crate) fn analyze_graph_(
-    nodes_: &[TypeNode_],
-    edges_: &[EdgeData_],
-    params_: &AnalysisParams_,
-    contract_: &ArchContract_,
-    cochange_commits_: &[BTreeSet<String>],
-) -> Analysis_ {
-    let view = GraphView_::new_(nodes_, edges_);
+pub(crate) fn analyze_graph_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
+    params_: &AnalysisParams_<A>,
+    contract_: &ArchContract_<A>,
+    cochange_commits_: &[BTreeSet<AbsString<A>, A>],
+    alloc_: &A,
+) -> Analysis_<A> {
+    let view = GraphView_::new_(nodes_, edges_, A::clone(alloc_));
     let prepared = prepare_graph_(&view, params_, cochange_commits_);
     let weighted_pair_count = prepared.weighted_pair_count_;
     let cochange_pairs = prepared.cochange_pairs_.clone();
@@ -75,7 +79,8 @@ pub(crate) fn analyze_graph_(
 
     let edge_betweenness_values = build_betweenness_(&view, &prepared);
 
-    let (entry_flow_values, entry_ability_values) = build_entry_flows_(&view, &prepared, params_);
+    let (entry_flow_values, entry_ability_values) =
+        build_entry_flows_(&view, &prepared, params_);
 
     let (cluster_drift, suggested_domain) = build_cluster_drift_(&view, &prepared);
 
@@ -84,17 +89,17 @@ pub(crate) fn analyze_graph_(
         domain_candidates_: domain_candidates,
         sccs_: scc_values,
         community_: CommunityReport_ {
-            algorithm_: cluster_name_(params_.cluster_).to_string(),
+            algorithm_: view.text_(cluster_name_(params_.cluster_)),
             modularity_: modularity,
             seed_: params_.seed_,
             resolution_: params_.resolution_,
             min_cluster_size_: params_.min_cluster_size_ as u64,
             hub_threshold_: params_.hub_threshold_,
-            weights_: params_.weights_.clone(),
+            weights_: map_global_(&params_.weights_),
             weighted_edges_: weighted_pair_count as u64,
         },
         similarity_: SimilarityReport_ {
-            metric_: "jaccard+adamic_adar".to_string(),
+            metric_: view.text_("jaccard+adamic_adar"),
             top_: similarity_values,
         },
         condensation_: CondensationReport_ {
@@ -114,12 +119,12 @@ pub(crate) fn analyze_graph_(
         cluster_drift_: cluster_drift,
         suggested_domain_: suggested_domain,
         dsm_: DsmReport_ {
-            unit_: "type".to_string(),
+            unit_: view.text_("type"),
             nodes_: sorted_paths,
             edges_: dsm_edge_values,
         },
         dsm_clusters_: DsmClustersReport_ {
-            unit_: "cluster".to_string(),
+            unit_: view.text_("cluster"),
             nodes_: cluster_ids.clone(),
             matrix_: matrix,
             edges_: cluster_edge_values,

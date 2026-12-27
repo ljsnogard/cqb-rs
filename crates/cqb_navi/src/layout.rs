@@ -1,5 +1,6 @@
 //! cqb_graph 的径向布局与声明架构布局。
 
+use core::alloc::AllocatorClone;
 use std::{
     collections::{HashSet, VecDeque},
     f64::consts::PI,
@@ -47,7 +48,11 @@ pub(super) fn assign_angles_(
 }
 
 /// 计算径向树布局：根/组件角区间、深度、半径与节点位置。
-pub(super) fn layout_radial_(nodes_: &[TypeNode_], edges_: &[EdgeData_], stats_: &mut GraphStats_) -> Layout_ {
+pub(super) fn layout_radial_<A: AllocatorClone>(
+    nodes_: &[TypeNode_<A>],
+    edges_: &[EdgeData_<A>],
+    stats_: &mut GraphStats_<A>,
+) -> Layout_ {
     let n = nodes_.len();
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); n];
     for edge in edges_ {

@@ -4,6 +4,8 @@
 //! 校验、归一化为 `cqb_core::indexing::QuerySpec`。字段白名单、取值校验与 schema
 //! 输出也集中在这里，`cqb_svr` 与 `cqb` 小工具共享同一套规则。
 
+#![feature(allocator_ext)]
+
 extern crate alloc;
 
 mod adapter;
@@ -15,5 +17,6 @@ pub use adapter::{
 };
 pub use error::QueryError;
 pub use schema::{
-    FIELDS, FieldSpec, field_names, fields, schema_json, schema_json_pretty, schema_text,
+    FIELDS, FieldSpec, field_names, field_names_in, fields, schema_json, schema_json_in,
+    schema_json_pretty, schema_json_pretty_in, schema_text, schema_text_in,
 };

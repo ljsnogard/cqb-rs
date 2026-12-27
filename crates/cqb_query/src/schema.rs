@@ -1,9 +1,16 @@
 //! 查询字段 schema：供 `cqb schema --json` 与 `--help` 输出。
 
+use core::alloc::{Allocator, AllocatorClone};
+use std::{
+    alloc::Global,
+    fmt::Write as _,
+};
+
 use abs_denco::{
     driver::sync::XtWriteEncode,
     message::TrEncode,
 };
+use abs_str::String as AbsString;
 use denco_macro::Encode;
 use json_denco::message::{JsonEncoder, JsonFormatConfig};
 
@@ -236,26 +243,33 @@ pub fn fields() -> &'static [FieldSpec] {
     FIELDS
 }
 
+/// 使用给定 allocator 返回全部字段名。
+pub fn field_names_in<A: AllocatorClone>(allocator: A) -> Vec<&'static str, A> {
+    let mut names = Vec::with_capacity_in(FIELDS.len(), allocator);
+    names.extend(FIELDS.iter().map(|field| field.name));
+    names
+}
+
 /// 返回全部字段名。
-pub fn field_names() -> Vec<&'static str> {
-    FIELDS.iter().map(|field| field.name).collect()
+pub fn field_names() -> Vec<&'static str, Global> {
+    field_names_in(Global)
 }
 
 /// schema JSON 中一个字段的固定结构。
 #[derive(Encode)]
-struct FieldSpecJson_<'a> {
+struct FieldSpecJson_<'a, A: Allocator = Global> {
     name: &'a str,
     description: &'a str,
-    values: Vec<&'a str>,
-    examples: Vec<&'a str>,
+    values: Vec<&'a str, A>,
+    examples: Vec<&'a str, A>,
     relation: bool,
 }
 
 /// schema JSON 的固定顶层结构。
 #[derive(Encode)]
-struct SchemaJson_<'a> {
+struct SchemaJson_<'a, A: Allocator = Global> {
     syntax: SchemaSyntaxJson_<'a>,
-    fields: Vec<FieldSpecJson_<'a>>,
+    fields: Vec<FieldSpecJson_<'a, A>, A>,
 }
 
 /// schema JSON 的语法说明字段。
@@ -269,8 +283,28 @@ struct SchemaSyntaxJson_<'a> {
     prefix: &'a str,
 }
 
+/// 把静态字符串切片复制进给定 allocator 的 `Vec`。
+fn str_slice_in_<'a, A: AllocatorClone>(
+    items: &[&'a str],
+    allocator: &A,
+) -> Vec<&'a str, A> {
+    let mut out = Vec::with_capacity_in(items.len(), A::clone(allocator));
+    out.extend(items.iter().copied());
+    out
+}
+
 /// 构造 schema 的固定静态结构。
-fn schema_value_() -> SchemaJson_<'static> {
+fn schema_value_<A: AllocatorClone>(allocator: &A) -> SchemaJson_<'static, A> {
+    let mut fields = Vec::with_capacity_in(FIELDS.len(), A::clone(allocator));
+    for field in FIELDS {
+        fields.push(FieldSpecJson_ {
+            name: field.name,
+            description: field.description,
+            values: str_slice_in_(field.values, allocator),
+            examples: str_slice_in_(field.examples, allocator),
+            relation: field.relation,
+        });
+    }
     SchemaJson_ {
         syntax: SchemaSyntaxJson_ {
             and: "空白或 AND",
@@ -280,48 +314,57 @@ fn schema_value_() -> SchemaJson_<'static> {
             quote: "含空格或特殊字符的值需要加引号",
             prefix: "词尾 * 表示前缀匹配（引号内外均可）",
         },
-        fields: FIELDS
-            .iter()
-            .map(|field| FieldSpecJson_ {
-                name: field.name,
-                description: field.description,
-                values: field.values.to_vec(),
-                examples: field.examples.to_vec(),
-                relation: field.relation,
-            })
-            .collect(),
+        fields,
     }
 }
 
-/// 用 `json_denco` 把 schema 编码为紧凑 JSON。
-fn encode_schema_() -> Result<Vec<u8>, String> {
-    let value = schema_value_();
+/// 用 `json_denco` 把 schema 编码为紧凑 JSON 文本。
+///
+/// 编码缓冲使用 `json_denco` 的 `Vec<u8>` 汇聚边界，结果再复制进给定 allocator。
+fn encode_schema_<A: AllocatorClone>(
+    allocator: &A,
+) -> Result<AbsString<A>, String> {
+    let value = schema_value_(allocator);
     let config = JsonFormatConfig::compact_default();
     let generator = value.encoder_with_ctx(config.message);
     let mut encoder = JsonEncoder::new(generator, config);
     let mut out = Vec::new();
     let mut window = [0u8; 8192usize];
-    out.encode::<SchemaJson_<'static>, _>(&mut encoder, &mut window)
+    out.encode::<SchemaJson_<'static, A>, _>(&mut encoder, &mut window)
         .map_err(|error| format!("编码查询 schema 失败：{error}"))?;
-    Ok(out)
+    let text = core::str::from_utf8(&out)
+        .map_err(|error| format!("查询 schema 不是合法 UTF-8：{error}"))?;
+    Ok(AbsString::from_str_in(text, A::clone(allocator)))
+}
+
+/// 以紧凑 JSON 输出字段 schema 到给定 allocator。
+pub fn schema_json_in<A: AllocatorClone>(allocator: A) -> AbsString<A> {
+    encode_schema_(&allocator)
+        .unwrap_or_else(|_| AbsString::from_str_in("{}", allocator))
 }
 
 /// 以紧凑 JSON 输出字段 schema。
-pub fn schema_json() -> String {
-    encode_schema_()
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_else(|| "{}".to_owned())
+pub fn schema_json() -> AbsString<Global> {
+    schema_json_in(Global)
+}
+
+/// 以格式化 JSON 输出字段 schema 到给定 allocator。
+pub fn schema_json_pretty_in<A: AllocatorClone>(allocator: A) -> AbsString<A> {
+    let compact = schema_json_in(A::clone(&allocator));
+    pretty_json_(compact.as_str(), allocator)
 }
 
 /// 以格式化 JSON 输出字段 schema。
-pub fn schema_json_pretty() -> String {
-    pretty_json_(&schema_json())
+pub fn schema_json_pretty() -> AbsString<Global> {
+    schema_json_pretty_in(Global)
 }
 
 /// 给紧凑 JSON 插入换行与缩进；只处理结构空白，字符串内容原样保留。
-fn pretty_json_(compact: &str) -> String {
-    let mut out = String::new();
+fn pretty_json_<A: AllocatorClone>(
+    compact: &str,
+    allocator: A,
+) -> AbsString<A> {
+    let mut out = AbsString::new_in(allocator);
     let mut indent = 0usize;
     let mut in_string = false;
     let mut escaped = false;
@@ -352,19 +395,25 @@ fn pretty_json_(compact: &str) -> String {
                 } else {
                     indent += 1usize;
                     out.push('\n');
-                    out.push_str(&"  ".repeat(indent));
+                    for _ in 0usize..indent {
+                        out.push_str("  ");
+                    }
                 }
             }
             '}' | ']' => {
                 indent = indent.saturating_sub(1usize);
                 out.push('\n');
-                out.push_str(&"  ".repeat(indent));
+                for _ in 0usize..indent {
+                    out.push_str("  ");
+                }
                 out.push(ch);
             }
             ',' => {
                 out.push(',');
                 out.push('\n');
-                out.push_str(&"  ".repeat(indent));
+                for _ in 0usize..indent {
+                    out.push_str("  ");
+                }
             }
             ':' => {
                 out.push(':');
@@ -376,22 +425,41 @@ fn pretty_json_(compact: &str) -> String {
     out
 }
 
-/// 以人类可读文本输出字段 schema，供 `cqb schema --help` 使用。
-pub fn schema_text() -> String {
-    let mut out = String::new();
+/// 以人类可读文本输出字段 schema 到给定 allocator，供 `cqb schema --help` 使用。
+pub fn schema_text_in<A: AllocatorClone>(allocator: A) -> AbsString<A> {
+    let mut out = AbsString::new_in(allocator);
     out.push_str(
         "语法：空白/AND、OR、-/NOT、括号分组、字段:值。含空格或 :: 等特殊字符的值请加引号；引号内的词尾 * 同样按前缀匹配。\n\n",
     );
     for field in FIELDS {
-        out.push_str(&format!("{}: {}\n", field.name, field.description));
+        let _ = writeln!(out, "{}: {}", field.name, field.description);
         if !field.values.is_empty() {
-            out.push_str(&format!("  取值：{}\n", field.values.join(", ")));
+            out.push_str("  取值：");
+            for (index, value) in field.values.iter().enumerate() {
+                if index > 0usize {
+                    out.push_str(", ");
+                }
+                out.push_str(value);
+            }
+            out.push('\n');
         }
         if !field.examples.is_empty() {
-            out.push_str(&format!("  示例：{}\n", field.examples.join("  ")));
+            out.push_str("  示例：");
+            for (index, example) in field.examples.iter().enumerate() {
+                if index > 0usize {
+                    out.push_str("  ");
+                }
+                out.push_str(example);
+            }
+            out.push('\n');
         }
     }
     out
+}
+
+/// 以人类可读文本输出字段 schema，供 `cqb schema --help` 使用。
+pub fn schema_text() -> AbsString<Global> {
+    schema_text_in(Global)
 }
 
 #[cfg(test)]

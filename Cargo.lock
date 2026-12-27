@@ -1094,6 +1094,7 @@ version = "0.1.0"
 dependencies = [
  "abs_denco",
  "abs_str",
+ "bumplist_alloc",
  "cqb_core",
  "denco_macro",
  "json_denco",

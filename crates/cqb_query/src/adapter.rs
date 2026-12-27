@@ -1,7 +1,7 @@
 //! 把 `tantivy-query-grammar` 的 AST 适配为 [`QuerySpec`]。
 
-use alloc::{alloc::Global, vec::Vec};
-use core::alloc::Allocator;
+use alloc::{alloc::Global, fmt, vec::Vec};
+use core::alloc::AllocatorClone;
 
 use abs_str::String as AbsString;
 use cqb_core::{
@@ -23,32 +23,36 @@ use crate::{
 /// 把查询文本解析为类型化 [`QuerySpec`]。
 ///
 /// 使用全局 allocator；需要自定义 allocator 时使用 [`parse_query_with`]。
-pub fn parse_query(text: &str) -> Result<QuerySpec<Global>, QueryError> {
+pub fn parse_query(text: &str) -> Result<QuerySpec<Global>, QueryError<Global>> {
     parse_query_with(text, Global)
 }
 
 /// 使用给定 allocator 把查询文本解析为类型化 [`QuerySpec`]。
-pub fn parse_query_with<A: Allocator + Clone>(
+pub fn parse_query_with<A: AllocatorClone>(
     text: &str,
     alloc: A,
-) -> Result<QuerySpec<A>, QueryError> {
+) -> Result<QuerySpec<A>, QueryError<A>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Err(QueryError::new("查询为空"));
+        return Err(QueryError::new_in("查询为空", alloc));
     }
     let ast = match parse_tantivy_query(trimmed) {
         Ok(ast) => ast,
         Err(_) => {
             let (_, errors) = parse_query_lenient(trimmed);
-            let mut error = QueryError::new("查询语法错误");
+            let mut error = QueryError::new_in("查询语法错误", A::clone(&alloc));
             if let Some(first) = errors.first() {
                 error = error
                     .with_position(first.pos)
-                    .with_candidates(core::iter::once(first.message.clone()));
+                    .with_candidates(core::iter::once(AbsString::from_str_in(
+                        &first.message,
+                        A::clone(&alloc),
+                    )));
             }
             return Err(error);
         }
     };
+    let allocator = A::clone(&alloc);
     let mut adapter = Adapter_ {
         nodes_: Vec::new_in(A::clone(&alloc)),
         alloc_: alloc,
@@ -56,18 +60,20 @@ pub fn parse_query_with<A: Allocator + Clone>(
     };
     let root = adapter.convert_ast_(&ast)?;
     let Some(root) = root else {
-        return Err(QueryError::new("查询除了 rev 之外还需要至少一个条件"));
+        return Err(QueryError::new_in(
+            "查询除了 rev 之外还需要至少一个条件",
+            allocator,
+        ));
     };
     let spec = QuerySpec {
         nodes: adapter.nodes_,
         root,
-        revision: adapter
-            .revision_
-            .map(|revision| AbsString::from_str_in(&revision, adapter.alloc_.clone())),
+        revision: adapter.revision_,
         limit: None,
         offset: None,
     };
-    spec.validate().map_err(QueryError::new)?;
+    spec.validate()
+        .map_err(|message| QueryError::new_in(message, allocator))?;
     Ok(spec)
 }
 
@@ -76,20 +82,47 @@ pub fn parse_query_with<A: Allocator + Clone>(
 /// @ability search
 /// @domain query
 /// @layer query_layer
-struct Adapter_<A: Allocator> {
+struct Adapter_<A: AllocatorClone> {
     /// 已构建的节点表。
     nodes_: Vec<QueryExpr<A>, A>,
     /// 结果分配器。
     alloc_: A,
     /// 提取出的目标版本。
-    revision_: Option<String>,
+    revision_: Option<AbsString<A>>,
 }
 
-impl<A: Allocator + Clone> Adapter_<A> {
+impl<A: AllocatorClone> Adapter_<A> {
+    /// 构造使用同一 allocator 的错误。
+    fn error_(&self, message: &str) -> QueryError<A> {
+        QueryError::new_in(message, A::clone(&self.alloc_))
+    }
+
+    /// 用格式化文本构造使用同一 allocator 的错误。
+    fn format_error_(&self, args_: fmt::Arguments<'_>) -> QueryError<A> {
+        let text = fmt::format(args_);
+        self.error_(&text)
+    }
+
+    /// 把候选文本复制进同一 allocator。
+    fn candidates_<I, S>(&self, items_: I) -> Vec<AbsString<A>, A>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut out = Vec::new_in(A::clone(&self.alloc_));
+        for item in items_ {
+            out.push(AbsString::from_str_in(
+                item.as_ref(),
+                A::clone(&self.alloc_),
+            ));
+        }
+        out
+    }
+
     /// 追加一个节点并返回其下标。
-    fn push_(&mut self, node: QueryExpr<A>) -> Result<u32, QueryError> {
+    fn push_(&mut self, node: QueryExpr<A>) -> Result<u32, QueryError<A>> {
         let index = u32::try_from(self.nodes_.len())
-            .map_err(|_| QueryError::new("查询表达式节点过多"))?;
+            .map_err(|_| self.error_("查询表达式节点过多"))?;
         self.nodes_.push(node);
         Ok(index)
     }
@@ -103,7 +136,7 @@ impl<A: Allocator + Clone> Adapter_<A> {
     fn and_(
         &mut self,
         mut children: Vec<u32, A>,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         match children.len() {
             0usize => Ok(None),
             1usize => Ok(children.pop()),
@@ -114,7 +147,7 @@ impl<A: Allocator + Clone> Adapter_<A> {
     }
 
     /// 构造 OR 节点；只有一个子节点时直接返回该子节点。
-    fn or_(&mut self, mut children: Vec<u32, A>) -> Result<Option<u32>, QueryError> {
+    fn or_(&mut self, mut children: Vec<u32, A>) -> Result<Option<u32>, QueryError<A>> {
         match children.len() {
             0usize => Ok(None),
             1usize => Ok(children.pop()),
@@ -129,7 +162,7 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         left: Option<u32>,
         right: Option<u32>,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         match (left, right) {
             (None, right) => Ok(right),
             (left, None) => Ok(left),
@@ -143,11 +176,9 @@ impl<A: Allocator + Clone> Adapter_<A> {
     }
 
     /// 转换 grammar AST；返回 `None` 表示该分支只包含 `rev`。
-    fn convert_ast_(&mut self, ast: &UserInputAst) -> Result<Option<u32>, QueryError> {
+    fn convert_ast_(&mut self, ast: &UserInputAst) -> Result<Option<u32>, QueryError<A>> {
         match ast {
-            UserInputAst::Boost(_, _) => Err(QueryError::new(
-                "不支持 boost（^）查询扩展",
-            )),
+            UserInputAst::Boost(_, _) => Err(self.error_("不支持 boost（^）查询扩展")),
             UserInputAst::Leaf(leaf) => self.convert_leaf_(leaf),
             UserInputAst::Clause(clauses) => {
                 let mut required = Vec::new_in(A::clone(&self.alloc_));
@@ -183,11 +214,11 @@ impl<A: Allocator + Clone> Adapter_<A> {
     }
 
     /// 转换叶子节点。
-    fn convert_leaf_(&mut self, leaf: &UserInputLeaf) -> Result<Option<u32>, QueryError> {
+    fn convert_leaf_(&mut self, leaf: &UserInputLeaf) -> Result<Option<u32>, QueryError<A>> {
         match leaf {
             UserInputLeaf::Literal(literal) => {
                 if literal.slop > 0u32 {
-                    return Err(QueryError::new(
+                    return Err(self.error_(
                         "不支持短语 slop/模糊匹配（~）",
                     ));
                 }
@@ -204,19 +235,19 @@ impl<A: Allocator + Clone> Adapter_<A> {
                     Some(field_name) => self.convert_field_(field_name, literal),
                 }
             }
-            UserInputLeaf::All => Err(QueryError::new("不支持通配符 *")),
+            UserInputLeaf::All => Err(self.error_("不支持通配符 *")),
             UserInputLeaf::Range {
                 ..
-            } => Err(QueryError::new("不支持 range 查询扩展（[.. TO ..]）")),
+            } => Err(self.error_("不支持 range 查询扩展（[.. TO ..]）")),
             UserInputLeaf::Set {
                 ..
-            } => Err(QueryError::new("不支持 IN/集合查询扩展")),
+            } => Err(self.error_("不支持 IN/集合查询扩展")),
             UserInputLeaf::Exists {
                 ..
-            } => Err(QueryError::new("不支持 exists 查询扩展")),
+            } => Err(self.error_("不支持 exists 查询扩展")),
             UserInputLeaf::Regex {
                 ..
-            } => Err(QueryError::new("不支持正则查询扩展（/.../）")),
+            } => Err(self.error_("不支持正则查询扩展（/.../）")),
         }
     }
 
@@ -225,27 +256,28 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         field_name: &str,
         literal: &tantivy_query_grammar::UserInputLiteral,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         let (raw_value, prefix) = split_prefix_(literal);
         let value = raw_value.trim();
         if field_name == "rev" {
             return self.convert_rev_(value, prefix);
         }
         let Some(field) = QueryField::parse_name(field_name) else {
-            let mut candidates = crate::schema::field_names()
-                .into_iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>();
-            candidates.push("rev".to_string());
-            return Err(QueryError::new(format!(
-                "未知查询字段：{field_name}"
-            ))
-            .with_candidates(candidates));
+            let mut candidates = self.candidates_(
+                crate::schema::FIELDS.iter().map(|field| field.name),
+            );
+            candidates.push(AbsString::from_str_in(
+                "rev",
+                A::clone(&self.alloc_),
+            ));
+            return Err(self
+                .format_error_(format_args!("未知查询字段：{field_name}"))
+                .with_candidates(candidates));
         };
         if value.is_empty() {
-            return Err(QueryError::new(format!(
-                "字段 {field_name} 缺少取值"
-            )));
+            return Err(
+                self.format_error_(format_args!("字段 {field_name} 缺少取值"))
+            );
         }
         match field {
             QueryField::Kind => self.convert_kind_(value, prefix),
@@ -262,22 +294,24 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         if prefix {
-            return Err(QueryError::new("rev 字段不支持前缀匹配"));
+            return Err(self.error_("rev 字段不支持前缀匹配"));
         }
         if !is_valid_revision_(value) {
-            return Err(QueryError::new(
-                "rev 需要提交号（十六进制）或 cidb 版本号 v<编号>",
-            )
-            .with_candidates(core::iter::once("<commit>".to_string())));
+            return Err(self
+                .error_("rev 需要提交号（十六进制）或 cidb 版本号 v<编号>")
+                .with_candidates(self.candidates_(core::iter::once("<commit>"))));
         }
         if let Some(existing) = &self.revision_
-            && existing != value
+            && existing.as_str() != value
         {
-            return Err(QueryError::new("查询只能指定一个 rev 值"));
+            return Err(self.error_("查询只能指定一个 rev 值"));
         }
-        self.revision_ = Some(value.to_string());
+        self.revision_ = Some(AbsString::from_str_in(
+            value,
+            A::clone(&self.alloc_),
+        ));
         Ok(None)
     }
 
@@ -286,14 +320,15 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         if prefix {
-            return Err(QueryError::new("kind 字段不支持前缀匹配"));
+            return Err(self.error_("kind 字段不支持前缀匹配"));
         }
         let Some(kind) = DeclKind::parse_name(value) else {
             let spec = field_spec_("kind");
-            return Err(QueryError::new(format!("未知符号种类：{value}"))
-                .with_candidates(spec.values.iter().map(|value| value.to_string())));
+            return Err(self
+                .format_error_(format_args!("未知符号种类：{value}"))
+                .with_candidates(self.candidates_(spec.values.iter().copied())));
         };
         let index = self.push_(QueryExpr::Field {
             field: QueryField::Kind,
@@ -308,14 +343,15 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         if prefix {
-            return Err(QueryError::new("tag 字段不支持前缀匹配"));
+            return Err(self.error_("tag 字段不支持前缀匹配"));
         }
         let Some(filter) = parse_tag_filter(value) else {
             let spec = field_spec_("tag");
-            return Err(QueryError::new(format!("非法标签：{value}"))
-                .with_candidates(spec.examples.iter().map(|value| value.to_string())));
+            return Err(self
+                .format_error_(format_args!("非法标签：{value}"))
+                .with_candidates(self.candidates_(spec.examples.iter().copied())));
         };
         let mut canonical = self.string_("@");
         canonical.push_str(filter.meta.meta_tag_name());
@@ -336,14 +372,15 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         if prefix {
-            return Err(QueryError::new("resolution 字段不支持前缀匹配"));
+            return Err(self.error_("resolution 字段不支持前缀匹配"));
         }
         let Some(resolution) = RelationResolution::parse_name(value) else {
             let spec = field_spec_("resolution");
-            return Err(QueryError::new(format!("未知关系解析状态：{value}"))
-                .with_candidates(spec.values.iter().map(|value| value.to_string())));
+            return Err(self
+                .format_error_(format_args!("未知关系解析状态：{value}"))
+                .with_candidates(self.candidates_(spec.values.iter().copied())));
         };
         let index = self.push_(QueryExpr::Field {
             field: QueryField::Resolution,
@@ -358,16 +395,17 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         if prefix {
-            return Err(QueryError::new("external 字段不支持前缀匹配"));
+            return Err(self.error_("external 字段不支持前缀匹配"));
         }
         if !matches!(value, "true" | "false") {
             let spec = field_spec_("external");
-            return Err(
-                QueryError::new(format!("external 字段只接受 true/false：{value}"))
-                    .with_candidates(spec.values.iter().map(|value| value.to_string())),
-            );
+            return Err(self
+                .format_error_(format_args!(
+                    "external 字段只接受 true/false：{value}"
+                ))
+                .with_candidates(self.candidates_(spec.values.iter().copied())));
         }
         let index = self.push_(QueryExpr::Field {
             field: QueryField::External,
@@ -382,14 +420,15 @@ impl<A: Allocator + Clone> Adapter_<A> {
         &mut self,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         if prefix {
-            return Err(QueryError::new("relation-kind 字段不支持前缀匹配"));
+            return Err(self.error_("relation-kind 字段不支持前缀匹配"));
         }
         let Some(kind) = RelationKind::parse_name(value) else {
             let spec = field_spec_("relation-kind");
-            return Err(QueryError::new(format!("未知关系种类：{value}"))
-                .with_candidates(spec.values.iter().map(|value| value.to_string())));
+            return Err(self
+                .format_error_(format_args!("未知关系种类：{value}"))
+                .with_candidates(self.candidates_(spec.values.iter().copied())));
         };
         let index = self.push_(QueryExpr::Field {
             field: QueryField::RelationKind,
@@ -405,7 +444,7 @@ impl<A: Allocator + Clone> Adapter_<A> {
         field: QueryField,
         value: &str,
         prefix: bool,
-    ) -> Result<Option<u32>, QueryError> {
+    ) -> Result<Option<u32>, QueryError<A>> {
         let index = self.push_(QueryExpr::Field {
             field,
             value: self.string_(value),
@@ -690,5 +729,29 @@ mod tests_ {
             spec.root_expr(),
             Some(QueryExpr::Text { value, prefix: true, .. }) if value.as_str() == "foo"
         ));
+    }
+
+
+    /// 测试目标：查询解析与 schema 输出可使用 `BumpListAlloc` 作为 allocator。
+    /// Test goal: query parsing and schema output accept `BumpListAlloc` as the allocator.
+    ///
+    /// - 手段：用 `BumpListAlloc::new(PageSize::P64K)` 调用 `parse_query_with` 与
+    ///   `schema_json_in`。
+    /// - 判定：解析得到预期节点数，schema 仍包含字段定义，说明自定义 allocator 贯穿类型。
+    /// - Method: call `parse_query_with` and `schema_json_in` with
+    ///   `BumpListAlloc::new(PageSize::P64K)`.
+    /// - Verdict: parsing yields the expected node count and the schema still contains field
+    ///   definitions, proving the custom allocator flows through the types.
+    #[test]
+    fn query_allocates_with_bump_list_alloc_() {
+        use bumplist_alloc::{BumpListAlloc, PageSize};
+
+        let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+        let spec = parse_query_with("kind:fn name:show", alloc.clone())
+            .expect("查询应解析成功");
+        assert!(spec.validate().is_ok());
+        assert!(spec.nodes.len() >= 2usize);
+        let schema = crate::schema::schema_json_in(alloc);
+        assert!(schema.as_str().contains("\"name\":\"kind\""));
     }
 }

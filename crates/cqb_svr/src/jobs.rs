@@ -255,7 +255,7 @@ mod tests_ {
             revision_: Some(AbsString::from_str_in("v1", Global)),
             version_id_: 3u64,
             params_hash_: AbsString::from_str_in("hash", Global),
-            algorithm_version_: AbsString::from_str_in("cqb-analysis/1", Global),
+            algorithm_version_: AbsString::from_str_in("cqb-analysis/2", Global),
             cached_: true,
             error_: None,
             created_at_: 1u64,

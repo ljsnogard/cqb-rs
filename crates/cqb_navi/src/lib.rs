@@ -63,7 +63,7 @@ fn architecture_report_(
 ) -> ArchitectureReport_ {
     ArchitectureReport_ {
         schema_: "cqb-architecture-report/v2".to_string(),
-        algorithm_version_: "cqb-analysis/1".to_string(),
+        algorithm_version_: "cqb-analysis/2".to_string(),
         cluster_algorithm_: cluster_name_(params_.cluster_).to_string(),
         revision_,
         seed_: params_.seed_,
@@ -308,7 +308,6 @@ fn run_gui_(args: Vec<String>) -> ExitCode {
 
 #[cfg(test)]
 mod tests_ {
-    use serde_json::json;
     use super::*;
 
     use std::{alloc::Global, collections::BTreeMap};
@@ -325,7 +324,7 @@ mod tests_ {
         architecture_layout::layer_depths_,
         graph_build::choose_primary_ability_,
         options::ColorBy_,
-        params::{AnalysisParams_, ClusterBy_, parse_params_},
+        params::{AnalysisParams_, ClusterBy_, parse_params_bytes_},
         render::{relation_style_, xml_escape_},
     };
 
@@ -825,7 +824,7 @@ mod tests_ {
             ]
         );
         assert_eq!(full["schema"], "cqb-architecture-report/v2");
-        assert_eq!(full["algorithm_version"], "cqb-analysis/1");
+        assert_eq!(full["algorithm_version"], "cqb-analysis/2");
         assert_eq!(full["cluster_algorithm"], "scc");
         assert!(full["revision"].is_null());
         assert!(full["cochange_error"].is_null());
@@ -976,21 +975,21 @@ mod tests_ {
             louvain_report["community"]["weights"]["type_contains"],
             7.0
         );
-        let parsed = parse_params_(&json!({
-            "cluster": "leiden",
-            "seed": 9,
-            "resolution": 1.5,
-            "entry_symbols": ["demo::A"],
-            "weights": {"type_contains": 5.0}
-        }))
+        let parsed = parse_params_bytes_(
+            br#"{
+                "cluster": "leiden",
+                "seed": 9,
+                "resolution": 1.5,
+                "entry_symbols": ["demo::A"],
+                "weights": {"type_contains": 5.0}
+            }"#,
+        )
         .expect("合法参数应解析成功");
         assert_eq!(parsed.cluster_, ClusterBy_::Leiden);
         assert_eq!(parsed.seed_, 9u64);
-        assert!(parse_params_(&json!({"cluster": "nope"})).is_err());
-        assert!(parse_params_(&json!({"resolution": 0})).is_err());
-        assert!(
-            parse_params_(&json!({"weights": {"not_a_kind": 1.0}})).is_err()
-        );
+        assert!(parse_params_bytes_(br#"{"cluster": "nope"}"#).is_err());
+        assert!(parse_params_bytes_(br#"{"resolution": 0}"#).is_err());
+        assert!(parse_params_bytes_(br#"{"weights": {"not_a_kind": 1.0}}"#).is_err());
     }
 
     /// 测试目标：主 ability 取 domain 内类型/函数支持度最高者，并列时保持标签顺序，

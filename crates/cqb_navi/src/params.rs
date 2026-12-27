@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use abs_denco::message::{OptionRepr, UnknownPolicy};
 use cqb_core::indexing::RelationKind;
-use serde_json::{Value, json};
+use denco_macro::Decode;
 
-use crate::report::ReportParams_;
+use crate::report::{ReportParams_, decode_json_};
 
 /// 簇/聚类算法。
 ///
@@ -127,114 +128,98 @@ pub(super) fn cluster_name_(cluster_: ClusterBy_) -> &'static str {
     }
 }
 
-/// 解析 JSON 形式的分析参数；未提供的字段使用默认值。
-pub(super) fn parse_params_(value_: &Value) -> std::result::Result<AnalysisParams_, String> {
+/// JSON 参数文件中的可选字段；未提供的字段保留默认值。
+#[derive(Decode)]
+struct ParamsFile_ {
+    #[denco(rename = "cluster")]
+    cluster_: Option<String>,
+    #[denco(rename = "seed")]
+    seed_: Option<u64>,
+    #[denco(rename = "resolution")]
+    resolution_: Option<f64>,
+    #[denco(rename = "min_cluster_size")]
+    min_cluster_size_: Option<u64>,
+    #[denco(rename = "hub_threshold")]
+    hub_threshold_: Option<f64>,
+    #[denco(rename = "weights")]
+    weights_: Option<BTreeMap<String, f64>>,
+    #[denco(rename = "similarity_top_n")]
+    similarity_top_n_: Option<u64>,
+    #[denco(rename = "entry_symbols")]
+    entry_symbols_: Option<Vec<String>>,
+    #[denco(rename = "max_paths")]
+    max_paths_: Option<u64>,
+    #[denco(rename = "max_path_length")]
+    max_path_length_: Option<u64>,
+    #[denco(rename = "cochange_commits")]
+    cochange_commits_: Option<u64>,
+    #[denco(rename = "cochange_weight")]
+    cochange_weight_: Option<f64>,
+}
+
+/// 解析分析参数 JSON 字节；未知字段跳过。
+pub(super) fn parse_params_bytes_(bytes_: &[u8]) -> Result<AnalysisParams_, String> {
+    let file: ParamsFile_ =
+        decode_json_(bytes_, OptionRepr::Absent, UnknownPolicy::Skip)?;
+    parse_params_file_(file)
+}
+
+/// 把参数文件字段应用到默认参数并校验取值。
+fn parse_params_file_(file_: ParamsFile_) -> Result<AnalysisParams_, String> {
     let mut params = AnalysisParams_::default();
-    let Some(object) = value_.as_object() else {
-        return Err("params 必须是 JSON 对象".to_string());
-    };
-    if let Some(value) = object.get("cluster") {
-        let Some(name) = value.as_str() else {
-            return Err("params.cluster 必须是字符串".to_string());
-        };
-        params.cluster_ = cluster_by_name_(name)?;
+    if let Some(name) = file_.cluster_ {
+        params.cluster_ = cluster_by_name_(&name)?;
     }
-    if let Some(value) = object.get("seed") {
-        params.seed_ = value
-            .as_u64()
-            .ok_or_else(|| "params.seed 必须是非负整数".to_string())?;
+    if let Some(seed) = file_.seed_ {
+        params.seed_ = seed;
     }
-    if let Some(value) = object.get("resolution") {
-        let resolution = value
-            .as_f64()
-            .ok_or_else(|| "params.resolution 必须是数字".to_string())?;
+    if let Some(resolution) = file_.resolution_ {
         if !resolution.is_finite() || resolution <= 0.0 {
             return Err("params.resolution 必须大于 0".to_string());
         }
         params.resolution_ = resolution;
     }
-    if let Some(value) = object.get("min_cluster_size") {
-        params.min_cluster_size_ = usize::try_from(
-            value
-                .as_u64()
-                .ok_or_else(|| "params.min_cluster_size 必须是非负整数".to_string())?,
-        )
-        .map_err(|_| "params.min_cluster_size 过大".to_string())?;
+    if let Some(size) = file_.min_cluster_size_ {
+        params.min_cluster_size_ = usize::try_from(size)
+            .map_err(|_| "params.min_cluster_size 过大".to_string())?;
     }
-    if let Some(value) = object.get("hub_threshold") {
-        let threshold = value
-            .as_f64()
-            .ok_or_else(|| "params.hub_threshold 必须是数字".to_string())?;
+    if let Some(threshold) = file_.hub_threshold_ {
         if threshold < 0.0 {
             return Err("params.hub_threshold 不能为负".to_string());
         }
         params.hub_threshold_ = threshold;
     }
-    if let Some(value) = object.get("weights") {
-        let Some(weights) = value.as_object() else {
-            return Err("params.weights 必须是对象".to_string());
-        };
+    if let Some(weights) = file_.weights_ {
         for (name, weight) in weights {
-            if RelationKind::parse_name(name).is_none() {
+            if RelationKind::parse_name(&name).is_none() {
                 return Err(format!("params.weights 包含未知关系种类：{name}"));
             }
-            let weight = weight
-                .as_f64()
-                .ok_or_else(|| format!("params.weights.{name} 必须是数字"))?;
             if weight < 0.0 {
                 return Err(format!("params.weights.{name} 不能为负"));
             }
-            params.weights_.insert(name.clone(), weight);
+            params.weights_.insert(name, weight);
         }
     }
-    if let Some(value) = object.get("similarity_top_n") {
-        params.similarity_top_n_ = usize::try_from(
-            value
-                .as_u64()
-                .ok_or_else(|| "params.similarity_top_n 必须是非负整数".to_string())?,
-        )
-        .map_err(|_| "params.similarity_top_n 过大".to_string())?;
+    if let Some(top_n) = file_.similarity_top_n_ {
+        params.similarity_top_n_ = usize::try_from(top_n)
+            .map_err(|_| "params.similarity_top_n 过大".to_string())?;
     }
-    if let Some(value) = object.get("entry_symbols") {
-        let Some(array) = value.as_array() else {
-            return Err("params.entry_symbols 必须是字符串数组".to_string());
-        };
-        params.entry_symbols_.clear();
-        for item in array {
-            let Some(symbol) = item.as_str() else {
-                return Err("params.entry_symbols 必须是字符串数组".to_string());
-            };
-            params.entry_symbols_.push(symbol.to_string());
-        }
+    if let Some(symbols) = file_.entry_symbols_ {
+        params.entry_symbols_ = symbols;
     }
-    if let Some(value) = object.get("max_paths") {
-        params.max_paths_ = usize::try_from(
-            value
-                .as_u64()
-                .ok_or_else(|| "params.max_paths 必须是非负整数".to_string())?,
-        )
-        .map_err(|_| "params.max_paths 过大".to_string())?;
+    if let Some(max_paths) = file_.max_paths_ {
+        params.max_paths_ = usize::try_from(max_paths)
+            .map_err(|_| "params.max_paths 过大".to_string())?;
     }
-    if let Some(value) = object.get("max_path_length") {
-        params.max_path_length_ = usize::try_from(
-            value
-                .as_u64()
-                .ok_or_else(|| "params.max_path_length 必须是非负整数".to_string())?,
-        )
-        .map_err(|_| "params.max_path_length 过大".to_string())?;
+    if let Some(max_length) = file_.max_path_length_ {
+        params.max_path_length_ = usize::try_from(max_length)
+            .map_err(|_| "params.max_path_length 过大".to_string())?;
     }
-    if let Some(value) = object.get("cochange_commits") {
-        params.cochange_commits_ = usize::try_from(
-            value
-                .as_u64()
-                .ok_or_else(|| "params.cochange_commits 必须是非负整数".to_string())?,
-        )
-        .map_err(|_| "params.cochange_commits 过大".to_string())?;
+    if let Some(commits) = file_.cochange_commits_ {
+        params.cochange_commits_ = usize::try_from(commits)
+            .map_err(|_| "params.cochange_commits 过大".to_string())?;
     }
-    if let Some(value) = object.get("cochange_weight") {
-        let weight = value
-            .as_f64()
-            .ok_or_else(|| "params.cochange_weight 必须是数字".to_string())?;
+    if let Some(weight) = file_.cochange_weight_ {
         if weight < 0.0 {
             return Err("params.cochange_weight 不能为负".to_string());
         }
@@ -243,48 +228,38 @@ pub(super) fn parse_params_(value_: &Value) -> std::result::Result<AnalysisParam
     Ok(params)
 }
 
-/// 把分析参数转换为 JSON 值（用于报告与异步任务请求）。
-pub(super) fn params_value_(params_: &AnalysisParams_) -> Value {
-    json!({
-        "cluster": cluster_name_(params_.cluster_),
-        "seed": params_.seed_,
-        "resolution": params_.resolution_,
-        "min_cluster_size": params_.min_cluster_size_,
-        "hub_threshold": params_.hub_threshold_,
-        "weights": params_.weights_,
-        "similarity_top_n": params_.similarity_top_n_,
-        "entry_symbols": params_.entry_symbols_,
-        "max_paths": params_.max_paths_,
-        "max_path_length": params_.max_path_length_,
-        "cochange_commits": params_.cochange_commits_,
-        "cochange_weight": params_.cochange_weight_,
-    })
-}
-
 #[cfg(test)]
 mod tests_ {
     use super::*;
 
-    /// 测试目标：参数转 JSON 时包含聚类、seed 与权重等字段。
-    /// Test goal: converting parameters to JSON includes cluster, seed and weights.
+    /// 测试目标：参数报告结构包含聚类、seed 与权重，且未知字段的参数文件可解析。
+    /// Test goal: the report parameter structure includes cluster, seed and weights, and a
+    /// parameter file with unknown fields parses.
     ///
-    /// - 手段：构造 `AnalysisParams_` 并调用 `params_value_`。
-    /// - 判定：`cluster` 为 `leiden`、`seed` 为 7、`hub_threshold` 与默认权重正确。
-    /// - Method: build `AnalysisParams_` and call `params_value_`.
-    /// - Verdict: `cluster` is `leiden`, `seed` is 7, and `hub_threshold` and default weights
-    ///   are correct.
+    /// - 手段：构造 `AnalysisParams_` 调用 `params_report_`，并解析含未知字段的 JSON 字节。
+    /// - 判定：报告字段符合输入；未知字段被跳过且已知字段生效。
+    /// - Method: build `AnalysisParams_` and call `params_report_`, then parse JSON bytes with
+    ///   an unknown field.
+    /// - Verdict: report fields match the input; the unknown field is skipped and known fields
+    ///   take effect.
     #[test]
-    fn params_value_serializes_fields_() {
+    fn params_report_and_decode_round_trip_() {
         let mut params = AnalysisParams_ {
             cluster_: ClusterBy_::Leiden,
             seed_: 7u64,
             ..AnalysisParams_::default()
         };
         params.weights_.insert("type_contains".to_string(), 9.0);
-        let value = params_value_(&params);
-        assert_eq!(value["cluster"], "leiden");
-        assert_eq!(value["seed"], 7);
-        assert_eq!(value["hub_threshold"], 20.0);
-        assert_eq!(value["weights"]["type_contains"], 9.0);
+        let value = params_report_(&params);
+        assert_eq!(value.cluster_, "leiden");
+        assert_eq!(value.seed_, 7);
+        assert_eq!(value.hub_threshold_, 20.0);
+        assert_eq!(value.weights_["type_contains"], 9.0);
+        let parsed = parse_params_bytes_(
+            br#"{"cluster":"leiden","seed":9,"unknown_field":true}"#,
+        )
+        .expect("未知字段应被跳过");
+        assert_eq!(parsed.cluster_, ClusterBy_::Leiden);
+        assert_eq!(parsed.seed_, 9);
     }
 }

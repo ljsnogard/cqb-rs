@@ -36,7 +36,7 @@ use crate::{
 const K_DB_FILE: &str = "cidb.db";
 
 /// 分析算法与报告版本。
-const K_ALGORITHM_VERSION: &str = "cqb-analysis/1";
+const K_ALGORITHM_VERSION: &str = "cqb-analysis/2";
 
 /// cqb_svr 常驻状态使用的 arena 分配器：大页承接超页请求，free-list 采用最满页优先。
 type ServerAlloc = BumpListAlloc<BigPage<MostFullFirst>>;

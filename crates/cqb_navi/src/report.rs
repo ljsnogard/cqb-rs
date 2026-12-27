@@ -6,16 +6,20 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    alloc::Global,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use abs_denco::{
-    driver::sync::XtWriteEncode,
+    driver::sync::{XtReadDecode, XtWriteEncode},
     message::{
-        DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, TrEncode, UnknownPolicy,
+        DecodeCtx, DuplicatePolicy, MessageConfig, OptionRepr, OrderPolicy, TrDecode, TrEncode,
+        UnknownPolicy,
     },
 };
 use denco_macro::Encode;
-use json_denco::message::{JsonEncoder, JsonFormatConfig};
+use json_denco::message::{JsonDecoder, JsonEncoder, JsonFormatConfig};
 use serde_json::Value;
 
 use crate::contract::Violation_;
@@ -797,7 +801,7 @@ fn json_config_(option_repr_: OptionRepr, unknown_: UnknownPolicy) -> JsonFormat
 }
 
 /// 把静态类型值编码为紧凑 JSON 字节。
-fn encode_json_<T: TrEncode>(
+pub(crate) fn encode_json_<T: TrEncode>(
     value_: &T,
     option_repr_: OptionRepr,
 ) -> Result<Vec<u8>, String> {
@@ -809,6 +813,25 @@ fn encode_json_<T: TrEncode>(
     out.encode::<T, _>(&mut encoder, &mut window)
         .map_err(|error| format!("编码报告 JSON 失败：{error}"))?;
     Ok(out)
+}
+
+/// 把 JSON 字节解码为静态类型；调用方可选未知字段与 `Option` 表示策略。
+pub(crate) fn decode_json_<T>(
+    bytes_: &[u8],
+    option_repr_: OptionRepr,
+    unknown_: UnknownPolicy,
+) -> Result<T, String>
+where
+    T: TrDecode<Alloc = Global>,
+{
+    let config = json_config_(option_repr_, unknown_);
+    let parser = T::decoder_with_ctx(DecodeCtx::value(config.message, Global));
+    let decoder = JsonDecoder::new(parser, config);
+    let mut cursor = bytes_;
+    let mut window = [0u8; 8192usize];
+    cursor
+        .decode(decoder, &mut window)
+        .map_err(|error| format!("解码 JSON 失败：{error}"))
 }
 
 /// 把紧凑 JSON 字节解析为 `serde_json::Value`。

@@ -6,12 +6,13 @@ use std::{
     path::PathBuf,
 };
 
+use abs_denco::message::{OptionRepr, UnknownPolicy};
 use cqb_core::indexing::RelationKind;
-use serde_json::Value;
+use denco_macro::Decode;
 
 use crate::{
-    params::{AnalysisParams_, ClusterBy_, parse_params_},
-    report::AnalysisSections_,
+    params::{AnalysisParams_, ClusterBy_, parse_params_bytes_},
+    report::{AnalysisSections_, ReportContract_, decode_json_},
 };
 
 /// 判断关系种类是否参与架构结构分析。
@@ -121,56 +122,59 @@ pub(super) fn default_contract_() -> ArchContract_ {
     }
 }
 
-/// 读取契约 JSON 中的依赖映射。
-pub(super) fn contract_map_(
-    value_: &Value,
-    keys_: &[&str],
-    name_: &str,
-) -> std::result::Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let mut found: Option<&Value> = None;
-    for key in keys_ {
-        if let Some(value) = value_.get(*key) {
-            found = Some(value);
-            break;
-        }
+/// 把契约转换为报告/任务请求使用的 JSON 结构。
+pub(super) fn report_contract_(contract_: &ArchContract_) -> ReportContract_ {
+    ReportContract_ {
+        layer_dependencies_: contract_.layer_dependencies_.clone(),
+        domain_dependencies_: contract_.domain_dependencies_.clone(),
     }
-    let Some(found) = found else {
-        return Ok(BTreeMap::new());
-    };
-    let Some(object) = found.as_object() else {
-        return Err(format!("契约字段 {name_} 必须是对象"));
-    };
-    let mut out = BTreeMap::new();
-    for (key, targets) in object {
-        let Some(array) = targets.as_array() else {
-            return Err(format!("契约字段 {name_}.{key} 必须是字符串数组"));
-        };
-        let mut set = BTreeSet::new();
-        for target in array {
-            let Some(target) = target.as_str() else {
-                return Err(format!("契约字段 {name_}.{key} 必须是字符串数组"));
-            };
-            set.insert(target.to_string());
-        }
-        out.insert(key.clone(), set);
-    }
-    Ok(out)
 }
 
-/// 从 JSON 值构造契约。
-pub(super) fn contract_from_value_(value_: &Value) -> std::result::Result<ArchContract_, String> {
-    Ok(ArchContract_ {
-        layer_dependencies_: contract_map_(
-            value_,
-            &["layer_dependencies", "layers"],
-            "layer_dependencies",
-        )?,
-        domain_dependencies_: contract_map_(
-            value_,
-            &["domain_dependencies", "domains"],
-            "domain_dependencies",
-        )?,
-    })
+/// 契约 JSON 文件的可选字段。
+#[derive(Decode)]
+struct ContractFile_ {
+    #[denco(rename = "layer_dependencies")]
+    layer_dependencies_: Option<BTreeMap<String, Vec<String>>>,
+    #[denco(rename = "layers")]
+    layers_: Option<BTreeMap<String, Vec<String>>>,
+    #[denco(rename = "domain_dependencies")]
+    domain_dependencies_: Option<BTreeMap<String, Vec<String>>>,
+    #[denco(rename = "domains")]
+    domains_: Option<BTreeMap<String, Vec<String>>>,
+}
+
+/// 把契约文件映射转换为集合形式；规范字段优先于别名。
+fn contract_map_from_file_(
+    canonical_: Option<BTreeMap<String, Vec<String>>>,
+    alias_: Option<BTreeMap<String, Vec<String>>>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    canonical_
+        .or(alias_)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, targets)| (key, targets.into_iter().collect()))
+        .collect()
+}
+
+/// 从已解码的契约文件构造契约。
+fn contract_from_file_(file_: ContractFile_) -> ArchContract_ {
+    ArchContract_ {
+        layer_dependencies_: contract_map_from_file_(
+            file_.layer_dependencies_,
+            file_.layers_,
+        ),
+        domain_dependencies_: contract_map_from_file_(
+            file_.domain_dependencies_,
+            file_.domains_,
+        ),
+    }
+}
+
+/// 解析契约 JSON 字节；未知字段跳过。
+fn decode_contract_(bytes_: &[u8]) -> std::result::Result<ArchContract_, String> {
+    let file: ContractFile_ =
+        decode_json_(bytes_, OptionRepr::Absent, UnknownPolicy::Skip)?;
+    Ok(contract_from_file_(file))
 }
 
 /// 加载契约文件；未指定时使用内置默认契约。
@@ -180,11 +184,10 @@ pub(super) fn load_contract_(
     let Some(path) = path_ else {
         return Ok(default_contract_());
     };
-    let text = fs::read_to_string(path)
+    let bytes = fs::read(path)
         .map_err(|error| format!("读取契约 {} 失败：{error}", path.display()))?;
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("解析契约 {} 失败：{error}", path.display()))?;
-    contract_from_value_(&value)
+    decode_contract_(&bytes)
+        .map_err(|error| format!("解析契约 {} 失败：{error}", path.display()))
 }
 
 /// 加载分析参数文件；未指定时使用默认参数。
@@ -194,11 +197,10 @@ pub(super) fn load_params_(
 ) -> std::result::Result<AnalysisParams_, String> {
     let mut params = match path_ {
         Some(path) => {
-            let text = fs::read_to_string(path)
+            let bytes = fs::read(path)
                 .map_err(|error| format!("读取参数 {} 失败：{error}", path.display()))?;
-            let value: Value = serde_json::from_str(&text)
-                .map_err(|error| format!("解析参数 {} 失败：{error}", path.display()))?;
-            parse_params_(&value)?
+            parse_params_bytes_(&bytes)
+                .map_err(|error| format!("解析参数 {} 失败：{error}", path.display()))?
         }
         None => AnalysisParams_::default(),
     };
@@ -261,14 +263,10 @@ mod tests_ {
         let bad = temp_json_("bad", r#"{"layers":[]}"#);
         assert!(load_contract_(Some(&bad)).is_err());
         let _ = fs::remove_file(bad);
-        let invalid = contract_from_value_(&serde_json::json!({"layers":{"a":1}}));
+        let invalid = decode_contract_(br#"{"layers":{"a":1}}"#);
         assert!(invalid.is_err());
-        let map = contract_map_(
-            &serde_json::json!({"layers":{"a":["b"]}}),
-            &["layers"],
-            "layer_dependencies",
-        )
-        .expect("映射应解析成功");
-        assert!(map.contains_key("a"));
+        let map = decode_contract_(br#"{"layers":{"a":["b"]}}"#)
+            .expect("映射应解析成功");
+        assert!(map.layer_dependencies_.contains_key("a"));
     }
 }

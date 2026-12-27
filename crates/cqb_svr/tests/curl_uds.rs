@@ -1450,7 +1450,7 @@ fn analysis_jobs_over_uds_() {
         .to_string();
     assert_eq!(submitted["status"], "queued");
     assert_eq!(submitted["cached"], false);
-    assert_eq!(submitted["algorithm_version"], "cqb-analysis/1");
+    assert_eq!(submitted["algorithm_version"], "cqb-analysis/2");
 
     let mut current = submitted;
     for _ in 0..300usize {

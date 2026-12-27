@@ -1,27 +1,47 @@
 //! cqb_graph 的异步分析任务客户端：提交、轮询并下载报告。
 
-use std::{fs, path::Path, time::Duration};
+use std::{alloc::Global, fs, path::Path, time::Duration};
 
+use abs_denco::message::{OptionRepr, UnknownPolicy};
+use cqb_core::indexing::ErrorResponse;
 use cqb_http::client::UdsClient;
-use serde_json::{Value, json};
+use denco_macro::{Decode, Encode};
 
 use crate::{
     Result_,
+    contract::{load_contract_, report_contract_},
     options::{Options_, ReportFormat_},
-    params::{AnalysisParams_, params_value_},
+    params::{AnalysisParams_, params_report_},
+    report::{ReportContract_, ReportParams_, decode_json_, encode_json_},
 };
+
+/// 提交分析任务的静态请求体。
+#[derive(Encode)]
+struct AnalysisJobRequest_ {
+    #[denco(rename = "revision")]
+    revision_: Option<String>,
+    #[denco(rename = "params")]
+    params_: ReportParams_,
+    #[denco(rename = "contract")]
+    contract_: Option<ReportContract_>,
+}
+
+/// 分析任务状态响应的静态视图；未知字段跳过。
+#[derive(Decode)]
+struct JobStatusResponse_ {
+    #[denco(rename = "job_id")]
+    job_id_: String,
+    #[denco(rename = "status")]
+    status_: String,
+    #[denco(rename = "error")]
+    error_: Option<String>,
+}
 
 /// 从错误响应体提取错误文本。
 pub(super) fn error_message_(body_: &[u8]) -> String {
-    serde_json::from_slice::<Value>(body_)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|error| error.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| String::from_utf8_lossy(body_).to_string())
+    cqb_http::wire::decode_json::<ErrorResponse<Global>>(body_, Global)
+        .map(|response| response.error.as_str().to_owned())
+        .unwrap_or_else(|_| String::from_utf8_lossy(body_).to_string())
 }
 
 /// 读取已完成任务的结果 JSON/SARIF 字节。
@@ -53,22 +73,16 @@ pub(super) async fn run_async_report_(
     let Some(report_path) = options_.report_.as_ref() else {
         return Err("--async 需要 --report".into());
     };
-    let contract_value = if let Some(path) = &options_.contract_ {
-        let text = fs::read_to_string(path)
-            .map_err(|error| format!("读取契约 {} 失败：{error}", path.display()))?;
-        Some(
-            serde_json::from_str::<Value>(&text)
-                .map_err(|error| format!("解析契约 {} 失败：{error}", path.display()))?,
-        )
-    } else {
-        None
+    let contract_ = match &options_.contract_ {
+        Some(path) => Some(report_contract_(&load_contract_(Some(path))?)),
+        None => None,
     };
-    let request = json!({
-        "revision": options_.rev_,
-        "params": params_value_(params_),
-        "contract": contract_value,
-    });
-    let body = serde_json::to_vec(&request)?;
+    let request = AnalysisJobRequest_ {
+        revision_: options_.rev_.clone(),
+        params_: params_report_(params_),
+        contract_,
+    };
+    let body = encode_json_(&request, OptionRepr::Null)?;
     let client = UdsClient::new(socket_);
     let response = client.post("/analysis/jobs", &body).await?;
     if !(200u16..300u16).contains(&response.status) {
@@ -79,31 +93,26 @@ pub(super) async fn run_async_report_(
         )
         .into());
     }
-    let submitted: Value = serde_json::from_slice(&response.body)
-        .map_err(|error| format!("解析分析任务响应失败：{error}"))?;
-    let Some(job_id) = submitted
-        .get("job_id")
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
-    else {
+    let submitted: JobStatusResponse_ = decode_json_(
+        &response.body,
+        OptionRepr::Null,
+        UnknownPolicy::Skip,
+    )
+    .map_err(|error| format!("解析分析任务响应失败：{error}"))?;
+    if submitted.job_id_.is_empty() {
         return Err("分析任务响应缺少 job_id".into());
-    };
+    }
+    let job_id = submitted.job_id_.clone();
     eprintln!("cqb_navi: 已提交分析任务 {job_id}");
     let mut current = submitted;
     loop {
-        let status_name = current
-            .get("status")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        match status_name {
+        match current.status_.as_str() {
             "succeeded" => break,
             "failed" | "cancelled" => {
-                let message = current
-                    .get("error")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("分析任务未成功");
+                let message = current.error_.as_deref().unwrap_or("分析任务未成功");
                 return Err(format!(
-                    "分析任务 {job_id} 状态 {status_name}：{message}"
+                    "分析任务 {job_id} 状态 {}：{message}",
+                    current.status_
                 )
                 .into());
             }
@@ -118,8 +127,12 @@ pub(super) async fn run_async_report_(
                     )
                     .into());
                 }
-                current = serde_json::from_slice(&response.body)
-                    .map_err(|error| format!("解析任务状态失败：{error}"))?;
+                current = decode_json_(
+                    &response.body,
+                    OptionRepr::Null,
+                    UnknownPolicy::Skip,
+                )
+                .map_err(|error| format!("解析任务状态失败：{error}"))?;
             }
         }
     }
@@ -164,5 +177,40 @@ mod tests_ {
     fn error_message_reads_json_or_raw_text_() {
         assert_eq!(error_message_(b"{\"error\":\"boom\"}"), "boom");
         assert_eq!(error_message_(b"plain failure"), "plain failure");
+    }
+
+    /// 测试目标：异步分析请求保持 null 信封字段，状态响应可跳过未知字段。
+    /// Test goal: the async analysis request keeps null envelope fields and the status
+    /// response skips unknown fields.
+    ///
+    /// - 手段：用静态请求类型编码默认参数请求并解析，再解码带未知字段的任务状态。
+    /// - 判定：revision/contract 为 null、params 含 cluster；状态字段正确且未知字段被跳过。
+    /// - Method: encode a default-parameter request with the static request type and parse
+    ///   it, then decode a job status containing an unknown field.
+    /// - Verdict: revision/contract are null and params has cluster; status fields are
+    ///   correct and the unknown field is skipped.
+    #[test]
+    fn analysis_request_and_status_are_static_() {
+        let request = AnalysisJobRequest_ {
+            revision_: None,
+            params_: params_report_(&AnalysisParams_::default()),
+            contract_: None,
+        };
+        let bytes = encode_json_(&request, OptionRepr::Null)
+            .expect("请求应可编码");
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("请求应为合法 JSON");
+        assert!(value["revision"].is_null());
+        assert!(value["contract"].is_null());
+        assert_eq!(value["params"]["cluster"], "scc");
+        let status: JobStatusResponse_ = decode_json_(
+            br#"{"job_id":"j","status":"running","error":null,"extra":1}"#,
+            OptionRepr::Null,
+            UnknownPolicy::Skip,
+        )
+        .expect("状态响应应可解码");
+        assert_eq!(status.job_id_, "j");
+        assert_eq!(status.status_, "running");
+        assert_eq!(status.error_, None);
     }
 }

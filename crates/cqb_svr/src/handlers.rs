@@ -24,6 +24,7 @@ use crate::{
     },
     http::{K_MAX_BODY_BYTES, blocking_db_, db_error_response_},
     jobs::AnalysisJobs_,
+    target_handlers::handle_targets_,
     tag_handlers::{
         handle_tag_gaps_, handle_tag_list_, handle_tag_lock_, handle_tag_occurrences_,
         handle_tag_review_,
@@ -174,6 +175,7 @@ where
         .route("/query", post(handle_query_::<A>))
         .route("/history", post(handle_history_::<A>))
         .route("/deps", post(handle_deps_::<A>))
+        .route("/targets", post(handle_targets_::<A>))
         .route("/tags", post(handle_tag_list_::<A>))
         .route("/tags/review", post(handle_tag_review_::<A>))
         .route("/tags/lock", post(handle_tag_lock_::<A>))

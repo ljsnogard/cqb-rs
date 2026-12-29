@@ -11,6 +11,7 @@ mod analysis_task;
 mod handlers;
 mod http;
 mod jobs;
+mod target_handlers;
 mod tag_handlers;
 mod util;
 

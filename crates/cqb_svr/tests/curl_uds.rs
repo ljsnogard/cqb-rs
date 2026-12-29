@@ -2,7 +2,7 @@
 
 use std::{
     alloc::Global,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -18,8 +18,9 @@ use cqb_core::{
         Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagAction, TagGapRequest,
         TagGapResponse, TagKind, TagListRequest, TagListResponse, TagOccurrence,
         TagOccurrenceRequest, TagOccurrenceResponse, TagReviewRequest, TagReviewResponse,
-        TagStatus, TagVocabularyLockRequest, TagVocabularyLockResponse, TextRange, VersionMeta,
-        Visibility, delta_from_snapshots,
+        TagStatus, TagVocabularyLockRequest, TagVocabularyLockResponse, TargetCategory,
+        TargetFormula, TargetsRequest, TargetsResponse, TargetThresholdOverrides, TextRange,
+        VersionMeta, Visibility, delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -1285,6 +1286,295 @@ fn deps_over_uds_() {
     );
     assert_eq!(status, 400u16, "非法 max_depth 应返回 400：{body}");
     assert!(body.contains("\"error\""), "错误响应应包含 error：{body}");
+
+    drop(server);
+}
+
+/// 测试目标：`POST /targets` 通过 UDS 返回四象限高价值目标，并支持自定义权重、阈值、
+/// 分页、指定版本与非法参数。
+/// Test goal: `POST /targets` over UDS returns four-quadrant high-value targets and
+/// supports custom weights, thresholds, pagination, revision selection and invalid params.
+///
+/// - 手段：在临时仓库启动 cqb_svr，提交含类型包含/引用、函数调用与签名依赖的快照；
+///   依次发送默认请求、自定义权重与阈值并分页的请求、offset 请求、指定历史版本请求与
+///   多种非法参数请求，再提交第二个版本验证缺省为当前版本。
+/// - 判定：默认请求返回 Root 双高、Leaf 高扇入低扇出、Entry 低扇入高扇出、Isolated
+///   双低，Helper 落在中段；自定义请求回显权重/阈值，高扇入低扇出 total=2 且 limit=1
+///   只返回一个条目，offset=1 返回另一个条目；历史版本 stats 为 5 个符号、当前版本为
+///   1 个符号；非法参数返回 400。
+/// - Method: start cqb_svr in a temp repo, submit a snapshot with type contains/type ref,
+///   function calls and signature dependencies; then send a default request, a custom
+///   weight/threshold paginated request, an offset request, an old-revision request and
+///   several invalid-parameter requests, and finally submit a second version to verify the
+///   default current-version behavior.
+/// - Verdict: the default request returns Root double-high, Leaf high-in/low-out, Entry
+///   low-in/high-out and Isolated double-low while Helper is mid-range; the custom request
+///   echoes weights/thresholds, high-in/low-out has total=2 with only one entry at limit=1,
+///   and offset=1 returns the other entry; the historical revision has 5 symbols while the
+///   current version has 1; invalid parameters return 400.
+#[test]
+fn targets_over_uds_() {
+    let repo = TestRepo::new_();
+    let socket = repo.socket_();
+    let server = Server {
+        child_: Command::new(env!("CARGO_BIN_EXE_cqb_svr"))
+            .arg("--rs-scan")
+            .arg("/bin/true")
+            .current_dir(repo.path_())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cqb_svr 应当可以启动"),
+    };
+    wait_socket_(&socket);
+
+    let root = symbol_(DeclKind::Struct, "Root", 10, 1, Vec::new());
+    let leaf = symbol_(DeclKind::Struct, "Leaf", 20, 2, Vec::new());
+    let entry = symbol_(DeclKind::Function, "Entry", 30, 3, Vec::new());
+    let helper = symbol_(DeclKind::Function, "Helper", 40, 4, Vec::new());
+    let isolated = symbol_(DeclKind::Function, "Isolated", 50, 5, Vec::new());
+    let relation = |source: &SymbolSnapshot<Global>,
+                    target: &SymbolSnapshot<Global>,
+                    kind: RelationKind,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target: RelationTarget::Symbol(target.id.clone()),
+        kind,
+        resolution: RelationResolution::Resolved,
+        span: span_("src/lib.rs", line),
+    };
+    let snapshot = Snapshot {
+        meta: meta_("targets-a"),
+        symbols: vec![
+            root.clone(),
+            leaf.clone(),
+            entry.clone(),
+            helper.clone(),
+            isolated.clone(),
+        ],
+        relations: vec![
+            relation(&root, &leaf, RelationKind::TypeContains, 60),
+            relation(&root, &leaf, RelationKind::TypeRef, 61),
+            relation(&entry, &helper, RelationKind::Calls, 62),
+            relation(&entry, &root, RelationKind::SignatureDepends, 63),
+            relation(&entry, &root, RelationKind::TypeRef, 64),
+        ],
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(snapshot))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+
+    let decode_targets_ = |body: &str| -> TargetsResponse<Global> {
+        cqb_http::wire::decode_json::<TargetsResponse<Global>>(body.as_bytes(), Global)
+            .expect("响应应为 TargetsResponse")
+    };
+    let post_targets_ = |request_json: &str| -> (u16, String) {
+        curl_(&socket, "POST", "/targets", Some(request_json), &[])
+    };
+    let find_entry_ = |response: &TargetsResponse<Global>, path: &str| {
+        response
+            .groups
+            .iter()
+            .flat_map(|group| group.entries.iter())
+            .find(|entry| entry.hit.symbol.full_path.as_str() == path)
+            .cloned()
+    };
+
+    let default_request = TargetsRequest::<Global> {
+        revision: None,
+        formula: None,
+        weights: None,
+        kinds: None,
+        thresholds: None,
+        limit: None,
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/targets",
+        Some(&encode_json_(&default_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "默认 /targets 应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.algorithm_version.as_str(), "cqb-rs-analyze/targets/1");
+    assert_eq!(response.params.formula, TargetFormula::Weighted);
+    assert_eq!(response.params.limit, 100u64);
+    assert_eq!(response.params.offset, 0u64);
+    assert_eq!(response.params.thresholds.fan_in_low, 0.0);
+    assert_eq!(response.params.thresholds.fan_in_high, 4.5);
+    assert_eq!(response.params.thresholds.fan_out_low, 0.0);
+    assert_eq!(response.params.thresholds.fan_out_high, 5.0);
+    assert_eq!(response.stats.symbols, 5u64);
+    assert_eq!(response.stats.candidates, 5u64);
+    assert_eq!(response.stats.resolved_edges, 5u64);
+    assert_eq!(response.stats.external_edges, 0u64);
+    assert_eq!(response.groups.len(), 4usize);
+    assert_eq!(response.groups[0].category, TargetCategory::HighInLowOut);
+    assert_eq!(response.groups[0].total, 1u64);
+    assert_eq!(response.groups[0].entries.len(), 1usize);
+    assert_eq!(
+        response.groups[0].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Leaf"
+    );
+    assert_eq!(response.groups[1].category, TargetCategory::LowInHighOut);
+    assert_eq!(
+        response.groups[1].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Entry"
+    );
+    assert_eq!(response.groups[2].category, TargetCategory::HighInHighOut);
+    assert_eq!(
+        response.groups[2].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Root"
+    );
+    assert_eq!(response.groups[3].category, TargetCategory::LowInLowOut);
+    assert_eq!(
+        response.groups[3].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Isolated"
+    );
+    assert!(
+        find_entry_(&response, "demo::Helper").is_none(),
+        "Helper 应落在中段"
+    );
+    let root_entry = find_entry_(&response, "demo::Root").expect("Root 应存在");
+    assert_eq!(root_entry.fan_in, 4.5);
+    assert_eq!(root_entry.fan_out, 5.0);
+    assert_eq!(root_entry.fan_in_by_kind["signature_depends"], 3.5);
+    assert_eq!(root_entry.fan_in_by_kind["type_ref"], 1.0);
+
+    let mut weights = BTreeMap::new();
+    weights.insert(AbsString::from_str_in("calls", Global), 3.0f64);
+    let custom_request = TargetsRequest::<Global> {
+        revision: None,
+        formula: Some(TargetFormula::Weighted),
+        weights: Some(weights.clone()),
+        kinds: None,
+        thresholds: Some(TargetThresholdOverrides {
+            fan_in_low: Some(0.0),
+            fan_in_high: Some(2.0),
+            fan_out_low: Some(0.0),
+            fan_out_high: Some(2.0),
+        }),
+        limit: Some(1u64),
+        offset: Some(0u64),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/targets",
+        Some(&encode_json_(&custom_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "自定义参数 /targets 应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.params.weights["calls"], 3.0);
+    assert_eq!(response.params.thresholds.fan_in_high, 2.0);
+    assert_eq!(response.params.thresholds.fan_out_high, 2.0);
+    assert_eq!(response.params.limit, 1u64);
+    assert_eq!(response.groups[0].category, TargetCategory::HighInLowOut);
+    assert_eq!(response.groups[0].total, 2u64);
+    assert_eq!(response.groups[0].entries.len(), 1usize);
+    assert_eq!(
+        response.groups[0].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Leaf"
+    );
+    let entry_target = response
+        .groups
+        .iter()
+        .flat_map(|group| group.entries.iter())
+        .find(|entry| entry.hit.symbol.full_path.as_str() == "demo::Entry")
+        .expect("Entry 应存在");
+    assert_eq!(entry_target.fan_out_by_kind["calls"], 3.0);
+
+    let offset_request = TargetsRequest::<Global> {
+        offset: Some(1u64),
+        ..custom_request
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/targets",
+        Some(&encode_json_(&offset_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "offset /targets 应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.groups[0].total, 2u64);
+    assert_eq!(response.groups[0].entries.len(), 1usize);
+    assert_eq!(
+        response.groups[0].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Helper"
+    );
+
+    let old_request = TargetsRequest::<Global> {
+        revision: Some(AbsString::from_str_in("targets-a", Global)),
+        formula: None,
+        weights: None,
+        kinds: None,
+        thresholds: None,
+        limit: None,
+        offset: None,
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/targets",
+        Some(&encode_json_(&old_request)),
+        &[],
+    );
+    assert_eq!(status, 200u16, "指定版本 /targets 应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.revision.as_deref(), Some("targets-a"));
+    assert_eq!(response.stats.symbols, 5u64);
+
+    let only = symbol_(DeclKind::Function, "Only", 70, 6, Vec::new());
+    let second_snapshot = Snapshot {
+        meta: meta_("targets-b"),
+        symbols: vec![only],
+        relations: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(second_snapshot))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "第二版快照提交应成功：{body}");
+    let current = post_targets_(&encode_json_(&default_request));
+    assert_eq!(current.0, 200u16, "当前版本 /targets 应成功：{}", current.1);
+    let response = decode_targets_(&current.1);
+    assert_eq!(response.stats.symbols, 1u64);
+    assert_eq!(response.stats.candidates, 1u64);
+
+    for (invalid, expected) in [
+        (
+            r#"{"weights":{"bogus":1.0}}"#,
+            "weights 包含未知关系种类",
+        ),
+        (r#"{"weights":{"calls":-1.0}}"#, "权重"),
+        (r#"{"kinds":["bogus"]}"#, "error"),
+        (r#"{"formula":"bogus"}"#, "error"),
+        (
+            r#"{"thresholds":{"fan_in_low":2.0,"fan_in_high":1.0}}"#,
+            "阈值 fan_in",
+        ),
+    ] {
+        let (status, body) = post_targets_(invalid);
+        assert_eq!(status, 400u16, "非法 /targets 请求应返回 400：{body}");
+        assert!(
+            body.contains(expected),
+            "错误响应应包含 {expected:?}：{body}"
+        );
+    }
 
     drop(server);
 }

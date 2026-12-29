@@ -230,9 +230,137 @@ impl IndexDb {
         self.call_(|state| state.health_())
     }
 
+    /// 读取指定版本的完整符号与关系快照。
+    ///
+    /// `revision` 缺省取当前版本；支持提交号与 `v<编号>`，语义与 [`IndexDb::version`]
+    /// 一致。关系与符号使用有效标签视图，与查询接口保持一致。
+    pub fn snapshot(&self, revision: Option<&str>) -> Result<Snapshot, DbError> {
+        let revision = revision.map(str::to_string);
+        self.call_(move |state| {
+            let version = state.version_by_revision_(revision.as_deref())?;
+            state.load_snapshot_(version.id_)
+        })
+    }
+
     /// 按提交号或 `v<编号>` 解析版本；缺省返回当前版本信息。
     pub fn version(&self, revision: Option<&str>) -> Result<VersionInfo, DbError> {
         let revision = revision.map(str::to_string);
         self.call_(move |state| state.version_info_(revision.as_deref()))
+    }
+}
+
+
+#[cfg(test)]
+mod tests_ {
+    use std::alloc::Global;
+
+    use abs_str::String as AbsString;
+    use cqb_core::indexing::{
+        CheckStatus, DeclKind, RelationKind, RelationResolution, RelationSnapshot,
+        RelationTarget, Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TextRange,
+        VersionMeta, Visibility,
+    };
+
+    use super::*;
+
+    /// 构造测试用版本元数据。
+    fn meta_(commit: &str) -> VersionMeta {
+        VersionMeta {
+            repo: AbsString::from_str_in("demo", Global),
+            branch: AbsString::from_str_in("main", Global),
+            commit: Some(AbsString::from_str_in(commit, Global)),
+            parent: None,
+            created_at: 0u64,
+            workspace: false,
+            check: CheckStatus::Passed,
+        }
+    }
+
+    /// 构造测试用源码位置。
+    fn span_() -> SourceSpan {
+        SourceSpan {
+            file: AbsString::from_str_in("src/lib.rs", Global),
+            range: TextRange { start: 0u64, end: 10u64 },
+            start: SourcePos { line: 1u32, column: 1u32 },
+            end: SourcePos { line: 1u32, column: 10u32 },
+        }
+    }
+
+    /// 构造测试用符号快照。
+    fn symbol_(name: &str, kind: DeclKind) -> SymbolSnapshot {
+        SymbolSnapshot {
+            id: SymbolId {
+                file: AbsString::from_str_in("src/lib.rs", Global),
+                kind,
+                path: vec![AbsString::from_str_in(name, Global)],
+            },
+            name: AbsString::from_str_in(name, Global),
+            full_path: AbsString::from_str_in(&format!("demo::{name}"), Global),
+            crate_name: Some(AbsString::from_str_in("demo", Global)),
+            module_path: Vec::new(),
+            visibility: Visibility::Public,
+            signature: AbsString::from_str_in(&format!("pub {name}"), Global),
+            doc: AbsString::from_str_in("文档", Global),
+            span: span_(),
+            tags: Vec::new(),
+            fingerprint: 1u64,
+        }
+    }
+
+    /// 构造包含若干类型与一条包含关系的测试快照。
+    fn snapshot_(commit: &str, extra: &str) -> Snapshot {
+        let demo = symbol_("Demo", DeclKind::Struct);
+        let extra_symbol = symbol_(extra, DeclKind::Struct);
+        let relation = RelationSnapshot {
+            source: demo.id.clone(),
+            target: RelationTarget::Symbol(extra_symbol.id.clone()),
+            kind: RelationKind::TypeContains,
+            resolution: RelationResolution::Resolved,
+            span: span_(),
+        };
+        Snapshot {
+            meta: meta_(commit),
+            symbols: vec![demo, extra_symbol],
+            relations: vec![relation],
+            diagnostics: Vec::new(),
+        }
+    }
+
+    /// 测试目标：`snapshot` 按当前版本、提交号与 `v<编号>` 读取完整快照，并在版本
+    /// 不存在时返回版本错误。
+    /// Test goal: `snapshot` reads complete snapshots for the current version, a commit id
+    /// and `v<n>`, and reports a version error for missing revisions.
+    ///
+    /// - 手段：内存数据库依次应用两个快照，分别以 `None`、提交号、`v1` 与未知提交号调用
+    ///   `snapshot`。
+    /// - 判定：返回的符号/关系数量与对应版本一致，未知版本返回 `VersionNotFound`。
+    /// - Method: apply two snapshots to an in-memory database and call `snapshot` with
+    ///   `None`, a commit id, `v1` and an unknown revision.
+    /// - Verdict: symbol/relation counts match the requested version and the unknown
+    ///   revision returns `VersionNotFound`.
+    #[test]
+    fn snapshot_reads_versions_() {
+        let db = IndexDb::open_in_memory().expect("内存数据库应可创建");
+        db.apply_snapshot(snapshot_("c1", "First"))
+            .expect("第一个快照应可应用");
+        db.apply_snapshot(snapshot_("c2", "Second"))
+            .expect("第二个快照应可应用");
+
+        let current = db.snapshot(None).expect("当前版本快照应可读");
+        assert_eq!(current.meta.commit.as_deref(), Some("c2"));
+        assert_eq!(current.symbols.len(), 2usize);
+        assert_eq!(current.relations.len(), 1usize);
+
+        let first = db.snapshot(Some("c1")).expect("提交号快照应可读");
+        assert_eq!(first.meta.commit.as_deref(), Some("c1"));
+        assert_eq!(first.symbols[1].name.as_str(), "First");
+
+        let by_id = db.snapshot(Some("v1")).expect("v1 快照应可读");
+        assert_eq!(by_id.meta.commit.as_deref(), Some("c1"));
+
+        assert!(matches!(
+            db.snapshot(Some("missing")),
+            Err(DbError::VersionNotFound(_))
+        ));
     }
 }

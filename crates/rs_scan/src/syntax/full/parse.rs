@@ -81,6 +81,7 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
         full_path: root_full_path.clone(),
         crate_name: crate_name.clone(),
         module_path: module_path.clone(),
+        cfg: None,
         visibility: Visibility::Private,
         signature: root_signature,
         doc: AbsString::from_str_in("", A::clone(alloc)),
@@ -111,6 +112,8 @@ pub(crate) fn parse_full_<A: Allocator + Clone>(
         relations_: Vec::new_in(A::clone(alloc)),
         diagnostics_: Vec::new_in(A::clone(alloc)),
         imports_: Vec::new_in(A::clone(alloc)),
+        cfg_stack_: Vec::new_in(A::clone(alloc)),
+        test_entry_: false,
     };
     match syn::parse_file(source) {
         Ok(parsed) => {

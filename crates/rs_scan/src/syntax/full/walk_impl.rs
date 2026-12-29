@@ -13,7 +13,7 @@ use syn::{
 use crate::semantics::{generic_names_, is_excluded_type_path_};
 
 use super::{
-    builder::Builder_,
+    builder::{Builder_, impl_item_attributes_, trait_item_attributes_},
     paths::{impl_type_base_, path_string_, visibility_of_},
     span::range_of_span_,
 };
@@ -173,6 +173,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         outer_generics: &[AbsString<A>],
     ) {
         for item in items {
+            let marker = self.begin_cfg_(trait_item_attributes_(item));
             match item {
                 TraitItem::Fn(item_fn) => {
                     let name = item_fn.sig.ident.to_string();
@@ -235,6 +236,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                 }
                 _ => {}
             }
+            self.end_cfg_(marker);
         }
     }
 
@@ -247,6 +249,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         outer_generics: &[AbsString<A>],
     ) {
         for item in items {
+            let marker = self.begin_cfg_(impl_item_attributes_(item));
             match item {
                 ImplItem::Fn(item_fn) => {
                     let name = item_fn.sig.ident.to_string();
@@ -308,6 +311,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
                 }
                 _ => {}
             }
+            self.end_cfg_(marker);
         }
     }
 }

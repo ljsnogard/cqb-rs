@@ -12,6 +12,7 @@ use cqb_core::{
 
 use crate::error::DbError;
 
+use super::rows::encode_cfg_conditions_;
 use super::{
     keys::{
         encode_module_path_, encode_path_, encode_relation_key_,
@@ -61,6 +62,17 @@ impl WorkerState_ {
                 int_(i64::from(symbol.span.end.column)),
             ],
         )?;
+        if let Some(cfg) = &symbol.cfg {
+            self.exec_(
+                "INSERT INTO symbol_cfg (version_id, symbol_key, conditions, test_entry) VALUES (?, ?, ?, ?)",
+                vec![
+                    int_(version_id),
+                    text_(key.as_str()),
+                    text_(encode_cfg_conditions_(&cfg.conditions)),
+                    int_(if cfg.test_entry { 1i64 } else { 0i64 }),
+                ],
+            )?;
+        }
         for (index, tag) in symbol.tags.iter().enumerate() {
             self.exec_(
                 "INSERT INTO tags (version_id, symbol_key, tag_index, kind, meta, label, file, start_byte, end_byte, start_line, start_col, end_line, end_col) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -88,6 +100,10 @@ impl WorkerState_ {
     fn delete_symbol_(&self, version_id: i64, key: &str) -> Result<(), DbError> {
         self.exec_(
             "DELETE FROM tags WHERE version_id = ? AND symbol_key = ?",
+            vec![int_(version_id), text_(key)],
+        )?;
+        self.exec_(
+            "DELETE FROM symbol_cfg WHERE version_id = ? AND symbol_key = ?",
             vec![int_(version_id), text_(key)],
         )?;
         self.exec_(

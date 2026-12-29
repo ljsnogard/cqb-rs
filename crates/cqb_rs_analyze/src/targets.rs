@@ -1,19 +1,24 @@
 //! 扇入/扇出四象限目标分析。
 
-use alloc::{alloc::Global, vec::Vec};
+use alloc::{alloc::Global, collections::BTreeMap, vec::Vec};
 use core::{alloc::AllocatorClone, cmp::Ordering};
+use std::{collections::HashMap, hash::RandomState};
 
 use abs_str::String;
-use cqb_core::indexing::{DeclKind, RelationKind, RelationResolution, RelationTarget, SymbolId};
+use cqb_core::indexing::{
+    DeclKind, RelationKind, RelationResolution, RelationTarget, SymbolId, Visibility,
+};
 
 use crate::{
-    degree::{DegreeFormula, DegreeItem},
+    degree::{DegreeFormula, DegreeItem, WeightedDegree},
     error::AnalyzeError,
     model::AnalysisGraph,
+    scope::{TargetProfile, TargetScope, scope_active_, test_entry_, test_only_},
+    weights::RelationWeights,
 };
 
 /// 目标分析的算法版本。
-pub const TARGETS_ALGORITHM_VERSION: &str = "cqb-rs-analyze/targets/1";
+pub const TARGETS_ALGORITHM_VERSION: &str = "cqb-rs-analyze/targets/2";
 
 /// 默认候选符号种类：类型与函数。
 pub const DEFAULT_CANDIDATE_KINDS: [DeclKind; 6] = [
@@ -109,9 +114,11 @@ pub struct TargetParams<F, A: AllocatorClone = Global> {
     pub candidate_kinds: Vec<DeclKind, A>,
     /// 阈值覆盖；空覆盖时按候选值分布取 p25/p75。
     pub thresholds: TargetThresholdOverrides,
+    /// 分析作用域（配置视图）。
+    pub scope: TargetScope,
 }
 
-/// 目标四象限类别。
+/// 目标四象限类别及外部/测试边界分组。
 ///
 /// @ability analyze
 /// @domain analysis
@@ -126,6 +133,27 @@ pub enum TargetCategory {
     HighInHighOut,
     /// 低扇入 + 低扇出。
     LowInLowOut,
+    /// 外部/测试入口边界：内部扇入不可观测。
+    ExternalSurface,
+}
+
+/// 一个权重档位下的条目度量与排名。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetProfileMeasure {
+    /// 档位名称。
+    pub profile: TargetProfile,
+    /// 该档位下的分类；中段或未进入分组时为 `None`。
+    pub category: Option<TargetCategory>,
+    /// 该档位内同一分类中的名次（1 起）；未分组时为 `None`。
+    pub rank: Option<u64>,
+    /// 该档位下的扇入度；未分组时为 `None`。
+    pub fan_in: Option<f64>,
+    /// 该档位下的扇出度；未分组时为 `None`。
+    pub fan_out: Option<f64>,
 }
 
 /// 一个目标条目。
@@ -137,14 +165,28 @@ pub enum TargetCategory {
 pub struct TargetEntry<A: AllocatorClone = Global> {
     /// 符号身份。
     pub symbol: SymbolId<A>,
+    /// 精确可见性。
+    pub visibility: Visibility<A>,
+    /// 是否为测试入口。
+    pub test_entry: bool,
     /// 加权扇入度。
     pub fan_in: f64,
     /// 加权扇出度。
     pub fan_out: f64,
+    /// 平滑扇出比值：`(fan_out + 0.5) / (fan_in + fan_out + 1.0)`。
+    pub instability: f64,
     /// 扇入按关系种类的贡献。
-    pub fan_in_by_kind: alloc::collections::BTreeMap<RelationKind, f64, A>,
+    pub fan_in_by_kind: BTreeMap<RelationKind, f64, A>,
     /// 扇出按关系种类的贡献。
-    pub fan_out_by_kind: alloc::collections::BTreeMap<RelationKind, f64, A>,
+    pub fan_out_by_kind: BTreeMap<RelationKind, f64, A>,
+    /// 组内共识名次（1 起）；单档位时等于主档位名次。
+    pub consensus_rank: u64,
+    /// 各档位与主档位分类一致的比例。
+    pub category_support: f64,
+    /// 同分类档位中的排名中位数。
+    pub rank_median: f64,
+    /// 各档位的度量与排名；单档位分析时为空。
+    pub profile_measures: Vec<TargetProfileMeasure, A>,
 }
 
 /// 一个类别的目标列表。
@@ -154,7 +196,7 @@ pub struct TargetEntry<A: AllocatorClone = Global> {
 /// @layer analysis_layer
 #[derive(Clone, Debug)]
 pub struct TargetGroup<A: AllocatorClone = Global> {
-    /// 四象限类别。
+    /// 类别。
     pub category: TargetCategory,
     /// 已按类别规则排序的完整条目。
     pub entries: Vec<TargetEntry<A>, A>,
@@ -167,13 +209,13 @@ pub struct TargetGroup<A: AllocatorClone = Global> {
 /// @layer analysis_layer
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TargetStats {
-    /// 版本中的符号总数。
+    /// 所选作用域内的活动符号数。
     pub symbols: u64,
-    /// 候选符号数。
+    /// 作用域内候选符号数。
     pub candidates: u64,
-    /// 归并后的内部已解析关系数。
+    /// 作用域内归并后的内部已解析关系数。
     pub resolved_edges: u64,
-    /// 归并后的外部 `ExternalDepends` 关系数。
+    /// 作用域内归并后的外部 `ExternalDepends` 关系数。
     pub external_edges: u64,
 }
 
@@ -188,12 +230,28 @@ pub struct TargetReport<A: AllocatorClone = Global> {
     pub algorithm_version: String<A>,
     /// 实际使用的公式名称。
     pub formula_name: String<A>,
+    /// 分析作用域。
+    pub scope: TargetScope,
     /// 实际生效的阈值。
     pub thresholds: TargetThresholds,
-    /// 四个类别，顺序固定为 HighInLowOut、LowInHighOut、HighInHighOut、LowInLowOut。
+    /// 五个类别，顺序固定为 HighInLowOut、LowInHighOut、HighInHighOut、
+    /// LowInLowOut、ExternalSurface。
     pub groups: Vec<TargetGroup<A>, A>,
     /// 分析统计信息。
     pub stats: TargetStats,
+}
+
+/// 单个档位在一张图中查到的证据。
+#[derive(Clone, Copy)]
+struct ProfileInfo_ {
+    /// 分类。
+    category_: TargetCategory,
+    /// 分类内名次。
+    rank_: u64,
+    /// 扇入。
+    fan_in_: f64,
+    /// 扇出。
+    fan_out_: f64,
 }
 
 /// 轴分类。
@@ -214,6 +272,11 @@ fn classify_axis_(value: f64, low: f64, high: f64) -> Option<AxisClass_> {
     } else {
         None
     }
+}
+
+/// 平滑扇出比值（Martin instability 的平滑版，避免零分母与小数值抖动）。
+fn instability_(fan_in: f64, fan_out: f64) -> f64 {
+    (fan_out + 0.5) / (fan_in + fan_out + 1.0)
 }
 
 /// 对已排序的值取分位数；空集合返回 0。
@@ -251,7 +314,7 @@ fn resolve_thresholds_(
     Ok(thresholds)
 }
 
-/// 按类别规则比较两个条目的主排序键。
+/// 按类别规则比较两个条目的主排序键；平滑比值作为解释性 tie-breaker。
 fn compare_entries_<A: AllocatorClone>(
     category: TargetCategory,
     left: &TargetEntry<A>,
@@ -270,12 +333,14 @@ fn compare_entries_<A: AllocatorClone>(
             .total_cmp(&right.fan_in)
             .reverse()
             .then_with(|| left.fan_out.total_cmp(&right.fan_out))
+            .then_with(|| left.instability.total_cmp(&right.instability))
             .then_with(path_order),
         TargetCategory::LowInHighOut => left
             .fan_out
             .total_cmp(&right.fan_out)
             .reverse()
             .then_with(|| left.fan_in.total_cmp(&right.fan_in))
+            .then_with(|| left.instability.total_cmp(&right.instability).reverse())
             .then_with(path_order),
         TargetCategory::HighInHighOut => (left.fan_in * left.fan_out)
             .total_cmp(&(right.fan_in * right.fan_out))
@@ -287,6 +352,13 @@ fn compare_entries_<A: AllocatorClone>(
             .total_cmp(&(right.fan_in + right.fan_out))
             .then_with(|| left.fan_in.total_cmp(&right.fan_in))
             .then_with(|| left.fan_out.total_cmp(&right.fan_out))
+            .then_with(|| left.instability.total_cmp(&right.instability))
+            .then_with(path_order),
+        TargetCategory::ExternalSurface => left
+            .fan_in
+            .total_cmp(&right.fan_in)
+            .reverse()
+            .then_with(|| left.fan_out.total_cmp(&right.fan_out).reverse())
             .then_with(path_order),
     }
 }
@@ -319,13 +391,16 @@ fn finish_group_<A: AllocatorClone>(
         )
     });
     let mut entries = Vec::with_capacity_in(pairs.len(), A::clone(alloc));
-    for (_, entry) in pairs {
+    for (order, (_, mut entry)) in pairs.into_iter().enumerate() {
+        entry.consensus_rank = (order + 1usize) as u64;
+        entry.category_support = 1.0f64;
+        entry.rank_median = (order + 1usize) as f64;
         entries.push(entry);
     }
     TargetGroup { category, entries }
 }
 
-/// 计算扇入/扇出并按四象限分类。
+/// 计算扇入/扇出并按四象限分类（含 external_surface 边界分组）。
 ///
 /// 对每个候选符号分别计算扇出与扇入：每个方向创建公式的累加器，逐条传入
 /// 邻接项（每次 `add` 更新一次状态），最后 `finish` 得到度数与分关系种类贡献。
@@ -342,10 +417,23 @@ where
     F: DegreeFormula<A>,
     A: AllocatorClone,
 {
+    let mut active_flags = Vec::with_capacity_in(graph.symbols_.len(), A::clone(&alloc));
+    let mut active_symbols = 0u64;
+    for symbol in &graph.symbols_ {
+        let active = scope_active_(symbol, params.scope);
+        if active {
+            active_symbols += 1u64;
+        }
+        active_flags.push(active);
+    }
+
     let mut computed: Vec<(usize, TargetEntry<A>), A> = Vec::new_in(A::clone(&alloc));
     let mut candidates = 0u64;
     for (index, symbol) in graph.symbols_.iter().enumerate() {
-        if !params.candidate_kinds.contains(&symbol.kind) {
+        if !active_flags[index] || !params.candidate_kinds.contains(&symbol.kind) {
+            continue;
+        }
+        if params.scope == TargetScope::Test && !test_only_(symbol) {
             continue;
         }
         candidates += 1u64;
@@ -357,6 +445,12 @@ where
                 continue;
             }
             if edge.source.eq_id(&symbol.id) {
+                continue;
+            }
+            let Some(source_index) = graph.index_of_(&edge.source) else {
+                continue;
+            };
+            if !active_flags[source_index] {
                 continue;
             }
             let item = DegreeItem {
@@ -376,6 +470,12 @@ where
                     if target.eq_id(&symbol.id) {
                         continue;
                     }
+                    let Some(target_index) = graph.index_of_(target) else {
+                        continue;
+                    };
+                    if !active_flags[target_index] {
+                        continue;
+                    }
                     false
                 }
                 (RelationResolution::External, RelationTarget::External(_))
@@ -393,15 +493,24 @@ where
             params.formula.add(&mut out_accumulator, &item);
         }
         let out_value = params.formula.finish(out_accumulator, &alloc);
+        let fan_in = in_value.value;
+        let fan_out = out_value.value;
 
         computed.push((
             index,
             TargetEntry {
                 symbol: symbol.id.clone(),
-                fan_in: in_value.value,
-                fan_out: out_value.value,
+                visibility: symbol.visibility.clone(),
+                test_entry: test_entry_(symbol),
+                fan_in,
+                fan_out,
+                instability: instability_(fan_in, fan_out),
                 fan_in_by_kind: in_value.by_kind,
                 fan_out_by_kind: out_value.by_kind,
+                consensus_rank: 0u64,
+                category_support: 0.0f64,
+                rank_median: 0.0f64,
+                profile_measures: Vec::new_in(A::clone(&alloc)),
             },
         ));
     }
@@ -419,7 +528,19 @@ where
     let mut low_in_high_out = Vec::new_in(A::clone(&alloc));
     let mut high_in_high_out = Vec::new_in(A::clone(&alloc));
     let mut low_in_low_out = Vec::new_in(A::clone(&alloc));
+    let mut external_surface = Vec::new_in(A::clone(&alloc));
     for (index, entry) in computed {
+        let fan_in_uncertain =
+            entry.fan_in < thresholds.fan_in_high || entry.fan_in <= thresholds.fan_in_low;
+        let public_boundary = params.scope != TargetScope::Test
+            && matches!(&entry.visibility, Visibility::Public)
+            && fan_in_uncertain;
+        let test_boundary =
+            params.scope != TargetScope::Production && entry.test_entry && fan_in_uncertain;
+        if public_boundary || test_boundary {
+            external_surface.push((index, entry));
+            continue;
+        }
         let in_class = classify_axis_(entry.fan_in, thresholds.fan_in_low, thresholds.fan_in_high);
         let out_class = classify_axis_(
             entry.fan_out,
@@ -443,7 +564,7 @@ where
         }
     }
 
-    let mut groups = Vec::with_capacity_in(4usize, A::clone(&alloc));
+    let mut groups = Vec::with_capacity_in(5usize, A::clone(&alloc));
     groups.push(finish_group_(
         high_in_low_out,
         TargetCategory::HighInLowOut,
@@ -468,12 +589,31 @@ where
         graph,
         &alloc,
     ));
+    groups.push(finish_group_(
+        external_surface,
+        TargetCategory::ExternalSurface,
+        graph,
+        &alloc,
+    ));
 
     let mut resolved_edges = 0u64;
     let mut external_edges = 0u64;
     for edge in &graph.edges_ {
+        let Some(source_index) = graph.index_of_(&edge.source) else {
+            continue;
+        };
+        if !active_flags[source_index] {
+            continue;
+        }
         match edge.resolution {
-            RelationResolution::Resolved => resolved_edges += 1u64,
+            RelationResolution::Resolved => {
+                if let RelationTarget::Symbol(target) = &edge.target
+                    && let Some(target_index) = graph.index_of_(target)
+                    && active_flags[target_index]
+                {
+                    resolved_edges += 1u64;
+                }
+            }
             RelationResolution::External if edge.kind == RelationKind::ExternalDepends => {
                 external_edges += 1u64;
             }
@@ -484,15 +624,204 @@ where
     Ok(TargetReport {
         algorithm_version: String::from_str_in(TARGETS_ALGORITHM_VERSION, A::clone(&alloc)),
         formula_name: String::from_str_in(params.formula.name(), A::clone(&alloc)),
+        scope: params.scope,
         thresholds,
         groups,
         stats: TargetStats {
-            symbols: graph.symbols_.len() as u64,
+            symbols: active_symbols,
             candidates,
             resolved_edges,
             external_edges,
         },
     })
+}
+
+/// 返回档位相对基础权重的扰动系数。
+fn perturb_factor_(kind: RelationKind) -> f64 {
+    match kind {
+        RelationKind::Contains => 0.75,
+        RelationKind::Impl => 1.25,
+        RelationKind::Uses => 0.75,
+        RelationKind::Calls => 1.25,
+        RelationKind::TypeRef => 0.75,
+        RelationKind::Depends => 1.25,
+        RelationKind::TypeContains => 0.75,
+        RelationKind::SignatureDepends => 1.25,
+        RelationKind::TypeDepends => 0.75,
+        RelationKind::ExternalDepends => 1.25,
+    }
+}
+
+/// 返回固定权重档位的覆盖表。
+fn profile_overrides_(profile: TargetProfile) -> &'static [(RelationKind, f64)] {
+    match profile {
+        TargetProfile::Structural => &[
+            (RelationKind::Contains, 0.0),
+            (RelationKind::Impl, 2.0),
+            (RelationKind::Uses, 0.5),
+            (RelationKind::Calls, 0.5),
+            (RelationKind::TypeRef, 1.5),
+            (RelationKind::Depends, 0.5),
+            (RelationKind::TypeContains, 6.0),
+            (RelationKind::SignatureDepends, 5.0),
+            (RelationKind::TypeDepends, 4.0),
+            (RelationKind::ExternalDepends, 0.0),
+        ],
+        TargetProfile::CallUsage => &[
+            (RelationKind::Contains, 0.0),
+            (RelationKind::Impl, 1.0),
+            (RelationKind::Uses, 1.5),
+            (RelationKind::Calls, 4.0),
+            (RelationKind::TypeRef, 1.5),
+            (RelationKind::Depends, 0.5),
+            (RelationKind::TypeContains, 1.0),
+            (RelationKind::SignatureDepends, 1.0),
+            (RelationKind::TypeDepends, 1.0),
+            (RelationKind::ExternalDepends, 0.0),
+        ],
+        TargetProfile::Syntax => &[
+            (RelationKind::Contains, 1.0),
+            (RelationKind::Impl, 2.5),
+            (RelationKind::Uses, 0.75),
+            (RelationKind::Calls, 0.75),
+            (RelationKind::TypeRef, 0.75),
+            (RelationKind::Depends, 1.0),
+            (RelationKind::TypeContains, 1.0),
+            (RelationKind::SignatureDepends, 1.0),
+            (RelationKind::TypeDepends, 1.0),
+            (RelationKind::ExternalDepends, 0.0),
+        ],
+        TargetProfile::Default | TargetProfile::Perturbed => &[],
+    }
+}
+
+/// 为档位构造权重。
+fn weights_for_profile_<A: AllocatorClone>(
+    profile: TargetProfile,
+    base: &RelationWeights<A>,
+    alloc: A,
+) -> Result<RelationWeights<A>, AnalyzeError> {
+    match profile {
+        TargetProfile::Default => Ok(base.clone()),
+        TargetProfile::Perturbed => {
+            let mut out = RelationWeights::defaults_in(A::clone(&alloc));
+            for (kind, weight) in base.iter() {
+                out.set(kind, weight * perturb_factor_(kind))?;
+            }
+            Ok(out)
+        }
+        TargetProfile::Structural | TargetProfile::CallUsage | TargetProfile::Syntax => {
+            let mut out = RelationWeights::defaults_in(alloc);
+            for (kind, weight) in profile_overrides_(profile) {
+                out.set(*kind, *weight)?;
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// 计算多权重档位共识报告。
+///
+/// 以 `profiles[0]` 为主档位决定分组与展示指标；其余档位提供每档位分类/排名证据、
+/// 分类支持率与排名中位数，并按这些共识字段重排组内条目。
+///
+/// @ability analyze
+/// @domain analysis
+/// @layer analysis_layer
+pub fn analyze_targets_consensus<A: AllocatorClone>(
+    graph: &AnalysisGraph<A>,
+    base_params: &TargetParams<WeightedDegree<A>, A>,
+    profiles: &[TargetProfile],
+    alloc: A,
+) -> Result<TargetReport<A>, AnalyzeError> {
+    if profiles.is_empty() {
+        return Err(AnalyzeError::EmptyProfiles);
+    }
+    let mut reports: Vec<TargetReport<A>, A> =
+        Vec::with_capacity_in(profiles.len(), A::clone(&alloc));
+    for profile in profiles {
+        let weights =
+            weights_for_profile_(*profile, base_params.formula.weights(), A::clone(&alloc))?;
+        let params = TargetParams {
+            formula: WeightedDegree::new(weights),
+            candidate_kinds: base_params.candidate_kinds.clone(),
+            thresholds: base_params.thresholds,
+            scope: base_params.scope,
+        };
+        reports.push(analyze_targets(graph, &params, A::clone(&alloc))?);
+    }
+    let mut maps: Vec<HashMap<SymbolId<A>, ProfileInfo_, RandomState, A>, A> =
+        Vec::with_capacity_in(reports.len(), A::clone(&alloc));
+    for report in &reports {
+        let mut map: HashMap<SymbolId<A>, ProfileInfo_, RandomState, A> =
+            HashMap::with_hasher_in(Default::default(), A::clone(&alloc));
+        for group in &report.groups {
+            for (index, entry) in group.entries.iter().enumerate() {
+                map.insert(
+                    entry.symbol.clone(),
+                    ProfileInfo_ {
+                        category_: group.category,
+                        rank_: (index + 1usize) as u64,
+                        fan_in_: entry.fan_in,
+                        fan_out_: entry.fan_out,
+                    },
+                );
+            }
+        }
+        maps.push(map);
+    }
+    let mut primary = reports.remove(0usize);
+    for group in &mut primary.groups {
+        for entry in &mut group.entries {
+            let mut measures = Vec::with_capacity_in(profiles.len(), A::clone(&alloc));
+            let mut support_count = 0usize;
+            let mut ranks: std::vec::Vec<u64> = std::vec::Vec::new();
+            for (profile, map) in profiles.iter().zip(maps.iter()) {
+                if let Some(info) = map.get(&entry.symbol) {
+                    if info.category_ == group.category {
+                        support_count += 1usize;
+                        ranks.push(info.rank_);
+                    }
+                    measures.push(TargetProfileMeasure {
+                        profile: *profile,
+                        category: Some(info.category_),
+                        rank: Some(info.rank_),
+                        fan_in: Some(info.fan_in_),
+                        fan_out: Some(info.fan_out_),
+                    });
+                } else {
+                    measures.push(TargetProfileMeasure {
+                        profile: *profile,
+                        category: None,
+                        rank: None,
+                        fan_in: None,
+                        fan_out: None,
+                    });
+                }
+            }
+            entry.profile_measures = measures;
+            entry.category_support = support_count as f64 / profiles.len() as f64;
+            ranks.sort_unstable();
+            entry.rank_median = if ranks.is_empty() {
+                0.0f64
+            } else if ranks.len() % 2usize == 1usize {
+                ranks[ranks.len() / 2usize] as f64
+            } else {
+                (ranks[ranks.len() / 2usize - 1usize] + ranks[ranks.len() / 2usize]) as f64 / 2.0f64
+            };
+        }
+        group.entries.sort_unstable_by(|left, right| {
+            right
+                .category_support
+                .total_cmp(&left.category_support)
+                .then_with(|| left.rank_median.total_cmp(&right.rank_median))
+                .then_with(|| left.consensus_rank.cmp(&right.consensus_rank))
+        });
+        for (index, entry) in group.entries.iter_mut().enumerate() {
+            entry.consensus_rank = (index + 1usize) as u64;
+        }
+    }
+    Ok(primary)
 }
 
 #[cfg(test)]
@@ -502,14 +831,15 @@ mod tests_ {
     use abs_str::String as AbsString;
     use bumplist_alloc::{BigPage, BumpListAlloc, PageSize};
     use cqb_core::indexing::{
-        RelationResolution, RelationSnapshot, RelationTarget, SourcePos, SourceSpan, SymbolId,
-        SymbolSnapshot, TextRange, Visibility,
+        CfgCondition, RelationResolution, RelationSnapshot, RelationTarget, SourcePos, SourceSpan,
+        SymbolId, SymbolSnapshot, TextRange, Visibility,
     };
 
     use super::*;
     use crate::{
         degree::{DegreeFormula, DegreeItem, DegreeValue, WeightedDegree},
         error::AnalyzeError,
+        scope::{TargetProfile, TargetScope},
         weights::RelationWeights,
     };
 
@@ -546,13 +876,32 @@ mod tests_ {
             full_path: AbsString::from_str_in(&format!("demo::{name}"), A::clone(alloc)),
             crate_name: Some(AbsString::from_str_in("demo", A::clone(alloc))),
             module_path: Vec::new_in(A::clone(alloc)),
-            visibility: Visibility::Public,
+            cfg: None,
+            visibility: Visibility::Private,
             signature: AbsString::from_str_in(&format!("pub {name}"), A::clone(alloc)),
             doc: AbsString::from_str_in("", A::clone(alloc)),
             span: span_in_(alloc),
             tags: Vec::new_in(A::clone(alloc)),
             fingerprint: 1u64,
         }
+    }
+
+    /// 为符号设置测试 cfg 条件。
+    fn cfg_symbol_in_<A: AllocatorClone>(
+        mut symbol: SymbolSnapshot<A>,
+        alloc: &A,
+        conditions: &[&str],
+        test_entry: bool,
+    ) -> SymbolSnapshot<A> {
+        let mut list = Vec::new_in(A::clone(alloc));
+        for condition in conditions {
+            list.push(AbsString::from_str_in(condition, A::clone(alloc)));
+        }
+        symbol.cfg = Some(CfgCondition {
+            conditions: list,
+            test_entry,
+        });
+        symbol
     }
 
     /// 构造测试用内部关系。
@@ -697,6 +1046,7 @@ mod tests_ {
                 fan_out_low: Some(0.0),
                 fan_out_high: Some(0.0),
             },
+            scope: TargetScope::Production,
         }
     }
 
@@ -711,6 +1061,7 @@ mod tests_ {
                 TargetCategory::LowInHighOut => 1u8,
                 TargetCategory::HighInHighOut => 2u8,
                 TargetCategory::LowInLowOut => 3u8,
+                TargetCategory::ExternalSurface => 4u8,
             };
             for entry in &group.entries {
                 out.push((
@@ -813,6 +1164,7 @@ mod tests_ {
             formula: WeightedDegree::new(RelationWeights::defaults_in(Global)),
             candidate_kinds: default_candidate_kinds_in(Global),
             thresholds: TargetThresholdOverrides::default(),
+            scope: TargetScope::Production,
         };
         let report = analyze_targets(&graph, &params, Global).expect("分析应成功");
         assert_eq!(report.thresholds.fan_in_low, 0.0);
@@ -1011,6 +1363,7 @@ mod tests_ {
                 fan_out_low: Some(0.0),
                 fan_out_high: Some(0.0),
             },
+            scope: TargetScope::Production,
         };
         let report = analyze_targets(&graph, &params, Global).expect("自定义公式分析应成功");
         assert_eq!(report.formula_name.as_str(), "occurrence");
@@ -1056,6 +1409,7 @@ mod tests_ {
                     fan_in_high: Some(1.0),
                     ..TargetThresholdOverrides::default()
                 },
+                scope: TargetScope::Production,
             },
             Global,
         );
@@ -1072,6 +1426,7 @@ mod tests_ {
                     fan_out_low: Some(f64::NAN),
                     ..TargetThresholdOverrides::default()
                 },
+                scope: TargetScope::Production,
             },
             Global,
         );
@@ -1108,5 +1463,258 @@ mod tests_ {
             .expect("BumpListAlloc 分析应成功");
 
         assert_eq!(signature_(&report_global), signature_(&report_bump));
+    }
+
+    /// 测试目标：production 作用域排除 test-only 符号及其边，test 作用域以 test-only 为候选，
+    /// all 作用域保留全量口径；测试入口进入 external_surface。
+    /// Test goal: production scope excludes test-only symbols and their edges, test scope uses
+    /// test-only symbols as candidates, all keeps the full graph, and test entries land in
+    /// external_surface.
+    ///
+    /// - 手段：构造生产函数 P、测试函数 T、测试入口 TE，并添加 T→P、TE→P 调用边；
+    ///   分别以 production/test/all 作用域及 low=0/high=1 阈值分析。
+    /// - 判定：production 只有 P 且边为 0、P 为双低；test 候选为 T/TE、T 为低扇入高扇出、
+    ///   TE 为 external_surface、P 不出现；all 中 P 因两个测试调用源进入高扇入低扇出。
+    /// - Method: build production P, test fn T, test entry TE with T->P and TE->P calls, then
+    ///   analyze under production/test/all scopes with low=0/high=1 thresholds.
+    /// - Verdict: production has only P with zero edges and P is double-low; test candidates
+    ///   are T/TE where T is low-in/high-out, TE is external_surface and P is absent; in all,
+    ///   P becomes high-in/low-out because two test sources call it.
+    #[test]
+    fn scopes_filter_test_code_and_keep_test_view() {
+        let p = symbol_in_(&Global, DeclKind::Function, "P");
+        let t = cfg_symbol_in_(
+            symbol_in_(&Global, DeclKind::Function, "T"),
+            &Global,
+            &["test"],
+            false,
+        );
+        let te = cfg_symbol_in_(
+            symbol_in_(&Global, DeclKind::Function, "TE"),
+            &Global,
+            &["test"],
+            true,
+        );
+        let mut symbols = Vec::new_in(Global);
+        symbols.push(p.clone());
+        symbols.push(t.clone());
+        symbols.push(te.clone());
+        let mut relations = Vec::new_in(Global);
+        relations.push(relation_in_(
+            &Global,
+            &t.id,
+            &p.id,
+            RelationKind::Calls,
+            RelationResolution::Resolved,
+        ));
+        relations.push(relation_in_(
+            &Global,
+            &te.id,
+            &p.id,
+            RelationKind::Calls,
+            RelationResolution::Resolved,
+        ));
+        let graph = AnalysisGraph::from_snapshot(&symbols, &relations, Global);
+        let thresholds = TargetThresholdOverrides {
+            fan_in_low: Some(0.0),
+            fan_in_high: Some(1.0),
+            fan_out_low: Some(0.0),
+            fan_out_high: Some(1.0),
+        };
+        let params_for_ = |scope: TargetScope| TargetParams {
+            formula: WeightedDegree::new(RelationWeights::defaults_in(Global)),
+            candidate_kinds: default_candidate_kinds_in(Global),
+            thresholds,
+            scope,
+        };
+
+        let production = analyze_targets(&graph, &params_for_(TargetScope::Production), Global)
+            .expect("production 分析应成功");
+        assert_eq!(production.stats.symbols, 1u64);
+        assert_eq!(production.stats.candidates, 1u64);
+        assert_eq!(production.stats.resolved_edges, 0u64);
+        assert_eq!(
+            find_entry_(&production, "P").map(|(category, _)| category),
+            Some(TargetCategory::LowInLowOut)
+        );
+        assert!(find_entry_(&production, "T").is_none());
+        assert!(find_entry_(&production, "TE").is_none());
+
+        let tests = analyze_targets(&graph, &params_for_(TargetScope::Test), Global)
+            .expect("test 分析应成功");
+        assert_eq!(tests.stats.symbols, 3u64);
+        assert_eq!(tests.stats.candidates, 2u64);
+        assert_eq!(tests.stats.resolved_edges, 2u64);
+        assert_eq!(
+            find_entry_(&tests, "T").map(|(category, _)| category),
+            Some(TargetCategory::LowInHighOut)
+        );
+        assert_eq!(
+            find_entry_(&tests, "TE").map(|(category, _)| category),
+            Some(TargetCategory::ExternalSurface)
+        );
+        assert!(find_entry_(&tests, "P").is_none());
+
+        let all = analyze_targets(&graph, &params_for_(TargetScope::All), Global)
+            .expect("all 分析应成功");
+        assert_eq!(all.stats.symbols, 3u64);
+        assert_eq!(all.stats.candidates, 3u64);
+        assert_eq!(
+            find_entry_(&all, "P").map(|(category, _)| category),
+            Some(TargetCategory::HighInLowOut)
+        );
+        assert_eq!(
+            find_entry_(&all, "TE").map(|(category, _)| category),
+            Some(TargetCategory::ExternalSurface)
+        );
+    }
+
+    /// 测试目标：public 低内部扇入符号进入 external_surface，而私有低扇入符号仍可判双低。
+    /// Test goal: public low-internal-fan-in symbols go to external_surface while private
+    /// low-degree symbols can still be double-low.
+    ///
+    /// - 手段：构造公开无引用函数 PubLow、私有无引用函数 PrivLow、被 Caller 调用的公开函数
+    ///   PubHigh 与私有 Caller，阈值 low=0/high=1 下分析 production 作用域。
+    /// - 判定：PubLow 为 external_surface；PrivLow 为双低；PubHigh 因内部扇入达标进入
+    ///   高扇入低扇出；Caller 为低扇入高扇出。
+    /// - Method: build unreferenced public PubLow, private PrivLow, public PubHigh called by
+    ///   private Caller, and analyze production scope with low=0/high=1 thresholds.
+    /// - Verdict: PubLow is external_surface; PrivLow is double-low; PubHigh reaches
+    ///   high-in/low-out via internal fan-in; Caller is low-in/high-out.
+    #[test]
+    fn public_low_fanin_goes_to_external_surface() {
+        let mut pub_low = symbol_in_(&Global, DeclKind::Function, "PubLow");
+        pub_low.visibility = Visibility::Public;
+        let priv_low = symbol_in_(&Global, DeclKind::Function, "PrivLow");
+        let mut pub_high = symbol_in_(&Global, DeclKind::Function, "PubHigh");
+        pub_high.visibility = Visibility::Public;
+        let caller = symbol_in_(&Global, DeclKind::Function, "Caller");
+        let mut symbols = Vec::new_in(Global);
+        symbols.push(pub_low.clone());
+        symbols.push(priv_low.clone());
+        symbols.push(pub_high.clone());
+        symbols.push(caller.clone());
+        let mut relations = Vec::new_in(Global);
+        relations.push(relation_in_(
+            &Global,
+            &caller.id,
+            &pub_high.id,
+            RelationKind::Calls,
+            RelationResolution::Resolved,
+        ));
+        let graph = AnalysisGraph::from_snapshot(&symbols, &relations, Global);
+        let params = TargetParams {
+            formula: WeightedDegree::new(RelationWeights::defaults_in(Global)),
+            candidate_kinds: default_candidate_kinds_in(Global),
+            thresholds: TargetThresholdOverrides {
+                fan_in_low: Some(0.0),
+                fan_in_high: Some(1.0),
+                fan_out_low: Some(0.0),
+                fan_out_high: Some(1.0),
+            },
+            scope: TargetScope::Production,
+        };
+        let report = analyze_targets(&graph, &params, Global).expect("分析应成功");
+        assert_eq!(
+            find_entry_(&report, "PubLow").map(|(category, _)| category),
+            Some(TargetCategory::ExternalSurface)
+        );
+        assert_eq!(
+            find_entry_(&report, "PrivLow").map(|(category, _)| category),
+            Some(TargetCategory::LowInLowOut)
+        );
+        assert_eq!(
+            find_entry_(&report, "PubHigh").map(|(category, _)| category),
+            Some(TargetCategory::HighInLowOut)
+        );
+        assert_eq!(
+            find_entry_(&report, "Caller").map(|(category, _)| category),
+            Some(TargetCategory::LowInHighOut)
+        );
+    }
+
+    /// 测试目标：多档位共识报告包含每档位度量、分类支持率、排名中位数与平滑比值。
+    /// Test goal: the multi-profile consensus report includes per-profile measures, category
+    /// support, median rank and the smoothed ratio.
+    ///
+    /// - 手段：构造 A→C TypeContains、B→C Calls，运行 default/structural/call_usage 三档位。
+    /// - 判定：A 的三档位 fan_out 为 4/6/1，B 为 2/0.5/4；A 共识名次 1、B 为 2；
+    ///   category_support 均为 1，A 的平滑比值为 0.9，B 约为 0.8333。
+    /// - Method: build A->C TypeContains and B->C Calls, run default/structural/call_usage.
+    /// - Verdict: A's per-profile fan_out is 4/6/1 and B's is 2/0.5/4; consensus ranks are
+    ///   A=1 and B=2; category_support is 1 for both, A's smoothed ratio is 0.9 and B's is
+    ///   about 0.8333.
+    #[test]
+    fn consensus_profiles_and_smoothed_ratio() {
+        let a = symbol_in_(&Global, DeclKind::Function, "A");
+        let b = symbol_in_(&Global, DeclKind::Function, "B");
+        let c = symbol_in_(&Global, DeclKind::Function, "C");
+        let mut symbols = Vec::new_in(Global);
+        symbols.push(a.clone());
+        symbols.push(b.clone());
+        symbols.push(c.clone());
+        let mut relations = Vec::new_in(Global);
+        relations.push(relation_in_(
+            &Global,
+            &a.id,
+            &c.id,
+            RelationKind::TypeContains,
+            RelationResolution::Resolved,
+        ));
+        relations.push(relation_in_(
+            &Global,
+            &b.id,
+            &c.id,
+            RelationKind::Calls,
+            RelationResolution::Resolved,
+        ));
+        let graph = AnalysisGraph::from_snapshot(&symbols, &relations, Global);
+        let params = TargetParams {
+            formula: WeightedDegree::new(RelationWeights::defaults_in(Global)),
+            candidate_kinds: default_candidate_kinds_in(Global),
+            thresholds: TargetThresholdOverrides {
+                fan_in_low: Some(0.0),
+                fan_in_high: Some(0.0),
+                fan_out_low: Some(0.0),
+                fan_out_high: Some(0.0),
+            },
+            scope: TargetScope::Production,
+        };
+        let profiles = [
+            TargetProfile::Default,
+            TargetProfile::Structural,
+            TargetProfile::CallUsage,
+        ];
+        let report =
+            analyze_targets_consensus(&graph, &params, &profiles, Global).expect("共识分析应成功");
+        assert_eq!(report.groups.len(), 5usize);
+        let (category, entry_a) = find_entry_(&report, "A").expect("A 应进入列表");
+        assert_eq!(category, TargetCategory::LowInHighOut);
+        assert_eq!(entry_a.profile_measures.len(), 3usize);
+        let fan_out_of_ = |entry: &TargetEntry<Global>, profile: TargetProfile| {
+            entry
+                .profile_measures
+                .iter()
+                .find(|measure| measure.profile == profile)
+                .and_then(|measure| measure.fan_out)
+                .expect("档位度量应存在")
+        };
+        assert_eq!(fan_out_of_(entry_a, TargetProfile::Default), 4.0);
+        assert_eq!(fan_out_of_(entry_a, TargetProfile::Structural), 6.0);
+        assert_eq!(fan_out_of_(entry_a, TargetProfile::CallUsage), 1.0);
+        assert_eq!(entry_a.category_support, 1.0);
+        assert_eq!(entry_a.rank_median, 1.0);
+        assert_eq!(entry_a.consensus_rank, 1u64);
+        assert!((entry_a.instability - 0.9).abs() < 1e-12);
+
+        let (_, entry_b) = find_entry_(&report, "B").expect("B 应进入列表");
+        assert_eq!(fan_out_of_(entry_b, TargetProfile::Default), 2.0);
+        assert_eq!(fan_out_of_(entry_b, TargetProfile::Structural), 0.5);
+        assert_eq!(fan_out_of_(entry_b, TargetProfile::CallUsage), 4.0);
+        assert_eq!(entry_b.category_support, 1.0);
+        assert_eq!(entry_b.rank_median, 2.0);
+        assert_eq!(entry_b.consensus_rank, 2u64);
+        let expected_ratio = 2.5 / 3.0;
+        assert!((entry_b.instability - expected_ratio).abs() < 1e-12);
     }
 }

@@ -12,14 +12,16 @@ use compio::runtime::spawn_blocking;
 use cqb_core::indexing::{
     RelationKind, SymbolHit, SymbolId, SymbolSnapshot, TARGETS_DEFAULT_LIMIT, TARGETS_MAX_LIMIT,
     TargetCategory as WireCategory, TargetEntry as WireEntry, TargetFormula,
-    TargetGroup as WireGroup, TargetParamsEcho, TargetStats as WireStats,
+    TargetGroup as WireGroup, TargetParamsEcho, TargetProfile as WireProfile,
+    TargetProfileMeasure as WireProfileMeasure, TargetScope as WireScope, TargetStats as WireStats,
     TargetThresholds as WireThresholds, TargetsRequest, TargetsResponse,
 };
 use cqb_http::server::{error_response, json_response};
 use cqb_rs_analyze::{
-    AnalysisGraph, RelationWeights, TargetCategory, TargetParams, TargetReport,
-    TargetThresholdOverrides as AnalyzeThresholdOverrides, WeightedDegree, analyze_targets,
-    default_candidate_kinds_in,
+    AnalysisGraph, RelationWeights, TargetCategory, TargetParams, TargetProfile,
+    TargetProfileMeasure, TargetReport, TargetScope,
+    TargetThresholdOverrides as AnalyzeThresholdOverrides, WeightedDegree,
+    analyze_targets_consensus, default_candidate_kinds_in,
 };
 
 use crate::{AppState_, http::db_error_response_};
@@ -35,7 +37,9 @@ where
     };
     let TargetsRequest {
         revision,
+        scope,
         formula,
+        profiles,
         weights,
         kinds,
         thresholds,
@@ -44,6 +48,33 @@ where
     } = request;
     let formula = formula.unwrap_or(TargetFormula::Weighted);
     let formula_echo = formula;
+    let scope = match scope.unwrap_or(WireScope::Production) {
+        WireScope::Production => TargetScope::Production,
+        WireScope::Test => TargetScope::Test,
+        WireScope::All => TargetScope::All,
+    };
+    let wire_profiles = match profiles {
+        Some(profiles) if profiles.is_empty() => {
+            return error_response(StatusCode::BAD_REQUEST, "profiles 不能为空");
+        }
+        Some(profiles) => profiles,
+        None => {
+            let mut default = Vec::with_capacity_in(1usize, Global);
+            default.push(WireProfile::Default);
+            default
+        }
+    };
+    let profiles_echo = wire_profiles.clone();
+    let mut analyze_profiles = Vec::with_capacity_in(wire_profiles.len(), Global);
+    for profile in wire_profiles {
+        analyze_profiles.push(match profile {
+            WireProfile::Default => TargetProfile::Default,
+            WireProfile::Structural => TargetProfile::Structural,
+            WireProfile::CallUsage => TargetProfile::CallUsage,
+            WireProfile::Syntax => TargetProfile::Syntax,
+            WireProfile::Perturbed => TargetProfile::Perturbed,
+        });
+    }
 
     let mut effective_weights = RelationWeights::defaults_in(Global);
     if let Some(overrides) = weights {
@@ -87,6 +118,7 @@ where
         formula: WeightedDegree::new(effective_weights),
         candidate_kinds,
         thresholds: threshold_overrides,
+        scope,
     };
     let revision_echo = revision.clone();
     let revision_for_db = revision.map(|value| value.as_str().to_string());
@@ -94,7 +126,7 @@ where
     let result = spawn_blocking(move || {
         let snapshot = db.snapshot(revision_for_db.as_deref())?;
         let graph = AnalysisGraph::from_snapshot(&snapshot.symbols, &snapshot.relations, Global);
-        let report = analyze_targets(&graph, &params, Global);
+        let report = analyze_targets_consensus(&graph, &params, &analyze_profiles, Global);
         Ok::<_, cidb::DbError>((snapshot, report))
     })
     .await;
@@ -121,6 +153,7 @@ where
     let TargetReport {
         algorithm_version,
         formula_name: _,
+        scope: _,
         thresholds,
         groups: report_groups,
         stats,
@@ -133,6 +166,7 @@ where
             TargetCategory::LowInHighOut => WireCategory::LowInHighOut,
             TargetCategory::HighInHighOut => WireCategory::HighInHighOut,
             TargetCategory::LowInLowOut => WireCategory::LowInLowOut,
+            TargetCategory::ExternalSurface => WireCategory::ExternalSurface,
         };
         let start = usize::try_from(offset)
             .unwrap_or(usize::MAX)
@@ -147,12 +181,21 @@ where
                 symbol: (*symbol).clone(),
                 revision: revision_echo.clone(),
             };
+            let mut profile_measures = Vec::with_capacity_in(entry.profile_measures.len(), Global);
+            for measure in entry.profile_measures {
+                profile_measures.push(profile_measure_to_wire_(measure));
+            }
             entries.push(WireEntry {
                 hit,
                 fan_in: entry.fan_in,
                 fan_out: entry.fan_out,
                 fan_in_by_kind: kind_map_to_wire_(entry.fan_in_by_kind),
                 fan_out_by_kind: kind_map_to_wire_(entry.fan_out_by_kind),
+                instability: entry.instability,
+                consensus_rank: entry.consensus_rank,
+                category_support: entry.category_support,
+                rank_median: entry.rank_median,
+                profile_measures,
             });
         }
         groups.push(WireGroup {
@@ -165,7 +208,13 @@ where
         revision: revision_echo,
         algorithm_version,
         params: TargetParamsEcho {
+            scope: match scope {
+                TargetScope::Production => WireScope::Production,
+                TargetScope::Test => WireScope::Test,
+                TargetScope::All => WireScope::All,
+            },
             formula: formula_echo,
+            profiles: profiles_echo,
             weights: weights_echo,
             kinds: kinds_echo,
             thresholds: WireThresholds {
@@ -186,6 +235,29 @@ where
         },
     };
     encode_response_(response)
+}
+
+/// 把分析 crate 的档位度量映射为线上类型。
+fn profile_measure_to_wire_(measure: TargetProfileMeasure) -> WireProfileMeasure {
+    WireProfileMeasure {
+        profile: match measure.profile {
+            TargetProfile::Default => WireProfile::Default,
+            TargetProfile::Structural => WireProfile::Structural,
+            TargetProfile::CallUsage => WireProfile::CallUsage,
+            TargetProfile::Syntax => WireProfile::Syntax,
+            TargetProfile::Perturbed => WireProfile::Perturbed,
+        },
+        category: measure.category.map(|category| match category {
+            TargetCategory::HighInLowOut => WireCategory::HighInLowOut,
+            TargetCategory::LowInHighOut => WireCategory::LowInHighOut,
+            TargetCategory::HighInHighOut => WireCategory::HighInHighOut,
+            TargetCategory::LowInLowOut => WireCategory::LowInLowOut,
+            TargetCategory::ExternalSurface => WireCategory::ExternalSurface,
+        }),
+        rank: measure.rank,
+        fan_in: measure.fan_in,
+        fan_out: measure.fan_out,
+    }
 }
 
 /// 把分析 crate 的关系种类键映射为线上字符串键。

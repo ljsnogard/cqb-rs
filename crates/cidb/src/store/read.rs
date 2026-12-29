@@ -1,15 +1,16 @@
 //! cidb 存储层的符号、关系与快照读取。
 
+use std::collections::BTreeMap;
 use cqb_core::indexing::{
-    CheckStatus, RelationSnapshot, Snapshot, SymbolSnapshot,
+    CfgCondition, CheckStatus, RelationSnapshot, Snapshot, SymbolSnapshot,
 };
 
 use crate::error::DbError;
 
 use super::{
     rows::{
-        RELATION_COLUMNS_, SYMBOL_COLUMNS_, int_, relation_from_row_, row_text_, symbol_from_row_,
-        text_,
+        RELATION_COLUMNS_, SYMBOL_COLUMNS_, decode_cfg_conditions_, int_, relation_from_row_,
+        row_int_, row_text_, symbol_from_row_, text_,
     },
     state::WorkerState_,
     tags::effective_tags_with_vocabulary_,
@@ -32,7 +33,8 @@ impl WorkerState_ {
             return Ok(None);
         };
         let tags = self.load_effective_tags_(version_id, key)?;
-        Ok(Some(symbol_from_row_(row, tags)?))
+        let cfg = self.load_cfg_(version_id, key)?;
+        Ok(Some(symbol_from_row_(row, tags, cfg)?))
     }
 
     /// 加载指定版本中的一条关系。
@@ -50,6 +52,47 @@ impl WorkerState_ {
         rows.first().map(relation_from_row_).transpose()
     }
 
+    /// 加载指定符号的 cfg 归属。
+    fn load_cfg_(
+        &self,
+        version_id: i64,
+        key: &str,
+    ) -> Result<Option<CfgCondition>, DbError> {
+        let rows = self.rows_(
+            "SELECT conditions, test_entry FROM symbol_cfg WHERE version_id = ? AND symbol_key = ?",
+            vec![int_(version_id), text_(key)],
+        )?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        Ok(Some(CfgCondition {
+            conditions: decode_cfg_conditions_(&row_text_(row, 0usize)?)?,
+            test_entry: row_int_(row, 1usize)? != 0,
+        }))
+    }
+
+    /// 加载指定版本的全部 cfg 归属。
+    fn load_all_cfg_(
+        &self,
+        version_id: i64,
+    ) -> Result<BTreeMap<String, CfgCondition>, DbError> {
+        let rows = self.rows_(
+            "SELECT symbol_key, conditions, test_entry FROM symbol_cfg WHERE version_id = ?",
+            vec![int_(version_id)],
+        )?;
+        let mut out = BTreeMap::new();
+        for row in &rows {
+            out.insert(
+                row_text_(row, 0usize)?,
+                CfgCondition {
+                    conditions: decode_cfg_conditions_(&row_text_(row, 1usize)?)?,
+                    test_entry: row_int_(row, 2usize)? != 0,
+                },
+            );
+        }
+        Ok(out)
+    }
+
     /// 加载指定版本的完整快照。
     pub(crate) fn load_snapshot_(&self, version_id: i64) -> Result<Snapshot, DbError> {
         let version = self.version_by_id_(version_id)?;
@@ -60,13 +103,14 @@ impl WorkerState_ {
             vec![int_(version_id)],
         )?;
         let mut tags_by_key = self.load_all_raw_tags_(version_id)?;
+        let mut cfg_by_key = self.load_all_cfg_(version_id)?;
         let approved = self.load_approved_vocabulary_()?;
         let mut symbols = Vec::new();
         for row in &symbol_rows {
             let key = row_text_(row, 0usize)?;
             let raw_tags = tags_by_key.remove(&key).unwrap_or_default();
             let tags = effective_tags_with_vocabulary_(&raw_tags, &approved);
-            symbols.push(symbol_from_row_(row, tags)?);
+            symbols.push(symbol_from_row_(row, tags, cfg_by_key.remove(&key))?);
         }
         let relation_rows = self.rows_(
             &format!(
@@ -108,7 +152,8 @@ impl WorkerState_ {
         for row in &rows {
             let key = row_text_(row, 0usize)?;
             let tags = self.load_effective_tags_(version_id, &key)?;
-            out.push(symbol_from_row_(row, tags)?);
+            let cfg = self.load_cfg_(version_id, &key)?;
+            out.push(symbol_from_row_(row, tags, cfg)?);
         }
         Ok(out)
     }

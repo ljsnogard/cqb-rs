@@ -21,12 +21,12 @@ pub use query::{
     HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField, QueryRequest,
     QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit, RelationQuery,
     SymbolHistoryEntry, SymbolHit, TARGETS_DEFAULT_LIMIT, TARGETS_MAX_LIMIT, TagFilter,
-    TargetCategory, TargetEntry, TargetFormula, TargetGroup, TargetParamsEcho, TargetStats,
-    TargetThresholdOverrides, TargetThresholds, TargetsRequest, TargetsResponse,
-    parse_tag_filter,
+    TargetCategory, TargetEntry, TargetFormula, TargetGroup, TargetParamsEcho, TargetProfile,
+    TargetProfileMeasure, TargetScope, TargetStats, TargetThresholdOverrides, TargetThresholds,
+    TargetsRequest, TargetsResponse, parse_tag_filter,
 };
 pub use symbol::{
-    CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,
+    CfgCondition, CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,
     RelationChange, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, Snapshot,
     SymbolChange, SymbolId, SymbolSnapshot, VersionInfo, VersionMeta, Visibility, delta_from_snapshots,
     diff_relations, diff_symbols, symbol_from_decl,

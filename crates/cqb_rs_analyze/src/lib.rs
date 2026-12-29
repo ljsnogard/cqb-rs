@@ -10,15 +10,17 @@ extern crate alloc;
 mod degree;
 mod error;
 mod model;
+mod scope;
 mod targets;
 mod weights;
 
 pub use degree::{DegreeFormula, DegreeItem, DegreeValue, WeightedAccumulator, WeightedDegree};
 pub use error::AnalyzeError;
 pub use model::{AnalysisGraph, AnalysisRelation, AnalysisSymbol};
+pub use scope::{TargetProfile, TargetScope};
 pub use targets::{
     DEFAULT_CANDIDATE_KINDS, TARGETS_ALGORITHM_VERSION, TargetCategory, TargetEntry, TargetGroup,
-    TargetParams, TargetReport, TargetStats, TargetThresholdOverrides, TargetThresholds,
-    analyze_targets, default_candidate_kinds_in,
+    TargetParams, TargetProfileMeasure, TargetReport, TargetStats, TargetThresholdOverrides,
+    TargetThresholds, analyze_targets, analyze_targets_consensus, default_candidate_kinds_in,
 };
 pub use weights::RelationWeights;

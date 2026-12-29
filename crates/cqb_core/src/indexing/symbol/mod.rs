@@ -12,7 +12,7 @@ pub use diff::{
     delta_from_snapshots, diff_relations, diff_symbols, symbol_from_decl,
 };
 pub use model::{
-    CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,
+    CfgCondition, CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,
     RelationChange, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, Snapshot,
     SymbolChange, SymbolId, SymbolSnapshot, VersionInfo, VersionMeta, Visibility,
 };

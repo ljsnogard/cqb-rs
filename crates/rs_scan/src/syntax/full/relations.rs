@@ -110,6 +110,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             full_path,
             crate_name: self.crate_name_.clone(),
             module_path: self.module_path_.clone(),
+            cfg: self.current_cfg_(),
             visibility,
             signature,
             doc: AbsString::from_str_in("", A::clone(self.alloc_)),

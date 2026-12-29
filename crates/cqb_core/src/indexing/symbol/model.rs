@@ -107,6 +107,22 @@ pub enum Visibility<A: Allocator = Global> {
     Restricted(String<A>),
 }
 
+/// 条件编译归属。
+///
+/// 条件表达式保存原始规范化文本（例如 `test`、`feature = "gui"`），多个条件按 AND
+/// 组合；`test_entry` 标记 `#[test]` 等测试入口。后续分析配置可基于这些条件求值。
+///
+/// @ability model
+/// @domain symbol
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct CfgCondition<A: Allocator = Global> {
+    /// 继承后的 `#[cfg(...)]` 条件表达式列表。
+    pub conditions: Vec<abs_str::String<A>, A>,
+    /// 是否为测试入口（`#[test]`、`#[compio::test]` 等）。
+    pub test_entry: bool,
+}
+
 /// 一个被索引的代码符号。
 ///
 /// @ability model
@@ -124,6 +140,8 @@ pub struct SymbolSnapshot<A: Allocator = Global> {
     pub crate_name: Option<String<A>>,
     /// 文件级模块路径，按段存储。
     pub module_path: Vec<String<A>, A>,
+    /// 条件编译归属；`None` 表示无条件。
+    pub cfg: Option<CfgCondition<A>>,
     /// 可见性。
     pub visibility: Visibility<A>,
     /// 折叠空白后的签名头部文本。

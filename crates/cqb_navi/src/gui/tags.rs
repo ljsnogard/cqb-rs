@@ -449,6 +449,7 @@ mod tests_ {
             full_path: AbsString::from_str_in("demo::demo", StdGlobal),
             crate_name: None,
             module_path: Vec::new(),
+            cfg: None,
             visibility: Visibility::Public,
             signature: AbsString::from_str_in("pub struct demo", StdGlobal),
             doc: AbsString::from_str_in("", StdGlobal),

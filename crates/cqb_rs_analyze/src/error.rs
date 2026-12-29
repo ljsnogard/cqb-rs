@@ -30,6 +30,8 @@ pub enum AnalyzeError {
         /// 阈值轴（`fan_in` 或 `fan_out`）。
         axis: &'static str,
     },
+    /// 权重档位列表为空。
+    EmptyProfiles,
 }
 
 impl fmt::Display for AnalyzeError {
@@ -44,6 +46,7 @@ impl fmt::Display for AnalyzeError {
             AnalyzeError::ThresholdOrder { axis } => {
                 write!(formatter, "阈值 {axis} 的 low 不能大于 high")
             }
+            AnalyzeError::EmptyProfiles => write!(formatter, "profiles 不能为空"),
         }
     }
 }

@@ -76,6 +76,7 @@ fn symbol_(
         full_path: AbsString::from_str_in(&format!("demo::{name}"), Global),
         crate_name: Some(AbsString::from_str_in("demo", Global)),
         module_path: Vec::new(),
+        cfg: None,
         visibility: cqb_core::indexing::Visibility::Public,
         signature: AbsString::from_str_in(&format!("pub {name}"), Global),
         doc: AbsString::from_str_in("文档", Global),

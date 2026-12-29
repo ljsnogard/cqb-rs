@@ -13,13 +13,14 @@ use syn::{
 use crate::semantics::generic_names_;
 
 use super::{
-    builder::Builder_,
+    builder::{Builder_, item_attributes_},
     paths::visibility_of_,
 };
 
 impl<A: Allocator + Clone> Builder_<'_, A> {
     /// 解析一个 item 并递归处理子项与关系。
     pub(super) fn walk_item_(&mut self, item: &Item, parent_path: &[AbsString<A>], parent_id: &SymbolId<A>) {
+        let marker = self.begin_cfg_(item_attributes_(item));
         match item {
             Item::Use(item_use) => self.add_use_(parent_id, item_use),
             Item::Mod(item_mod) => self.walk_mod_(item_mod, parent_path, parent_id),
@@ -63,6 +64,7 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
             Item::Macro(item_macro) => self.walk_macro_(item_macro, parent_path, parent_id),
             _ => {}
         }
+        self.end_cfg_(marker);
     }
 
     /// 遍历一组 item。

@@ -6,9 +6,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use abs_str::String as AbsString;
 use cqb_core::indexing::{
-    DeclKind, RelationSnapshot, SymbolId, SymbolSnapshot,
+    CfgCondition, DeclKind, RelationSnapshot, SymbolId, SymbolSnapshot,
 };
 use proc_macro2::Span;
+use syn::{Attribute, ImplItem, Item, Meta, TraitItem};
 
 use crate::{
     model::ScanDiagnostic,
@@ -51,10 +52,73 @@ pub(super) struct Builder_<'a, A: Allocator + Clone> {
     pub(super) diagnostics_: Vec<ScanDiagnostic<A>, A>,
     /// 已收集的 use 导入别名（alias -> 规范化目标路径）。
     pub(super) imports_: Vec<(AbsString<A>, AbsString<A>), A>,
+    /// 当前继承的 cfg 条件栈（多个条件按 AND 组合）。
+    pub(super) cfg_stack_: Vec<AbsString<A>, A>,
+    /// 当前声明是否为测试入口。
+    pub(super) test_entry_: bool,
 }
 
 
 impl<A: Allocator + Clone> Builder_<'_, A> {
+    /// 加入一个去重后的 cfg 条件。
+    fn push_cfg_condition_(&mut self, condition: &str) {
+        if self
+            .cfg_stack_
+            .iter()
+            .any(|existing| existing.as_str() == condition)
+        {
+            return;
+        }
+        self.cfg_stack_
+            .push(AbsString::from_str_in(condition, A::clone(self.alloc_)));
+    }
+
+    /// 进入一个声明的 cfg 上下文，返回恢复标记。
+    pub(super) fn begin_cfg_(&mut self, attrs: &[Attribute]) -> (usize, bool) {
+        let marker = (self.cfg_stack_.len(), self.test_entry_);
+        let mut test_entry = marker.1;
+        for attr in attrs {
+            if attr.path().is_ident("cfg")
+                && let Meta::List(list) = &attr.meta
+            {
+                let condition = list.tokens.to_string();
+                if !condition.is_empty() {
+                    self.push_cfg_condition_(&condition);
+                }
+            } else if attr
+                .path()
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "test")
+            {
+                test_entry = true;
+                self.push_cfg_condition_("test");
+            }
+        }
+        self.test_entry_ = test_entry;
+        marker
+    }
+
+    /// 恢复进入声明前的 cfg 上下文。
+    pub(super) fn end_cfg_(&mut self, marker: (usize, bool)) {
+        self.cfg_stack_.truncate(marker.0);
+        self.test_entry_ = marker.1;
+    }
+
+    /// 返回当前声明的 cfg 归属。
+    pub(super) fn current_cfg_(&self) -> Option<CfgCondition<A>> {
+        if self.cfg_stack_.is_empty() && !self.test_entry_ {
+            return None;
+        }
+        let mut conditions = Vec::new_in(A::clone(self.alloc_));
+        for condition in &self.cfg_stack_ {
+            conditions.push(condition.clone());
+        }
+        Some(CfgCondition {
+            conditions,
+            test_entry: self.test_entry_,
+        })
+    }
 
     /// 构造子路径。
     pub(super) fn child_path_(
@@ -140,6 +204,57 @@ impl<A: Allocator + Clone> Builder_<'_, A> {
         let mut hasher = DefaultHasher::new();
         kind.hash(&mut hasher);
         normalized.hash(&mut hasher);
+        for condition in &self.cfg_stack_ {
+            condition.hash(&mut hasher);
+        }
+        self.test_entry_.hash(&mut hasher);
         hasher.finish()
+    }
+}
+
+/// 读取顶层 item 的属性列表。
+pub(super) fn item_attributes_(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        Item::Verbatim(_) => &[],
+        _ => &[],
+    }
+}
+
+/// 读取 trait 关联项的属性列表。
+pub(super) fn trait_item_attributes_(item: &TraitItem) -> &[Attribute] {
+    match item {
+        TraitItem::Const(item) => &item.attrs,
+        TraitItem::Fn(item) => &item.attrs,
+        TraitItem::Type(item) => &item.attrs,
+        TraitItem::Macro(item) => &item.attrs,
+        TraitItem::Verbatim(_) => &[],
+        _ => &[],
+    }
+}
+
+/// 读取 impl 关联项的属性列表。
+pub(super) fn impl_item_attributes_(item: &ImplItem) -> &[Attribute] {
+    match item {
+        ImplItem::Const(item) => &item.attrs,
+        ImplItem::Fn(item) => &item.attrs,
+        ImplItem::Type(item) => &item.attrs,
+        ImplItem::Macro(item) => &item.attrs,
+        ImplItem::Verbatim(_) => &[],
+        _ => &[],
     }
 }

@@ -817,3 +817,93 @@ pub fn free(target: FreeTarget, n: u32) -> FreeTarget { let _ = n; target }\n";
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 测试目标：`#[cfg(test)]`、`#[test]` 与 feature cfg 归属在模块/函数继承上正确记录。
+/// Test goal: `#[cfg(test)]`, `#[test]` and feature cfg ownership are inherited and
+/// recorded on modules/functions.
+///
+/// - 手段：构造含 `#[cfg(test)] mod tests_`（内含 helper、`#[test]` 入口与 feature cfg
+///   函数）和顶层 `#[cfg(feature = "x")]` 函数的源文件，扫描后检查符号 `cfg`。
+/// - 判定：tests_ 与 helper 带 `test` 条件且不是 test_entry；entry 带 `test` 且
+///   `test_entry=true`；feature_only 同时带 test 与 feature 条件、顶层 x 只带 feature；
+///   prod 为 `None`。
+/// - Method: scan a source with `#[cfg(test)] mod tests_` containing helper, a `#[test]`
+///   entry and a feature-gated function plus a top-level feature-gated function, then
+///   inspect symbol `cfg`.
+/// - Verdict: tests_/helper carry the `test` condition without test_entry; entry carries
+///   `test` with test_entry=true; feature_only carries both test and feature conditions
+///   while top-level x carries only feature; prod has `None`.
+#[compio::test]
+async fn cfg_and_test_entry_are_inherited_() {
+    let root = test_dir_().await;
+    compio::fs::create_dir_all(root.join("src"))
+        .await
+        .expect("创建 src 应成功");
+    write_file_(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .await;
+    let source = "pub fn prod() {}\n\
+\n\
+#[cfg(test)]\n\
+mod tests_ {\n\
+    fn helper() {}\n\
+\n\
+    #[test]\n\
+    fn entry() {\n\
+        helper();\n\
+        prod();\n\
+    }\n\
+\n\
+    #[cfg(feature = \"x\")]\n\
+    fn feature_only() {}\n\
+}\n\
+\n\
+#[cfg(feature = \"x\")]\n\
+pub fn x() {}\n";
+    write_file_(&root.join("src/lib.rs"), source).await;
+    let files = vec![root.join("src/lib.rs")];
+    let alloc = BumpListAlloc::new(PageSize::P64K).expect("P64K 应受支持");
+    let mut scanner = Scanner::new_in_async(&root, alloc.clone())
+        .await
+        .expect("创建扫描器应成功");
+    scanner
+        .scan_all_async(&files)
+        .await
+        .expect("扫描应成功");
+    let outline = scanner.outlines().next().expect("应存在文件轮廓");
+    let find_ = |name: &str| {
+        outline
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name.as_str() == name)
+            .unwrap_or_else(|| panic!("未找到符号 {name}"))
+    };
+    let condition_has_ = |symbol: &SymbolSnapshot<BumpListAlloc>, needle: &str| {
+        symbol
+            .cfg
+            .as_ref()
+            .is_some_and(|cfg| cfg.conditions.iter().any(|c| c.as_str().contains(needle)))
+    };
+
+    let prod = find_("prod");
+    assert!(prod.cfg.is_none(), "prod 应无 cfg 条件");
+    let module = find_("tests_");
+    assert!(condition_has_(module, "test"), "tests_ 模块应继承 test 条件");
+    assert!(!module.cfg.as_ref().expect("模块应有 cfg").test_entry);
+    let helper = find_("helper");
+    assert!(condition_has_(helper, "test"), "helper 应继承 test 条件");
+    assert!(!helper.cfg.as_ref().expect("helper 应有 cfg").test_entry);
+    let entry = find_("entry");
+    assert!(condition_has_(entry, "test"), "测试入口应有 test 条件");
+    assert!(entry.cfg.as_ref().expect("entry 应有 cfg").test_entry);
+    let feature_only = find_("feature_only");
+    assert!(condition_has_(feature_only, "feature"));
+    assert!(condition_has_(feature_only, "test"));
+    assert!(!feature_only.cfg.as_ref().expect("feature 应有 cfg").test_entry);
+    let top_level = find_("x");
+    assert!(condition_has_(top_level, "feature"));
+    assert!(!condition_has_(top_level, "test"));
+    let _ = std::fs::remove_dir_all(&root);
+}

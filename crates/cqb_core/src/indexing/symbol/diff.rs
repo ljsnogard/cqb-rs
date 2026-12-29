@@ -35,6 +35,7 @@ pub fn symbol_from_decl<A: Allocator + Clone>(
         full_path,
         crate_name: None,
         module_path: Vec::new_in(A::clone(alloc)),
+        cfg: None,
         visibility: Visibility::Private,
         signature: String::from_str_in("", A::clone(alloc)),
         doc: String::from_str_in("", A::clone(alloc)),

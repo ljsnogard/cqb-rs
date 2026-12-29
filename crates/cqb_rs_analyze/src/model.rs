@@ -6,8 +6,8 @@ use std::{collections::HashMap, hash::RandomState};
 
 use abs_str::String;
 use cqb_core::indexing::{
-    DeclKind, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, SymbolId,
-    SymbolSnapshot,
+    CfgCondition, DeclKind, RelationKind, RelationResolution, RelationSnapshot, RelationTarget,
+    SymbolId, SymbolSnapshot, Visibility,
 };
 
 /// 分析用符号节点：只描述 Rust 结构，不携带工程治理标签。
@@ -27,6 +27,10 @@ pub struct AnalysisSymbol<A: AllocatorClone = Global> {
     pub full_path: String<A>,
     /// 文件级模块路径。
     pub module_path: Vec<String<A>, A>,
+    /// 条件编译归属；`None` 表示无条件。
+    pub cfg: Option<CfgCondition<A>>,
+    /// 精确可见性。
+    pub visibility: Visibility<A>,
     /// 源文件路径。
     pub file: String<A>,
 }
@@ -169,6 +173,8 @@ impl<A: AllocatorClone> AnalysisGraph<A> {
                 name: symbol.name.clone(),
                 full_path: symbol.full_path.clone(),
                 module_path: symbol.module_path.clone(),
+                cfg: symbol.cfg.clone(),
+                visibility: symbol.visibility.clone(),
                 file: symbol.span.file.clone(),
             });
             index.entry(symbol.id.clone()).or_insert(graph_index);
@@ -233,6 +239,11 @@ impl<A: AllocatorClone> AnalysisGraph<A> {
             outgoing_: outgoing,
             incoming_: incoming,
         }
+    }
+
+    /// 按符号身份返回节点下标。
+    pub(crate) fn index_of_(&self, symbol: &SymbolId<A>) -> Option<usize> {
+        self.index_.get(symbol).copied()
     }
 
     /// 返回全部符号节点。

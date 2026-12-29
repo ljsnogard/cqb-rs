@@ -62,6 +62,13 @@ pub(crate) const SCHEMA_SQL: &[&str] = &[
         id INTEGER PRIMARY KEY CHECK (id = 1),
         locked INTEGER NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS symbol_cfg (
+        version_id INTEGER NOT NULL,
+        symbol_key TEXT NOT NULL,
+        conditions TEXT NOT NULL,
+        test_entry INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (version_id, symbol_key)
+    )",
     "CREATE TABLE IF NOT EXISTS relations (
         version_id INTEGER NOT NULL,
         relation_key TEXT NOT NULL,

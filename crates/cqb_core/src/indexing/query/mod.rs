@@ -22,6 +22,6 @@ pub use messages::{
 pub use tags::{TagFilter, parse_tag_filter};
 pub use targets::{
     TARGETS_DEFAULT_LIMIT, TARGETS_MAX_LIMIT, TargetCategory, TargetEntry, TargetFormula,
-    TargetGroup, TargetParamsEcho, TargetStats, TargetThresholdOverrides, TargetThresholds,
-    TargetsRequest, TargetsResponse,
+    TargetGroup, TargetParamsEcho, TargetProfile, TargetProfileMeasure, TargetScope, TargetStats,
+    TargetThresholdOverrides, TargetThresholds, TargetsRequest, TargetsResponse,
 };

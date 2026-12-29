@@ -13,14 +13,14 @@ use abs_denco::message::TrEncode;
 use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
-        CheckStatus, DeclKind, DepsRequest, HistoryRequest, IndexRequest, QueryExpr, QueryField,
-        QueryRequest, QuerySpec, RelationKind, RelationResolution, RelationSnapshot, RelationTarget,
-        Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagAction, TagGapRequest,
-        TagGapResponse, TagKind, TagListRequest, TagListResponse, TagOccurrence,
+        CfgCondition, CheckStatus, DeclKind, DepsRequest, HistoryRequest, IndexRequest, QueryExpr,
+        QueryField, QueryRequest, QuerySpec, RelationKind, RelationResolution, RelationSnapshot,
+        RelationTarget, Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TagAction,
+        TagGapRequest, TagGapResponse, TagKind, TagListRequest, TagListResponse, TagOccurrence,
         TagOccurrenceRequest, TagOccurrenceResponse, TagReviewRequest, TagReviewResponse,
         TagStatus, TagVocabularyLockRequest, TagVocabularyLockResponse, TargetCategory,
-        TargetFormula, TargetsRequest, TargetsResponse, TargetThresholdOverrides, TextRange,
-        VersionMeta, Visibility, delta_from_snapshots,
+        TargetFormula, TargetProfile, TargetScope, TargetsRequest, TargetsResponse,
+        TargetThresholdOverrides, TextRange, VersionMeta, Visibility, delta_from_snapshots,
     },
     labels::{ArchLabel, MetaLabel, RoleLabel},
 };
@@ -188,6 +188,7 @@ fn symbol_(
         full_path: AbsString::from_str_in(&format!("demo::{name}"), Global),
         crate_name: Some(AbsString::from_str_in("demo", Global)),
         module_path: Vec::new(),
+        cfg: None,
         visibility: Visibility::Public,
         signature: AbsString::from_str_in(&format!("pub {name}"), Global),
         doc: AbsString::from_str_in("文档", Global),
@@ -1328,11 +1329,16 @@ fn targets_over_uds_() {
     };
     wait_socket_(&socket);
 
-    let root = symbol_(DeclKind::Struct, "Root", 10, 1, Vec::new());
-    let leaf = symbol_(DeclKind::Struct, "Leaf", 20, 2, Vec::new());
-    let entry = symbol_(DeclKind::Function, "Entry", 30, 3, Vec::new());
+    let mut root = symbol_(DeclKind::Struct, "Root", 10, 1, Vec::new());
+    root.visibility = Visibility::Crate;
+    let mut leaf = symbol_(DeclKind::Struct, "Leaf", 20, 2, Vec::new());
+    leaf.visibility = Visibility::Crate;
+    let mut entry = symbol_(DeclKind::Function, "Entry", 30, 3, Vec::new());
+    entry.visibility = Visibility::Crate;
+    // Helper 保持 Public：内部扇入不足时进入 external_surface。
     let helper = symbol_(DeclKind::Function, "Helper", 40, 4, Vec::new());
-    let isolated = symbol_(DeclKind::Function, "Isolated", 50, 5, Vec::new());
+    let mut isolated = symbol_(DeclKind::Function, "Isolated", 50, 5, Vec::new());
+    isolated.visibility = Visibility::Crate;
     let relation = |source: &SymbolSnapshot<Global>,
                     target: &SymbolSnapshot<Global>,
                     kind: RelationKind,
@@ -1388,7 +1394,9 @@ fn targets_over_uds_() {
 
     let default_request = TargetsRequest::<Global> {
         revision: None,
+        scope: None,
         formula: None,
+        profiles: None,
         weights: None,
         kinds: None,
         thresholds: None,
@@ -1404,7 +1412,7 @@ fn targets_over_uds_() {
     );
     assert_eq!(status, 200u16, "默认 /targets 应成功：{body}");
     let response = decode_targets_(&body);
-    assert_eq!(response.algorithm_version.as_str(), "cqb-rs-analyze/targets/1");
+    assert_eq!(response.algorithm_version.as_str(), "cqb-rs-analyze/targets/2");
     assert_eq!(response.params.formula, TargetFormula::Weighted);
     assert_eq!(response.params.limit, 100u64);
     assert_eq!(response.params.offset, 0u64);
@@ -1416,7 +1424,7 @@ fn targets_over_uds_() {
     assert_eq!(response.stats.candidates, 5u64);
     assert_eq!(response.stats.resolved_edges, 5u64);
     assert_eq!(response.stats.external_edges, 0u64);
-    assert_eq!(response.groups.len(), 4usize);
+    assert_eq!(response.groups.len(), 5usize);
     assert_eq!(response.groups[0].category, TargetCategory::HighInLowOut);
     assert_eq!(response.groups[0].total, 1u64);
     assert_eq!(response.groups[0].entries.len(), 1usize);
@@ -1439,10 +1447,16 @@ fn targets_over_uds_() {
         response.groups[3].entries[0].hit.symbol.full_path.as_str(),
         "demo::Isolated"
     );
-    assert!(
-        find_entry_(&response, "demo::Helper").is_none(),
-        "Helper 应落在中段"
+    assert_eq!(response.groups[4].category, TargetCategory::ExternalSurface);
+    assert_eq!(response.groups[4].total, 1u64);
+    assert_eq!(
+        response.groups[4].entries[0].hit.symbol.full_path.as_str(),
+        "demo::Helper"
     );
+    assert!(matches!(
+        &response.groups[4].entries[0].hit.symbol.visibility,
+        Visibility::Public
+    ));
     let root_entry = find_entry_(&response, "demo::Root").expect("Root 应存在");
     assert_eq!(root_entry.fan_in, 4.5);
     assert_eq!(root_entry.fan_out, 5.0);
@@ -1453,7 +1467,9 @@ fn targets_over_uds_() {
     weights.insert(AbsString::from_str_in("calls", Global), 3.0f64);
     let custom_request = TargetsRequest::<Global> {
         revision: None,
+        scope: None,
         formula: Some(TargetFormula::Weighted),
+        profiles: None,
         weights: Some(weights.clone()),
         kinds: None,
         thresholds: Some(TargetThresholdOverrides {
@@ -1515,7 +1531,9 @@ fn targets_over_uds_() {
 
     let old_request = TargetsRequest::<Global> {
         revision: Some(AbsString::from_str_in("targets-a", Global)),
+        scope: None,
         formula: None,
+        profiles: None,
         weights: None,
         kinds: None,
         thresholds: None,
@@ -1574,6 +1592,218 @@ fn targets_over_uds_() {
             body.contains(expected),
             "错误响应应包含 {expected:?}：{body}"
         );
+    }
+
+    drop(server);
+}
+
+/// 测试目标：`/targets` 的作用域（production/test/all）、cfg 条件持久化、external_surface
+/// 与多档位共识字段通过 UDS 正确工作。
+/// Test goal: `/targets` scopes (production/test/all), persisted cfg conditions,
+/// external_surface and multi-profile consensus fields work over UDS.
+///
+/// - 手段：提交含 `#[cfg(test)]` 条件（TestFn）、测试入口（TestEntry）、生产函数（Prod）
+///   与公开无引用函数（PubSurface）的快照；分别以 production/test/all 与
+///   default/structural/call_usage 档位请求，并发送非法 scope/profile/空 profiles 请求。
+/// - 判定：production 排除测试边且 PubSurface 进入 external_surface；test 只把 test-only
+///   符号列为候选，TestEntry 进入 external_surface；各档位 measures 数量为 3、infra
+///   字段与 instability 存在；未知 scope/profile 与空 profiles 返回 400。
+/// - Method: submit a snapshot with `#[cfg(test)]` TestFn, test entry TestEntry,
+///   production Prod and public unreferenced PubSurface; request production/test/all and
+///   profile combinations, plus invalid scope/profile/empty-profiles requests.
+/// - Verdict: production excludes test edges and places PubSurface in external_surface;
+///   test lists only test-only candidates and places TestEntry in external_surface; each
+///   entry has 3 profile measures and instability; invalid scope/profile and empty
+///   profiles return 400.
+#[test]
+fn targets_scopes_and_profiles_over_uds_() {
+    let repo = TestRepo::new_();
+    let socket = repo.socket_();
+    let server = Server {
+        child_: Command::new(env!("CARGO_BIN_EXE_cqb_svr"))
+            .arg("--rs-scan")
+            .arg("/bin/true")
+            .current_dir(repo.path_())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("cqb_svr 应当可以启动"),
+    };
+    wait_socket_(&socket);
+
+    let mut prod = symbol_(DeclKind::Function, "Prod", 10, 1, Vec::new());
+    prod.visibility = Visibility::Crate;
+    let mut test_fn = symbol_(DeclKind::Function, "TestFn", 20, 2, Vec::new());
+    test_fn.visibility = Visibility::Private;
+    test_fn.cfg = Some(CfgCondition {
+        conditions: vec![AbsString::from_str_in("test", Global)],
+        test_entry: false,
+    });
+    let mut test_entry = symbol_(DeclKind::Function, "TestEntry", 30, 3, Vec::new());
+    test_entry.visibility = Visibility::Private;
+    test_entry.cfg = Some(CfgCondition {
+        conditions: vec![AbsString::from_str_in("test", Global)],
+        test_entry: true,
+    });
+    let pub_surface = symbol_(DeclKind::Function, "PubSurface", 40, 4, Vec::new());
+    let relation = |source: &SymbolSnapshot<Global>,
+                    target: &SymbolSnapshot<Global>,
+                    line: u32| RelationSnapshot {
+        source: source.id.clone(),
+        target: RelationTarget::Symbol(target.id.clone()),
+        kind: RelationKind::Calls,
+        resolution: RelationResolution::Resolved,
+        span: span_("src/lib.rs", line),
+    };
+    let snapshot = Snapshot {
+        meta: meta_("targets-scope-a"),
+        symbols: vec![
+            prod.clone(),
+            test_fn.clone(),
+            test_entry.clone(),
+            pub_surface.clone(),
+        ],
+        relations: vec![
+            relation(&test_fn, &prod, 50),
+            relation(&test_entry, &prod, 51),
+        ],
+        diagnostics: Vec::new(),
+    };
+    let (status, body) = curl_(
+        &socket,
+        "POST",
+        "/index",
+        Some(&encode_json_(&IndexRequest::Snapshot(snapshot))),
+        &[],
+    );
+    assert_eq!(status, 200u16, "快照提交应成功：{body}");
+
+    let decode_targets_ = |body: &str| -> TargetsResponse<Global> {
+        cqb_http::wire::decode_json::<TargetsResponse<Global>>(body.as_bytes(), Global)
+            .expect("响应应为 TargetsResponse")
+    };
+    let thresholds = Some(TargetThresholdOverrides {
+        fan_in_low: Some(0.0),
+        fan_in_high: Some(1.0),
+        fan_out_low: Some(0.0),
+        fan_out_high: Some(1.0),
+    });
+    let request = |scope: TargetScope, profiles: Option<Vec<TargetProfile>>| TargetsRequest::<Global> {
+        revision: None,
+        scope: Some(scope),
+        formula: None,
+        profiles,
+        weights: None,
+        kinds: None,
+        thresholds,
+        limit: None,
+        offset: None,
+    };
+    let post_targets_ = |request: &TargetsRequest<Global>| -> (u16, String) {
+        curl_(
+            &socket,
+            "POST",
+            "/targets",
+            Some(&encode_json_(request)),
+            &[],
+        )
+    };
+    let find_category_ = |response: &TargetsResponse<Global>, path: &str| {
+        response
+            .groups
+            .iter()
+            .find(|group| {
+                group
+                    .entries
+                    .iter()
+                    .any(|entry| entry.hit.symbol.full_path.as_str() == path)
+            })
+            .map(|group| group.category)
+    };
+
+    let production = request(TargetScope::Production, None);
+    let (status, body) = post_targets_(&production);
+    assert_eq!(status, 200u16, "production 请求应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.params.scope, TargetScope::Production);
+    assert_eq!(response.params.profiles.len(), 1usize);
+    assert_eq!(response.params.profiles[0], TargetProfile::Default);
+    assert_eq!(response.stats.symbols, 2u64);
+    assert_eq!(response.stats.candidates, 2u64);
+    assert_eq!(response.stats.resolved_edges, 0u64);
+    assert_eq!(
+        find_category_(&response, "demo::PubSurface"),
+        Some(TargetCategory::ExternalSurface)
+    );
+    assert_eq!(
+        find_category_(&response, "demo::Prod"),
+        Some(TargetCategory::LowInLowOut)
+    );
+    assert!(find_category_(&response, "demo::TestFn").is_none());
+
+    let test = request(TargetScope::Test, None);
+    let (status, body) = post_targets_(&test);
+    assert_eq!(status, 200u16, "test 请求应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.params.scope, TargetScope::Test);
+    assert_eq!(response.stats.candidates, 2u64);
+    assert_eq!(
+        find_category_(&response, "demo::TestFn"),
+        Some(TargetCategory::LowInHighOut)
+    );
+    assert_eq!(
+        find_category_(&response, "demo::TestEntry"),
+        Some(TargetCategory::ExternalSurface)
+    );
+    assert!(find_category_(&response, "demo::Prod").is_none());
+
+    let all = request(TargetScope::All, None);
+    let (status, body) = post_targets_(&all);
+    assert_eq!(status, 200u16, "all 请求应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.stats.candidates, 4u64);
+    assert_eq!(
+        find_category_(&response, "demo::Prod"),
+        Some(TargetCategory::HighInLowOut)
+    );
+
+    let profiles = request(
+        TargetScope::Production,
+        Some(vec![
+            TargetProfile::Default,
+            TargetProfile::Structural,
+            TargetProfile::CallUsage,
+        ]),
+    );
+    let (status, body) = post_targets_(&profiles);
+    assert_eq!(status, 200u16, "多档位请求应成功：{body}");
+    let response = decode_targets_(&body);
+    assert_eq!(response.params.profiles.len(), 3usize);
+    let entry = response
+        .groups
+        .iter()
+        .flat_map(|group| group.entries.iter())
+        .find(|entry| entry.hit.symbol.full_path.as_str() == "demo::Prod")
+        .expect("Prod 应存在");
+    assert_eq!(entry.profile_measures.len(), 3usize);
+    assert!(entry.instability.is_finite());
+    assert!(entry.category_support >= 0.0 && entry.category_support <= 1.0);
+    assert!(entry.consensus_rank >= 1u64);
+
+    for invalid in [
+        r#"{"scope":"bogus"}"#,
+        r#"{"profiles":["bogus"]}"#,
+        r#"{"profiles":[]}"#,
+    ] {
+        let (status, body) = curl_(
+            &socket,
+            "POST",
+            "/targets",
+            Some(invalid),
+            &[],
+        );
+        assert_eq!(status, 400u16, "非法 /targets 参数应返回 400：{body}");
+        assert!(body.contains("\"error\""), "错误响应应包含 error：{body}");
     }
 
     drop(server);

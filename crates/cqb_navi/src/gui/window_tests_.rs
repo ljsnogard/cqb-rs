@@ -566,6 +566,7 @@ fn fake_query_() -> QueryResponse<Global> {
         full_path: AbsString::from_str_in("demo::alpha", Global),
         crate_name: Some(AbsString::from_str_in("demo", Global)),
         module_path: Vec::new(),
+        cfg: None,
         visibility: Visibility::Public,
         signature: AbsString::from_str_in("fn alpha()", Global),
         doc: AbsString::from_str_in("", Global),

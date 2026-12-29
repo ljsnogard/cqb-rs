@@ -19,6 +19,54 @@ pub const TARGETS_DEFAULT_LIMIT: u64 = 100u64;
 /// `/targets` 每类最多返回条数。
 pub const TARGETS_MAX_LIMIT: u64 = 1000u64;
 
+/// 分析作用域（配置视图）。
+///
+/// @ability search
+/// @domain query
+/// @layer model_layer
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TargetScope {
+    /// 生产视图：排除仅存在于 test 配置的符号与其发起的边。
+    Production,
+    /// 测试视图：候选为 test-only 符号，生产符号可作为依赖目标。
+    Test,
+    /// 全量视图：保留旧口径，测试与生产混合。
+    All,
+}
+
+impl_wire_string_enum_!(TargetScope, {
+    Production => "production",
+    Test => "test",
+    All => "all",
+});
+
+/// 参与共识排名的权重档位名称。
+///
+/// @ability search
+/// @domain query
+/// @layer model_layer
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TargetProfile {
+    /// 基础权重（可由请求 `weights` 覆盖）。
+    Default,
+    /// 强调类型包含/签名/类型依赖。
+    Structural,
+    /// 强调调用与使用关系。
+    CallUsage,
+    /// 强调语法包含/impl/依赖关系。
+    Syntax,
+    /// 对基础权重作确定性扰动。
+    Perturbed,
+}
+
+impl_wire_string_enum_!(TargetProfile, {
+    Default => "default",
+    Structural => "structural",
+    CallUsage => "call_usage",
+    Syntax => "syntax",
+    Perturbed => "perturbed",
+});
+
 /// 度数计算公式的名称。
 ///
 /// 当前只提供 `weighted`（加权不同邻居数）；后续新增公式时在这里扩展。
@@ -41,7 +89,7 @@ impl_wire_string_enum_!(TargetFormula, {
 /// @ability search
 /// @domain query
 /// @layer model_layer
-#[derive(Clone, Debug, Default, Decode, Encode)]
+#[derive(Clone, Copy, Debug, Default, Decode, Encode)]
 pub struct TargetThresholdOverrides {
     /// 扇入低阈值覆盖。
     pub fan_in_low: Option<f64>,
@@ -79,8 +127,12 @@ pub struct TargetThresholds {
 pub struct TargetsRequest<A: Allocator = Global> {
     /// 目标版本（提交号或 `v<编号>`）；缺省为当前版本。
     pub revision: Option<abs_str::String<A>>,
+    /// 分析作用域；缺省为 `production`。
+    pub scope: Option<TargetScope>,
     /// 计算公式名称；缺省为 `weighted`。
     pub formula: Option<TargetFormula>,
+    /// 共识排名使用的权重档位列表；缺省等价于 `["default"]`。
+    pub profiles: Option<Vec<TargetProfile, A>>,
     /// 覆盖默认权重的关系种类名 -> 权重；未列出的关系使用默认值。
     pub weights: Option<BTreeMap<abs_str::String<A>, f64, Global>>,
     /// 候选符号种类；缺省为 function/struct/enum/union/trait/type_alias。
@@ -108,6 +160,8 @@ pub enum TargetCategory {
     HighInHighOut,
     /// 低扇入 + 低扇出：优化目标（边缘/孤立）。
     LowInLowOut,
+    /// 外部/测试入口边界：内部扇入不可观测，不作低扇入判断。
+    ExternalSurface,
 }
 
 impl_wire_string_enum_!(TargetCategory, {
@@ -115,7 +169,27 @@ impl_wire_string_enum_!(TargetCategory, {
     LowInHighOut => "low_in_high_out",
     HighInHighOut => "high_in_high_out",
     LowInLowOut => "low_in_low_out",
+    ExternalSurface => "external_surface",
 });
+
+/// 一个权重档位下的条目度量与排名。
+///
+/// @ability search
+/// @domain query
+/// @layer model_layer
+#[derive(Clone, Debug, Decode, Encode)]
+pub struct TargetProfileMeasure {
+    /// 档位名称。
+    pub profile: TargetProfile,
+    /// 该档位下的分类；中段或未进入任何分组时为 `None`。
+    pub category: Option<TargetCategory>,
+    /// 该档位内同一分类中的名次（1 起）；未分组时为 `None`。
+    pub rank: Option<u64>,
+    /// 该档位下的扇入度；未进入任何分类时为 `None`。
+    pub fan_in: Option<f64>,
+    /// 该档位下的扇出度；未进入任何分类时为 `None`。
+    pub fan_out: Option<f64>,
+}
 
 /// 一个目标条目：搜索结果 + 度数与分关系种类贡献。
 ///
@@ -134,6 +208,16 @@ pub struct TargetEntry<A: Allocator = Global> {
     pub fan_in_by_kind: BTreeMap<abs_str::String<A>, f64, Global>,
     /// 扇出按关系种类的贡献；未产生贡献的关系省略。
     pub fan_out_by_kind: BTreeMap<abs_str::String<A>, f64, Global>,
+    /// 平滑扇出比值：`(fan_out + 0.5) / (fan_in + fan_out + 1.0)`。
+    pub instability: f64,
+    /// 组内共识名次（1 起）；单档位时等于主档位名次。
+    pub consensus_rank: u64,
+    /// 各档位与主档位分类一致的比例。
+    pub category_support: f64,
+    /// 同分类档位中的排名中位数。
+    pub rank_median: f64,
+    /// 各档位的度量与排名；单档位分析时为空。
+    pub profile_measures: Vec<TargetProfileMeasure, A>,
 }
 
 /// 一个类别的目标列表（当前页与分页前总数）。
@@ -158,8 +242,12 @@ pub struct TargetGroup<A: Allocator = Global> {
 /// @layer model_layer
 #[derive(Clone, Debug, Decode, Encode)]
 pub struct TargetParamsEcho<A: Allocator = Global> {
+    /// 实际使用的分析作用域。
+    pub scope: TargetScope,
     /// 实际使用的计算公式名称。
     pub formula: TargetFormula,
+    /// 实际参与共识的权重档位。
+    pub profiles: Vec<TargetProfile, A>,
     /// 实际生效的权重（包含默认值）。
     pub weights: BTreeMap<abs_str::String<A>, f64, Global>,
     /// 实际使用的候选符号种类。

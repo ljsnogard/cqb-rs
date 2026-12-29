@@ -256,7 +256,7 @@ mod tests_ {
 
     use abs_str::String as AbsString;
     use cqb_core::indexing::{
-        CheckStatus, DeclKind, RelationKind, RelationResolution, RelationSnapshot,
+        CfgCondition, CheckStatus, DeclKind, RelationKind, RelationResolution, RelationSnapshot,
         RelationTarget, Snapshot, SourcePos, SourceSpan, SymbolId, SymbolSnapshot, TextRange,
         VersionMeta, Visibility,
     };
@@ -298,6 +298,7 @@ mod tests_ {
             full_path: AbsString::from_str_in(&format!("demo::{name}"), Global),
             crate_name: Some(AbsString::from_str_in("demo", Global)),
             module_path: Vec::new(),
+            cfg: None,
             visibility: Visibility::Public,
             signature: AbsString::from_str_in(&format!("pub {name}"), Global),
             doc: AbsString::from_str_in("文档", Global),
@@ -363,4 +364,31 @@ mod tests_ {
             Err(DbError::VersionNotFound(_))
         ));
     }
+
+    /// 测试目标：快照中的 cfg 条件与测试入口标记可持久化并回读。
+    /// Test goal: cfg conditions and test-entry flags in a snapshot persist and round-trip.
+    ///
+    /// - 手段：应用一个给第二个符号写入 `test` cfg 条件与 `test_entry=true` 的快照，再用
+    ///   `snapshot(None)` 读取。
+    /// - 判定：回读符号的 `cfg` 为 `Some`，条件包含 `test` 且 `test_entry` 为 true。
+    /// - Method: apply a snapshot writing a `test` cfg condition and test_entry=true on the
+    ///   second symbol, then read it back with `snapshot(None)`.
+    /// - Verdict: the read symbol has `Some` cfg with the `test` condition and test_entry=true.
+    #[test]
+    fn snapshot_preserves_cfg_conditions_() {
+        let db = IndexDb::open_in_memory().expect("内存数据库应可创建");
+        let mut snapshot = snapshot_("c1", "First");
+        snapshot.symbols[1].cfg = Some(CfgCondition {
+            conditions: vec![AbsString::from_str_in("test", Global)],
+            test_entry: true,
+        });
+        db.apply_snapshot(snapshot).expect("快照应可应用");
+        let read = db.snapshot(None).expect("快照应可读");
+        let cfg = read.symbols[1].cfg.as_ref().expect("cfg 应可回读");
+        assert_eq!(cfg.conditions.len(), 1usize);
+        assert_eq!(cfg.conditions[0].as_str(), "test");
+        assert!(cfg.test_entry);
+        assert!(read.symbols[0].cfg.is_none());
+    }
+
 }

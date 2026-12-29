@@ -213,6 +213,10 @@ impl WorkerState_ {
             vec![int_(new_id), int_(parent_id)],
         )?;
         self.exec_(
+            "INSERT INTO symbol_cfg (version_id, symbol_key, conditions, test_entry) SELECT ?, symbol_key, conditions, test_entry FROM symbol_cfg WHERE version_id = ?",
+            vec![int_(new_id), int_(parent_id)],
+        )?;
+        self.exec_(
             "INSERT INTO relations (version_id, relation_key, source_key, kind, target_kind, target_ref, resolution, span_file, start_byte, end_byte, start_line, start_col, end_line, end_col) SELECT ?, relation_key, source_key, kind, target_kind, target_ref, resolution, span_file, start_byte, end_byte, start_line, start_col, end_line, end_col FROM relations WHERE version_id = ?",
             vec![int_(new_id), int_(parent_id)],
         )?;

@@ -5,8 +5,9 @@ use core::str::FromStr;
 use abs_str::String as AbsString;
 use cqb_core::{
     indexing::{
-        CheckStatus, RelationKind, RelationResolution, RelationSnapshot, RelationTarget, SourcePos,
-        SourceSpan, SymbolSnapshot, TagOccurrence, TextRange, VersionMeta,
+        CfgCondition, CheckStatus, RelationKind, RelationResolution, RelationSnapshot,
+        RelationTarget, SourcePos, SourceSpan, SymbolSnapshot, TagOccurrence, TextRange,
+        VersionMeta,
     },
     labels::MetaLabel,
 };
@@ -117,6 +118,41 @@ pub(super) fn version_from_row_(row: &Row) -> Result<VersionRow_, DbError> {
     })
 }
 
+/// 编码 cfg 条件列表（每个条件为“长度:文本”）。
+pub(super) fn encode_cfg_conditions_(conditions: &[abs_str::String]) -> String {
+    let mut out = String::new();
+    for condition in conditions {
+        let text = condition.as_str();
+        out.push_str(&text.len().to_string());
+        out.push(':');
+        out.push_str(text);
+    }
+    out
+}
+
+/// 解码 cfg 条件列表。
+pub(super) fn decode_cfg_conditions_(
+    encoded: &str,
+) -> Result<Vec<abs_str::String>, DbError> {
+    let mut out = Vec::new();
+    let mut rest = encoded;
+    while !rest.is_empty() {
+        let Some((length_text, tail)) = rest.split_once(':') else {
+            return Err(DbError::database("cfg 条件编码缺少分隔符"));
+        };
+        let length = length_text
+            .parse::<usize>()
+            .map_err(|_| DbError::database("cfg 条件长度非法"))?;
+        if tail.len() < length {
+            return Err(DbError::database("cfg 条件编码长度不足"));
+        }
+        let (condition, next) = tail.split_at(length);
+        out.push(AbsString::from_str_in(condition, std::alloc::Global));
+        rest = next;
+    }
+    Ok(out)
+}
+
 /// 解析标签行（从列偏移开始，不含 symbol_key）。
 pub(super) fn tag_from_row_(row: &Row, offset: usize) -> Result<TagOccurrence, DbError> {
     let kind = tag_kind_from_name_(&row_text_(row, offset)?)?;
@@ -150,7 +186,11 @@ pub(super) fn tag_from_row_(row: &Row, offset: usize) -> Result<TagOccurrence, D
 }
 
 /// 解析符号行。
-pub(super) fn symbol_from_row_(row: &Row, tags: Vec<TagOccurrence>) -> Result<SymbolSnapshot, DbError> {
+pub(super) fn symbol_from_row_(
+    row: &Row,
+    tags: Vec<TagOccurrence>,
+    cfg: Option<CfgCondition>,
+) -> Result<SymbolSnapshot, DbError> {
     let key = row_text_(row, 0usize)?;
     let id = decode_symbol_key_(&key)?;
     let crate_name = row_opt_text_(row, 3usize)?
@@ -163,6 +203,7 @@ pub(super) fn symbol_from_row_(row: &Row, tags: Vec<TagOccurrence>) -> Result<Sy
         full_path: AbsString::from_str_in(&row_text_(row, 2usize)?, std::alloc::Global),
         crate_name,
         module_path,
+        cfg,
         visibility: visibility_from_string_(&row_text_(row, 5usize)?),
         signature: AbsString::from_str_in(&row_text_(row, 6usize)?, std::alloc::Global),
         doc: AbsString::from_str_in(&row_text_(row, 7usize)?, std::alloc::Global),

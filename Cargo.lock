@@ -1104,6 +1104,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cqb_rs_analyze"
+version = "0.1.0"
+dependencies = [
+ "abs_str",
+ "bumplist_alloc",
+ "cqb_core",
+]
+
+[[package]]
 name = "cqb_rs_scan"
 version = "0.1.0"
 dependencies = [
@@ -1139,6 +1148,7 @@ dependencies = [
  "cqb_core",
  "cqb_http",
  "cqb_query",
+ "cqb_rs_analyze",
  "cyper-axum",
  "denco_macro",
  "json_denco",

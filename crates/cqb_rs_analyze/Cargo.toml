@@ -1,0 +1,16 @@
+[package]
+edition = "2024"
+name = "cqb_rs_analyze"
+version = "0.1.0"
+
+description = "Rust project structure analysis models and algorithms"
+repository = "https://github.com/ljsnogard/cqb-rs"
+
+[dependencies]
+abs_str = { git = "https://github.com/ljsnogard/str_util_rs.git", default-features = false, features = [
+    "str_alloc",
+] }
+cqb_core = { path = "../cqb_core" }
+
+[dev-dependencies]
+bumplist_alloc = { git = "https://github.com/ljsnogard/bumplist_alloc.rs.git" }

@@ -8,6 +8,7 @@ members = [
     "crates/rs_scan",
     "crates/cqb_navi",
     "crates/cqb_http",
+    "crates/cqb_rs_analyze",
 ]
 exclude = ["vendor"]
 resolver = "3"

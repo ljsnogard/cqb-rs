@@ -54,9 +54,10 @@ cargo build --workspace
 语义关系、外部 crate 归一化、任意度数依赖查询与架构分析报告（层次方向、垂直流、DSM、
 SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate README：
 
-高价值结构目标可通过 `cqb_svr` 的 `POST /targets` 一次获取（高扇入/低扇出、低扇入/
-高扇出、双高、双低四类，可覆盖关系权重与阈值，详见
-[Issue #15](https://github.com/ljsnogard/cqb-rs/issues/15) 与
+高价值结构目标可通过 `cqb_svr` 的 `POST /targets` 一次获取（默认 production 作用域，
+按高扇入/低扇出、低扇入/高扇出、双高、双低与 external_surface 分组，支持自由权重、阈值
+与多档位共识；详见 [Issue #15](https://github.com/ljsnogard/cqb-rs/issues/15)、
+[Issue #16](https://github.com/ljsnogard/cqb-rs/issues/16) 与
 [cqb_svr README](crates/cqb_svr/README.md)）：
 
 ```bash

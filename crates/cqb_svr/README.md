@@ -69,20 +69,24 @@ socket 绑定到：
   终点，外部 crate 不继续展开）与 `revision`。响应 `DepsResponse` 回显方向/深度/外部参数，
   `entries` 每项含 `symbol`、`degree`（最短度数）、`path`（含起止点）、最后一条边的
   `kind` 与 `resolution`。unresolved 边不参与遍历；环与自环不会导致无限循环。
-- `POST /targets`：计算项目的高价值结构目标并按四象限返回。请求 `TargetsRequest`：
-  `revision`（提交号或 `v<编号>`，缺省当前版本）、`formula`（当前只支持 `weighted`）、
-  `weights`（关系种类名 -> 权重覆盖，未列出的使用默认值）、`kinds`（候选符号种类，缺省
-  `function/struct/enum/union/trait/type_alias`）、`thresholds`（`fan_in_low`、
-  `fan_in_high`、`fan_out_low`、`fan_out_high` 的绝对值覆盖；缺省按候选值分布的
-  p25/p75）、`limit`（每类默认 100、上限 1000）与 `offset`（每类跳过数）。可选字段为
-  `None` 时在 JSON 中省略（`json_denco` 约定，不要写 `null`）。响应
+- `POST /targets`：计算项目的高价值结构目标并按四象限/边界返回。请求 `TargetsRequest`：
+  `revision`（提交号或 `v<编号>`，缺省当前版本）、`scope`（`production`/`test`/`all`，
+  缺省 `production`）、`formula`（当前只支持 `weighted`）、`profiles`（共识排名档位，
+  可取 `default`/`structural`/`call_usage`/`syntax`/`perturbed`，缺省等价于
+  `["default"]`）、`weights`（关系种类名 -> 权重覆盖，未列出的使用默认值）、`kinds`
+  （候选符号种类，缺省 `function/struct/enum/union/trait/type_alias`）、`thresholds`
+  （`fan_in_low`、`fan_in_high`、`fan_out_low`、`fan_out_high` 的绝对值覆盖；缺省按
+  候选值分布的 p25/p75）、`limit`（每组默认 100、上限 1000）与 `offset`（每组跳过数）。
+  可选字段为 `None` 时在 JSON 中省略（`json_denco` 约定，不要写 `null`）。响应
   `TargetsResponse` 回显 `revision`、`algorithm_version` 与实际生效的
-  `formula`/`weights`/`kinds`/`thresholds`/`limit`/`offset`；`groups` 固定按
-  `high_in_low_out`、`low_in_high_out`、`high_in_high_out`、`low_in_low_out` 顺序返回，
-  每组含分页前 `total` 与当前页 `entries`；`stats` 给出 `symbols`、`candidates`、
-  `resolved_edges` 与 `external_edges`。每个条目含与 `/query` 相同结构的 `hit`
-  （`SymbolHit`）、`fan_in`/`fan_out` 与按关系种类拆分的
-  `fan_in_by_kind`/`fan_out_by_kind`。
+  `scope`/`formula`/`profiles`/`weights`/`kinds`/`thresholds`/`limit`/`offset`；`groups`
+  固定按 `high_in_low_out`、`low_in_high_out`、`high_in_high_out`、`low_in_low_out`、
+  `external_surface` 顺序返回，每组含分页前 `total` 与当前页 `entries`；`stats` 给出
+  `symbols`（作用域内活动符号数）、`candidates`、`resolved_edges` 与 `external_edges`。
+  每个条目含与 `/query` 相同结构的 `hit`（`SymbolHit`）、`fan_in`/`fan_out`、按关系
+  种类拆分的 `fan_in_by_kind`/`fan_out_by_kind`、`instability`（平滑扇出比值）、
+  `consensus_rank`、`category_support`、`rank_median` 与 `profile_measures`（每档位的
+  `profile`/`category`/`rank`/`fan_in`/`fan_out`）。
 
   `/targets` 的默认 `weighted` 公式为 `Σ w_kind × 不同邻居数`。关系按
   `(source, target, kind, resolution)` 归并并保留源码出现次数；只统计 resolved 的内部边
@@ -92,7 +96,22 @@ socket 绑定到：
   `value ≤ low -> Low`、`value ≥ high -> High`，中段符号不进入四类列表；`low == high`
   时退化为二值切分。分析算法与协议/数据库分离在 `cqb_rs_analyze` crate 中，新增计算方法
   实现 `DegreeFormula` 扩展点即可；`cidb` 通过 `IndexDb::snapshot(revision)` 提供完整
-  版本快照。设计详情见 Issue #15。
+  版本快照。
+
+  **作用域与可见性**：`production` 只使用非 test 配置符号及其间/发起的边（test-only
+  符号与测试边不参与生产扇入/扇出）；`test` 作用域的候选为 test-only 符号（生产符号可
+  作为扇出目标）；`all` 保留旧的全量口径。测试入口（`#[test]`/`#[compio::test]`）与
+  production/all 下 `pub` 且内部扇入不足以判高的符号进入 `external_surface`，不进入低
+  扇入类别（`pub` 的内部扇入只是外部扇入的下界）。符号的精确 `Visibility` 保留在
+  `hit.symbol.visibility`，cfg 条件保留在 `hit.symbol.cfg`。
+
+  **共识排名与比值**：`profiles` 的第一个档位为主档位，决定分组与展示的
+  `fan_in`/`fan_out`；其余档位提供分类/排名证据，`category_support` 表示与主档位分类
+  一致的比例，`rank_median` 为同分类档位排名中位数，`consensus_rank` 为组内按支持率
+  降序、中位名次升序后的共识名次。平滑比值为
+  `instability = (fan_out + 0.5) / (fan_in + fan_out + 1.0)`，作为解释性 tie-breaker。
+  当前 `algorithm_version` 为 `cqb-rs-analyze/targets/2`。设计详情见 Issue #15 与
+  Issue #16。
 - `POST /tags`：用户标签词汇表列表，请求
   `TagListRequest { revision?, status?, limit?, offset? }`；`status` 可取 `pending` 或
   `approved`，缺省返回全部状态。响应 `TagListResponse { revision, locked, entries, total }`；
@@ -165,7 +184,8 @@ socket 绑定到：
 
 `crates/cqb_svr/tests/curl_uds.rs` 使用真实 `curl` 通过 UDS 覆盖初始化快照/增量、
 `POST /query` 的布尔/括号/标签/关系/历史版本/类型化查询、`POST /history`、
-`POST /targets` 的四象限结果/自定义权重与阈值/分页/指定版本/错误路径、
+`POST /targets` 的四象限与 external_surface 结果/作用域/档位共识/自定义权重与阈值/
+分页/指定版本/错误路径、
 `POST /tags`、`POST /tags/review`、`POST /tags/lock`、`POST /tags/occurrences`、
 `POST /tags/gaps`、`GET /health`、
 `Expect: 100-continue` 与 400 错误：

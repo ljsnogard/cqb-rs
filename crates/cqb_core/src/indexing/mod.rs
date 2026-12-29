@@ -20,7 +20,10 @@ pub use query::{
     DEPS_DEFAULT_MAX_DEPTH, DEPS_MAX_DEPTH, DepsEntry, DepsRequest, DepsResponse, HealthResponse,
     HistoryChange, HistoryRequest, HistoryResponse, QueryExpr, QueryField, QueryRequest,
     QueryResponse, QueryResult, QuerySpec, RelationDirection, RelationHit, RelationQuery,
-    SymbolHistoryEntry, SymbolHit, TagFilter, parse_tag_filter,
+    SymbolHistoryEntry, SymbolHit, TARGETS_DEFAULT_LIMIT, TARGETS_MAX_LIMIT, TagFilter,
+    TargetCategory, TargetEntry, TargetFormula, TargetGroup, TargetParamsEcho, TargetStats,
+    TargetThresholdOverrides, TargetThresholds, TargetsRequest, TargetsResponse,
+    parse_tag_filter,
 };
 pub use symbol::{
     CheckDiagnostic, CheckStatus, Delta, DiagnosticLevel, IndexRequest, IndexResponse,

@@ -7,6 +7,7 @@ mod expr;
 mod fields;
 mod messages;
 mod tags;
+pub mod targets;
 
 pub use deps::{
     DEPS_DEFAULT_MAX_DEPTH, DEPS_MAX_DEPTH, DepsEntry, DepsRequest, DepsResponse, HealthResponse,
@@ -19,3 +20,8 @@ pub use messages::{
     SymbolHit,
 };
 pub use tags::{TagFilter, parse_tag_filter};
+pub use targets::{
+    TARGETS_DEFAULT_LIMIT, TARGETS_MAX_LIMIT, TargetCategory, TargetEntry, TargetFormula,
+    TargetGroup, TargetParamsEcho, TargetStats, TargetThresholdOverrides, TargetThresholds,
+    TargetsRequest, TargetsResponse,
+};

@@ -22,6 +22,8 @@ $k$-跳邻域查询与图聚类进行候选反推与一致性校验。
 
 - `crates/cqb_core`：共享标签/位置/版本化索引协议与类型化查询模型（allocator 化 +
   `json_denco` 编解码）；
+- `crates/cqb_rs_analyze`：Rust 项目结构分析库（分析图模型、可扩展度数公式、扇入/扇出
+  四象限算法）；只依赖 `cqb_core` 的模型类型，不接触 `cidb`、HTTP 或协议编解码；
 - `crates/rs_scan`：Rust 源码扫描器，产出初始化 `Snapshot` 或 `Delta`；
 - `crates/cidb`：Turso FTS 存储层，封装版本、符号、关系、标签、历史与查询；
 - `crates/cqb_svr`：UDS HTTP 服务，编排查询语法、cidb 与 rs_scan 子进程；
@@ -51,6 +53,18 @@ cargo build --workspace
 
 语义关系、外部 crate 归一化、任意度数依赖查询与架构分析报告（层次方向、垂直流、DSM、
 SCC、标签一致性与契约 SARIF）见 Issue #1 的实现说明与各 crate README：
+
+高价值结构目标可通过 `cqb_svr` 的 `POST /targets` 一次获取（高扇入/低扇出、低扇入/
+高扇出、双高、双低四类，可覆盖关系权重与阈值，详见
+[Issue #15](https://github.com/ljsnogard/cqb-rs/issues/15) 与
+[cqb_svr README](crates/cqb_svr/README.md)）：
+
+```bash
+curl --unix-socket .cqb/cqb_svr.http.uds -sS \
+  -X POST http://localhost/targets \
+  -H 'Content-Type: application/json' \
+  -d '{"formula":"weighted","weights":{"calls":3.0},"limit":100,"offset":0}'
+```
 
 ```bash
 # 默认生成单张声明架构 SVG（layer 环 / ability 扇区 / domain 着色）

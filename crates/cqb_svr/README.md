@@ -69,6 +69,30 @@ socket 绑定到：
   终点，外部 crate 不继续展开）与 `revision`。响应 `DepsResponse` 回显方向/深度/外部参数，
   `entries` 每项含 `symbol`、`degree`（最短度数）、`path`（含起止点）、最后一条边的
   `kind` 与 `resolution`。unresolved 边不参与遍历；环与自环不会导致无限循环。
+- `POST /targets`：计算项目的高价值结构目标并按四象限返回。请求 `TargetsRequest`：
+  `revision`（提交号或 `v<编号>`，缺省当前版本）、`formula`（当前只支持 `weighted`）、
+  `weights`（关系种类名 -> 权重覆盖，未列出的使用默认值）、`kinds`（候选符号种类，缺省
+  `function/struct/enum/union/trait/type_alias`）、`thresholds`（`fan_in_low`、
+  `fan_in_high`、`fan_out_low`、`fan_out_high` 的绝对值覆盖；缺省按候选值分布的
+  p25/p75）、`limit`（每类默认 100、上限 1000）与 `offset`（每类跳过数）。可选字段为
+  `None` 时在 JSON 中省略（`json_denco` 约定，不要写 `null`）。响应
+  `TargetsResponse` 回显 `revision`、`algorithm_version` 与实际生效的
+  `formula`/`weights`/`kinds`/`thresholds`/`limit`/`offset`；`groups` 固定按
+  `high_in_low_out`、`low_in_high_out`、`high_in_high_out`、`low_in_low_out` 顺序返回，
+  每组含分页前 `total` 与当前页 `entries`；`stats` 给出 `symbols`、`candidates`、
+  `resolved_edges` 与 `external_edges`。每个条目含与 `/query` 相同结构的 `hit`
+  （`SymbolHit`）、`fan_in`/`fan_out` 与按关系种类拆分的
+  `fan_in_by_kind`/`fan_out_by_kind`。
+
+  `/targets` 的默认 `weighted` 公式为 `Σ w_kind × 不同邻居数`。关系按
+  `(source, target, kind, resolution)` 归并并保留源码出现次数；只统计 resolved 的内部边
+  与 `ExternalDepends` 外部边，忽略自环与 unresolved。默认权重为 `contains=0`、`impl=2`、
+  `uses=0.5`、`calls=2`、`type_ref=1`、`depends=0.5`、`type_contains=4`、
+  `signature_depends=3.5`、`type_depends=3`、`external_depends=0`。阈值判定为
+  `value ≤ low -> Low`、`value ≥ high -> High`，中段符号不进入四类列表；`low == high`
+  时退化为二值切分。分析算法与协议/数据库分离在 `cqb_rs_analyze` crate 中，新增计算方法
+  实现 `DegreeFormula` 扩展点即可；`cidb` 通过 `IndexDb::snapshot(revision)` 提供完整
+  版本快照。设计详情见 Issue #15。
 - `POST /tags`：用户标签词汇表列表，请求
   `TagListRequest { revision?, status?, limit?, offset? }`；`status` 可取 `pending` 或
   `approved`，缺省返回全部状态。响应 `TagListResponse { revision, locked, entries, total }`；
@@ -141,6 +165,7 @@ socket 绑定到：
 
 `crates/cqb_svr/tests/curl_uds.rs` 使用真实 `curl` 通过 UDS 覆盖初始化快照/增量、
 `POST /query` 的布尔/括号/标签/关系/历史版本/类型化查询、`POST /history`、
+`POST /targets` 的四象限结果/自定义权重与阈值/分页/指定版本/错误路径、
 `POST /tags`、`POST /tags/review`、`POST /tags/lock`、`POST /tags/occurrences`、
 `POST /tags/gaps`、`GET /health`、
 `Expect: 100-continue` 与 400 错误：
